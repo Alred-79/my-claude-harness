@@ -10,6 +10,8 @@ prints the docs/ folder to write to. Names are relative to that root, such as do
                                    records a project that has no notes yet, so the ones to come are the user's
   --check ROOT [NAME...]           exits 1 and lists what is over a limit, broken or missing its marker
   --commit ROOT HEADLINE NAME...   checks again, then commits these files and nothing else; never pushes
+  --commit --amend ROOT HEADLINE NAME...   the same, but rewrites the last commit, only if this script made it and it is
+                                   on no remote-tracking branch; NAME may be left out to change just the headline
   --trust ROOT                     records the project, once the user says the notes in it are theirs
 
 A file is loaded only if both hold. One of its first lines is its marker, so an unrelated docs/PROJECT.md is left alone.
@@ -31,8 +33,11 @@ LATER_MAX = 7
 STALE_COMMITS = 10  # commits outside docs/ since STATE.md was last committed; one task often takes several
 
 LINK = re.compile(r'\]\(([^)\s]+)\)|(?<![\w/.(-])((?:docs/)?(?:specs|decisions|ideas|plans)/[^\s)\]`]+?\.md)\b')
+# A credit in the headline: a trailer such as Co-Authored-By, or a tool's signature.
+CREDIT = re.compile(r'\bco-?authored[- ]by\b|\b(?:signed-off|assisted|generated|written|made)-by\s*:|'
+                    r'\b(?:generated|written|made|created) (?:with|by) \[?claude\b|\U0001F916', re.I)
 UNRECORDED = 'this project is not recorded; --trust it once the user says the notes here are theirs'
-BUSY = ('MERGE_HEAD', 'CHERRY_PICK_HEAD', 'REVERT_HEAD', 'rebase-merge', 'rebase-apply')
+BUSY = ('MERGE_HEAD', 'CHERRY_PICK_HEAD', 'REVERT_HEAD', 'rebase-merge', 'rebase-apply', 'sequencer')
 COMPACT = ("Add two headings to the summary, each only if it has something under it. 'Agreed but not saved': what the "
            "user and you settled, reversed, parked or ruled out that is not in the project's docs/ yet, with the reason and what "
            "was rejected. 'Still open': questions still being discussed, with the leaning. Where something was "
@@ -112,6 +117,24 @@ def unconfirmed(root):
     """Files here carry our marker but this machine never saved the project: a clone, or a moved folder."""
     place = project_root(root)
     return any(marked(place, name) for name in LIMITS) and not trusted(place)
+
+
+def last_commit(me, sha=None):
+    """The last commit this script made in a project, so that it can amend that one and no other. With sha, records it."""
+    path = state('last-commits.json')
+    try:
+        commits = json.loads(read(path))
+    except (OSError, ValueError):
+        commits = {}
+    if sha:
+        commits[me] = sha
+        try:
+            with open(f'{path}.{os.getpid()}', 'w', encoding='utf-8') as f:
+                json.dump(commits, f, indent=1)
+            os.replace(f.name, path)
+        except OSError:
+            pass  # the commit is made either way; it just cannot be amended later
+    return commits.get(me)
 
 
 # ---- the hook
@@ -253,32 +276,54 @@ def before(root, names):
     return lines + [f'commit: no, {why}' if why else 'commit: yes' + (f', including earlier uncommitted edits in {", ".join(dirty)}' if dirty else '')]
 
 
-def commit(root, headline, names):
+def no_amend(root):
+    """Why HEAD is not ours to rewrite, or None."""
+    head = git(root, 'rev-parse', '--verify', '-q', 'HEAD')[1]
+    if not head or head != last_commit(identity(root)):
+        return 'the last commit here was not made by this script, so it is not amended'
+    code, remote, _ = git(root, 'for-each-ref', '--contains', head, '--format=%(refname:short)', 'refs/remotes')
+    if code or remote:
+        return f'the last commit is already on {remote.splitlines()[0] if remote else "a remote branch"}, so it is not amended'
+    branch = git(root, 'symbolic-ref', '-q', '--short', 'HEAD')[1]
+    if git(root, 'config', f'branch.{branch}.merge')[1] and git(root, 'rev-parse', '-q', '--verify', '@{upstream}')[0]:
+        return 'this branch has an upstream that git does not track here, so the last commit may be pushed and is not amended'
+
+
+def commit(root, headline, names, amend=False):
     """None once committed, else why not. --only leaves whatever else is staged as it was."""
+    headline = headline.strip().split('\n')[0].strip()
+    if CREDIT.search(headline):
+        return 'the headline credits an author or tool; give it again without that'
     names = list(dict.fromkeys(os.path.normpath(n) for n in names))
     outside = [n for n in names if not n.startswith('docs' + os.sep)]
     if outside:
         return f'only files in docs/ can be committed, not {", ".join(outside)}'
     if not trusted(root):
         return UNRECORDED
-    why = no_commit(root, names) or '; '.join(check(root, names))
+    why = no_commit(root, names) or (no_amend(root) if amend else None) or '; '.join(check(root, names))
     if why:
         return why
     status = {n: git(root, 'status', '--porcelain', '--', n)[1] for n in names}
     changed = [n for n in names if status[n]]  # also drops a deleted file that git never had
-    if not changed:
+    if not changed and not (amend and headline != git(root, 'log', '-n1', '--format=%B')[1]):
         return 'nothing changed'
     new = [n for n in changed if status[n].startswith('??')]
     if new:
         git(root, 'add', '-N', '--', *new)
-    code, _, err = git(root, 'commit', '-q', '-m', headline.strip().split('\n')[0], '--only', '--', *changed, timeout=60)
-    if code and new:
-        git(root, 'reset', '-q', '--', *new)
-    return (err[-500:] or f'git commit exited {code}') if code else None
+    code, _, err = git(root, 'commit', '-q', *(['--amend'] if amend else []), '-m', headline, '--only', '--', *changed,
+                       timeout=60)
+    if code:
+        if new:
+            git(root, 'reset', '-q', '--', *new)
+        return err[-500:] or f'git commit exited {code}'
+    last_commit(identity(root), git(root, 'rev-parse', 'HEAD')[1])
 
 
 def main(args):
     if args and args[0] in ('--before', '--check', '--commit', '--trust'):
+        amend = args[:2] == ['--commit', '--amend']
+        if amend:
+            args = [args[0]] + args[2:]
         root, rest = project_root(os.path.abspath(args[1])), args[2:]
         if args[0] == '--trust':
             print(f'recorded {trust(root)}')
@@ -292,7 +337,7 @@ def main(args):
                 problems.insert(0, UNRECORDED)
             print('\n'.join(problems) or 'ok')
             return 1 if problems else 0
-        why = commit(root, rest[0], rest[1:])
+        why = commit(root, rest[0], rest[1:], amend)
         print(f'not committed: {why}' if why else 'committed ' + git(root, 'log', '-n1', '--format=%h %s')[1])
         return 1 if why else 0
     try:
