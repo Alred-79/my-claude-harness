@@ -4,6 +4,7 @@ A queued run (CLAUDE_UNATTENDED) does its job itself, so it gets routing.md with
 read-only and so has no subagents.
 
 The orchestrator subagent gets routing.md and subagent.md: it routes work like the main chat but is a worker.
+Workers also get skills-index.md, a short card for each skill, which menus.py writes.
 CLAUDE.md reaches both sides, so it holds only what both need. Fails open: on any error it adds nothing.
 """
 import json, os, sys
@@ -24,7 +25,11 @@ def decide(data, rules=RULES):
         return None
     if unattended:
         names = ['routing.md']
-    text = '\n\n'.join(open(os.path.join(rules, n)).read().strip() for n in names)
+    paths = [os.path.join(rules, n) for n in names]
+    cards = os.path.join(os.path.dirname(rules), 'skills-index.md')
+    if event == 'SubagentStart' and os.path.exists(cards):  # workers do not go looking for it, so they are given it
+        paths.append(cards)
+    text = '\n\n'.join(open(p).read().strip() for p in paths)
     return {'hookSpecificOutput': {'hookEventName': event, 'additionalContext': text}}
 
 

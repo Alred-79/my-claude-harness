@@ -23,6 +23,7 @@ Everything is recorded in `<config>/harness/manifest.json`. On the first run, `s
 | Plugins | The plugins in `harness/plugins.json`, installed from their own marketplaces with `claude plugin install`. Failures are reported and skipped. A plugin an earlier run of this installer added that the list no longer names (superpowers) is uninstalled. |
 
 After installing, `menus.py` writes a skills menu into each worker, listing only the skills that are actually installed, and adds Playwright or Context7 tools to the workers that use them only when those plugins are present. An agent whose tool list names a missing MCP server can fail to launch, so that list is never written ahead of time.
+It also writes `<config>/harness/skills-index.md`: a two-sentence card for every installed skill a worker can use, saying when to use it and how it fits with the others. The SubagentStart hook gives the cards to every worker (about 1,000 tokens), because workers told only where the file was opened it in 1 of 8 runs. A worker opens a skill only when its card fits a step. A job that outgrows a worker goes back to the orchestrator or main chat, which sends a fresh worker.
 Run `python3 <config>/harness/menus.py` again after adding or removing skills.
 
 Rerunning `install.sh` updates the files, removes skills and agents this version no longer ships, and changes nothing else. Uninstall removes the skills, agents, hooks, status line, rules block and the plugins and marketplaces it added. If nothing else changed, it puts back the original `settings.json` and `CLAUDE.md` byte for byte. The backup folder is kept, and any queued jobs (with their logs and results) are moved into it.
@@ -36,7 +37,7 @@ Each rule is written in one place, the file that reaches exactly the agents that
 | `rules/shared.md` | the block in `CLAUDE.md` | sessions, and workers except `Explore` and `web-researcher` | how to work and report, what waits for the user, queueing long jobs |
 | `rules/main.md` | SessionStart hook | the main chat | understand, commission, steer, decide, save; its three skills; the wrap-up format, which `guard/wrapup.py` also reads from here |
 | `rules/routing.md` | SessionStart hook, and SubagentStart for `orchestrator` | the main chat, the `orchestrator`, and queued runs with `--edits` | who does what, briefs, scouting, when to verify, handoffs |
-| `rules/subagent.md` | SubagentStart hook | workers except `Explore` and `web-researcher`, and the `orchestrator` | reading the brief's files and skills, not being able to ask, short returns, the HANDOFF block |
+| `rules/subagent.md` | SubagentStart hook | workers except `Explore` and `web-researcher`, and the `orchestrator` | reading the brief's files and skills, matching steps to the skill cards, handing back a job that outgrew them, not being able to ask, short returns, the HANDOFF block |
 | `agents/<name>.md` | Claude Code | that agent | only what makes it different, plus the menu `menus.py` writes |
 
 Limits that a hook enforces are explained in the hook's refusal and not in the rules.

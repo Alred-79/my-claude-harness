@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Offline tests: python3 <this folder>/tests.py  (no model calls)."""
-import datetime, json, os, shutil, stat, subprocess, sys, tempfile, time, unittest, unittest.mock, zoneinfo
+import datetime, json, os, re, shutil, stat, subprocess, sys, tempfile, time, unittest, unittest.mock, zoneinfo
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 TMP = tempfile.mkdtemp()
@@ -1267,6 +1267,28 @@ class Installer(unittest.TestCase):
         self.assertEqual(shown['fix-issue'], 'name-only')
         for name in ('brainstorming', 'learn-ledger', 'save'):
             self.assertNotIn(name, shown)
+
+    def test_the_index_has_a_card_for_every_installed_skill_a_worker_can_use(self):
+        self.install('--skip-plugins')
+        sys.path.insert(0, os.path.join(ROOT, 'harness'))
+        import install, menus
+        with open(os.path.join(self.cfg, 'harness', 'skills-index.md')) as f:
+            text = f.read()
+        listed = re.findall(r'^- \*\*([\w-]+)\*\*', text, flags=re.M)
+        self.assertEqual(len(listed), len(set(listed)))
+        self.assertEqual(set(listed), set(install.repo_skills()) - install.MAIN_SKILLS)
+        carded = {name for cards in menus.CARDS.values() for name, _, _ in cards}
+        on_menus = {n for rows in menus.MENUS.values() for _, names in rows for n in names.split()}
+        self.assertEqual(on_menus - carded, set())
+        self.assertNotIn('semgrep', listed)  # its plugin was skipped
+        rules = os.path.join(self.cfg, 'harness', 'rules')
+        given = {a: context.decide({'hook_event_name': 'SubagentStart', 'agent_type': a}, rules)
+                 for a in ('worker-sonnet', 'orchestrator', 'Explore')}
+        for agent in ('worker-sonnet', 'orchestrator'):
+            self.assertIn('**statistician**', given[agent]['hookSpecificOutput']['additionalContext'])
+        self.assertIsNone(given['Explore'])
+        main = context.decide({'hook_event_name': 'SessionStart'}, rules)
+        self.assertNotIn('# Skills index', main['hookSpecificOutput']['additionalContext'])
 
     def test_what_is_no_longer_shipped_is_retired_and_the_users_file_comes_back(self):
         self.put('agents/cheap-agent.md', 'mine')
