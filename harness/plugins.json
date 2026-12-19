@@ -30,32 +30,8 @@
       "licence": "CC-BY-SA-4.0"
     },
     {
-      "id": "insecure-defaults@trailofbits",
-      "for": "security-worker: unsafe defaults and secrets",
-      "source": "github.com/trailofbits/skills",
-      "licence": "CC-BY-SA-4.0"
-    },
-    {
-      "id": "supply-chain-risk-auditor@trailofbits",
-      "for": "security-worker: dependencies",
-      "source": "github.com/trailofbits/skills",
-      "licence": "CC-BY-SA-4.0"
-    },
-    {
       "id": "static-analysis@trailofbits",
-      "for": "security-worker: Semgrep scans",
-      "source": "github.com/trailofbits/skills",
-      "licence": "CC-BY-SA-4.0"
-    },
-    {
-      "id": "sharp-edges@trailofbits",
-      "for": "security-worker: easy-to-misuse APIs",
-      "source": "github.com/trailofbits/skills",
-      "licence": "CC-BY-SA-4.0"
-    },
-    {
-      "id": "agentic-actions-auditor@trailofbits",
-      "for": "security-worker: GitHub Actions that run agents",
+      "for": "security-worker: Semgrep and CodeQL scans (both programs installed separately)",
       "source": "github.com/trailofbits/skills",
       "licence": "CC-BY-SA-4.0"
     }

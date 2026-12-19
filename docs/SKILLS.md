@@ -39,14 +39,10 @@ A worker's menu below is its fallback when its brief names no skill.
 
 | Skill | When | Workers |
 |---|---|---|
-| `agentic-actions-auditor` | GitHub Actions that run AI agents | security-worker |
 | `codeql` | On request. `semgrep` is the default scan. | none |
 | `differential-review` | Review a diff, branch or PR | security-worker |
-| `insecure-defaults` | Unsafe defaults, fail-open config, hardcoded secrets (only if the installed version ships it as a skill; the current one is a command) | security-worker |
 | `sarif-parsing` | On request, for scan result files. | none |
 | `semgrep` | Static scan with Semgrep | security-worker |
-| `sharp-edges` | Easy-to-misuse APIs | security-worker |
-| `supply-chain-risk-auditor` | Dependencies and supply chain | security-worker |
 
 ### From Anthropic
 

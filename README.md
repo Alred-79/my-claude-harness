@@ -79,6 +79,7 @@ Also installed:
 ## Requirements and limits
 
 - Python 3 and the `claude` CLI on your PATH. Without the CLI, plugins are skipped and the menus shrink to match.
+- Semgrep and CodeQL scans need those two programs, which you install separately.
 - The queue scheduler ships as a macOS launchd job and notifications use `osascript`. On other systems, use cron; notifications are skipped.
 - The guard and queue are built for plans with 5-hour and weekly limits. An account billed per token has no windows, so the guard never blocks and queued jobs start right away.
 - The 400k main-session cap needs a model whose context window is larger than 400k.

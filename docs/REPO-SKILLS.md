@@ -92,7 +92,7 @@ Eleven skills are written for this repo: ten with eval cases, plus `save`. Eight
 | [Matt Pocock](https://github.com/mattpocock/skills), copied here | 3 | `codebase-design`. `writing-for-agents` and `prototype` are named in a worker's brief |
 | [ECC](https://github.com/affaan-m/everything-claude-code), copied here | 1 | `database-migrations` (engineering) |
 | [superpowers](https://github.com/obra/superpowers), four skills copied here | 4 | `brainstorming` (main chat), `test-driven-development`, `writing-plans`, `verification-before-completion` |
-| [Trail of Bits](https://github.com/trailofbits/skills) | 8 | `security-worker`: diff review, unsafe defaults, supply chain, Semgrep, sharp edges, agent CI audit |
+| [Trail of Bits](https://github.com/trailofbits/skills) | 4 | `security-worker`: diff review, Semgrep. CodeQL and SARIF parsing on request |
 | [Anthropic](https://github.com/anthropics/claude-plugins-official) | 1 | `frontend-design` |
 
 The Playwright and Context7 plugins are installed too. They add tools, not skills. Counts are as of December 2026 and can change when a source updates.

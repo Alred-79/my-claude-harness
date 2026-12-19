@@ -15,8 +15,7 @@ SOURCE = {
                  'productionize revamp-ui save skill-sourcer statistician',
     'superpowers (four of its skills, in skills/third-party/)': 'brainstorming test-driven-development '
                    'verification-before-completion writing-plans',
-    'Trail of Bits': 'differential-review supply-chain-risk-auditor semgrep codeql sarif-parsing sharp-edges '
-                     'agentic-actions-auditor insecure-defaults',
+    'Trail of Bits': 'differential-review semgrep codeql sarif-parsing',
     'Anthropic': 'frontend-design',
     'Matt Pocock (in skills/third-party/)': 'codebase-design prototype writing-for-agents',
     'ECC (in skills/third-party/)': 'database-migrations',
@@ -50,8 +49,6 @@ def main():
                 who = ', '.join(dict.fromkeys(a for _, a in uses[name]))
             else:
                 whens, who = OFF_MENU[name], 'none'
-            if name == 'insecure-defaults':
-                whens += ' (only if the installed version ships it as a skill; the current one is a command)'
             out.append(f'| `{name}` | {whens} | {who} |')
     unlisted = set(uses) - set(' '.join(SOURCE.values()).split())
     if unlisted:

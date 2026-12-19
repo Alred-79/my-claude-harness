@@ -20,7 +20,7 @@ Everything is recorded in `<config>/harness/manifest.json`. On the first run, `s
 | `harness/` | Usage guard, routing and rules hooks (router, rules, project files), `rules/`, the `cq` job queue, `menus.py`, `bin/cheap-agent` (low-cost chat, about 3k tokens) with its `cheap-agent-prompt.md`, and a launchd plist for the queue (written, never loaded). |
 | `settings.json` | PreToolUse and PostToolUse hooks for the guard and router (the router sees every tool call, to limit the main chat's tools), SessionStart hooks that add the rules and the project files, a PreCompact hook that asks the summary to list what is not saved yet, a SubagentStart hook that adds the worker rules, SubagentStart and SubagentStop hooks that let the router count running subagents, a Stop hook that asks, once per turn end, for a cumulative wrap-up after a long run (even while work is still running; a save on its own does not count), a status line showing model and usage (only if you have none), `autoCompactWindow: 400000`, and `skillOverrides` that list every skill by name only except the ones the main chat loads itself, `brainstorming` and `save` (a setting you already made wins). Your other keys and hooks are kept. |
 | `CLAUDE.md` | One marked block holding `harness/rules/shared.md`, the working style that sessions and workers both need. Text outside the block is untouched. |
-| Plugins | The plugins in `harness/plugins.json`, installed from their own marketplaces with `claude plugin install`. Failures are reported and skipped. A plugin an earlier run of this installer added that the list no longer names (superpowers, skill-creator) is uninstalled. |
+| Plugins | The plugins in `harness/plugins.json`, installed from their own marketplaces with `claude plugin install`. Failures are reported and skipped. A plugin an earlier run of this installer added that the list no longer names (such as superpowers) is uninstalled. |
 
 After installing, `menus.py` writes a skills menu into each worker, listing only the skills that are actually installed, and adds Playwright or Context7 tools to the workers that use them only when those plugins are present. An agent whose tool list names a missing MCP server can fail to launch, so that list is never written ahead of time.
 It also writes `<config>/harness/skills-index.md`: a two-sentence card for every installed skill a worker can use, saying when to use it and how it fits with the others. The SubagentStart hook gives the cards to every worker (about 1,000 tokens), because workers told only where the file was opened it in 1 of 8 runs. A worker opens a skill only when its card fits a step. A job that outgrows a worker goes back to the orchestrator or main chat, which sends a fresh worker.
@@ -110,6 +110,7 @@ Why these numbers: Anthropic's multi-agent research system runs 3-5 subagents in
 ## Requirements and limits
 
 - Python 3 and the `claude` CLI on PATH. Without the CLI, plugins are skipped and the menus shrink to match.
+- The static-analysis skills run Semgrep and CodeQL, which the plugin does not bring: install the `semgrep` and `codeql` command-line programs yourself. Without them `security-worker` still reviews by reading.
 - The job queue runs only while its scheduler is loaded. On macOS the installer prints the `launchctl` command; elsewhere, run `cq tick` from cron every 5 minutes. Queue notifications use `osascript` and are skipped where it is missing.
 - A queued run without `--edits` gets only Read, Grep, Glob, WebSearch and WebFetch, with no MCP servers, skills or subagents, so allow rules such as `Bash(*)` cannot let it write. With `--edits` it gets your normal tools and allow rules, and file edits in `--cwd` are accepted.
 - A job is `done` only if the run ends its reply with `STATUS: DONE`; otherwise it is retried, carried on from its handoff note, or left `blocked` (see `cq list`; `cq retry <name>` runs it again). The queue saves the handoff note from the reply.
@@ -125,15 +126,14 @@ Why these numbers: Anthropic's multi-agent research system runs 3-5 subagents in
 | `database-migrations` | Copied into `skills/third-party/` from affaan-m/everything-claude-code | MIT |
 | `brainstorming`, `test-driven-development`, `verification-before-completion`, `writing-plans` | Copied into `skills/third-party/` from obra/superpowers (commit and edits in `skills/third-party/README.md`), with its LICENSE | MIT |
 | frontend-design, playwright, context7 | anthropics/claude-plugins-official | Apache-2.0 (marketplace); see each plugin |
-| differential-review, insecure-defaults, supply-chain-risk-auditor, static-analysis (semgrep, codeql, sarif-parsing), sharp-edges, agentic-actions-auditor | trailofbits/skills | CC-BY-SA-4.0 |
-
-insecure-defaults 2.0.x ships as a command rather than a skill, so the security-worker menu leaves it out while the command stays available.
+| differential-review, static-analysis (semgrep, codeql, sarif-parsing) | trailofbits/skills | CC-BY-SA-4.0 |
 
 ### Left out on purpose
 
 - The rest of superpowers: it is no longer installed as a plugin, so its session-start prompt and the skills nothing here uses are gone (the copied `test-driven-development` still mentions `writing-skills`, which does not resolve). `fix-issue` covers debugging.
 - The rest of mattpocock-skills: the plugin installs whole, and its tdd and diagnosing-bugs duplicate the copied test-driven-development and this repo's fix-issue.
 - superpowers' `dispatching-parallel-agents`: the orchestrator does this job.
+- insecure-defaults, supply-chain-risk-auditor, sharp-edges and agentic-actions-auditor (Trail of Bits): three short checks in `agents/security-worker.md` ask about unsafe defaults, vulnerable dependencies and outside text reaching an agent in CI. No check replaces sharp-edges (APIs that are easy to misuse).
 - fp-check (Trail of Bits): its Stop and SubagentStop hooks run a model check on every stop of every session.
 - understand-anything, taste-skill, gsap-skills, claude-design-skillstack, ui-ux-pro-max, warp, ralph-loop, conductor: not needed by any menu row, or only useful in one terminal or workflow.
 - Account-synced skills (deep-research, docx, pptx, xlsx, pdf, browser and computer use): they come with a claude.ai account, not from a public source.
@@ -142,4 +142,4 @@ insecure-defaults 2.0.x ships as a command rather than a skill, so the security-
 ### Optional companions with an unconfirmed source
 
 Some SKILL.md files mention these as optional references. The harness does not install them, and their exact source or licence is not confirmed here: 3d-web-experience, r3f-best-practices and three-best-practices (probably emalorenzo/three-agent-skills), impeccable (pbakaus/impeccable), emil-design-eng (emilkowalski/skills), humanizer (probably blader/humanizer), code-simplifier, data-scientist, and the analysis-* and data-* skills (nimrodfisher/data-analytics-skills).
-productionize mentions a `code-audit` skill for its security step. That skill is not in this repo yet; the harness security-worker and the Trail of Bits skills cover the step.
+productionize mentions a `code-audit` skill for its security step. That skill is not in this repo yet; the harness security-worker covers the step.
