@@ -56,7 +56,7 @@ Build wrong options from specific wrong models the learner might hold, never fil
 2. Make the goal concrete with one or two questions, not a lecture.
 3. Probe. Name the strands the goal depends on and bracket each one's floor and ceiling by binary search, entering near the top. Every probe question is sealed and graded. Stop when every strand is bracketed, or after about 8 questions for a narrow topic.
 4. Plan the minimal dependency tree from what is held to the goal. Record nodes with `LL node add --topic T --id N --title S --parents A,B` and show the plan as a coarse ASCII map.
-5. Per reasoning step, optionally a sealed `predict` question, then teach one step and log it with `LL teach --node N --file STEP.md` (the step as you taught it, the distiller's input), then one sealed check of the kind the step targets, then repair or continue.
+5. Per reasoning step, optionally a sealed `predict` question, then teach one step and log it with `LL teach --node N --file -` with the step on stdin as a heredoc (the step as you taught it, the distiller's input), then one sealed check of the kind the step targets, then repair or continue.
 6. Close with retests of every miss and every item that needed rung R3 or more, each on a fresh surface (new numbers, new context, same idea). Then dispatch the distiller (`agents/distiller.md`) with the topic and the `ll.py` path, print `LL levels`, and run `LL export` if a vault is set.
 
 ## review

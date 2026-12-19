@@ -19,7 +19,6 @@ MENUS = {
     'engineering-worker': [
         TDD, DEBUG,
         ('Plan a multi-step change, then carry the plan out', 'writing-plans executing-plans'),
-        ('Carry out a plan by handing each task to a fresh subagent', 'subagent-driven-development'),
         ('Work in a separate worktree, then finish the branch', 'using-git-worktrees finishing-a-development-branch'),
         ('Ask for a code review, or act on one', 'requesting-code-review receiving-code-review'),
         ('Take working code to production', 'productionize'),
@@ -37,8 +36,6 @@ MENUS = {
         DEBUG,
         ('Write an implementation plan', 'writing-plans'),
         ('Design a module or interface, or decide where a seam goes', 'codebase-design'),
-        ('Split work across subagents', 'dispatching-parallel-agents'),
-        ('Carry out a plan by handing each task to a fresh subagent', 'subagent-driven-development'),
         VERIFY,
     ],
     'frontend-worker': [
@@ -74,11 +71,6 @@ MENUS = {
         ('GitHub Actions that run AI agents', 'agentic-actions-auditor'),
         VERIFY,
     ],
-    'orchestrator': [
-        ('Plan the job before dispatching', 'writing-plans'),
-        ('Run independent tasks in parallel', 'dispatching-parallel-agents'),
-        VERIFY,
-    ],
     'browser-worker': [('Check a deployed or preview UI before shipping', 'browser-qa'), VERIFY],
 }
 
@@ -99,18 +91,15 @@ MCP_TOOL = {
 }
 
 def footer(rows, lines):
-    """The rules under a menu, naming only what this menu actually contains."""
+    """How to read the paths in this menu. When to read a skill at all is in rules/subagent.md."""
     table = '\n'.join(lines)
     notes = ['`{a,b}` means one folder per name.'] if '{' in table else []
     if '*' in table:
         notes.append('A `*` is a version folder: take the newest.')
     notes.append('Paths inside a skill are relative to its folder.')
-    verify = ', plus the verification one before you report' if VERIFY in rows else ''
-    return '\n'.join([
-        f'- Read only the skill that matches the task, two at most{verify}. Skip this for a trivial task.',
-        '- ' + ' '.join(notes),
-        '- You cannot ask the user. Where a skill says to ask, take the safe default and say so. Never install '
-        'software or send code or data to an outside service; report that it is needed instead.'])
+    if VERIFY in rows:
+        notes.append('On anything but a trivial task, also read the verification one before you report.')
+    return ' '.join(notes)
 
 
 HEADING = '## Skills: read the one that fits before you start'

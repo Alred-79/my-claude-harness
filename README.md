@@ -1,12 +1,12 @@
 # mySkillsPublic
 
-A Claude Code harness built on [superpowers](https://github.com/obra/superpowers) and on skills from [Matt Pocock](https://github.com/mattpocock/skills), [Everything Claude Code](https://github.com/affaan-m/everything-claude-code) (ECC) and [Trail of Bits](https://github.com/trailofbits/skills), with 14 specialized workers and 12 skills of its own. Each of those 12 ships its own eval cases (not yet run).
+A Claude Code harness that includes skills from [superpowers](https://github.com/obra/superpowers), [Matt Pocock](https://github.com/mattpocock/skills), [Everything Claude Code](https://github.com/affaan-m/everything-claude-code) (ECC) and [Trail of Bits](https://github.com/trailofbits/skills), with working rules inspired by [guidelines distilled from Andrej Karpathy's posts](https://github.com/multica-ai/andrej-karpathy-skills). It adds 14 specialized workers, an orchestrator that plans multi-step tasks, and 13 skills of its own. Twelve of those ship eval cases, not yet run.
 
 ## How the pieces fit
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/assets/flow-dark.svg">
-  <img src="docs/assets/flow-light.svg" width="100%" alt="One request moving through the harness. The main session routes it to the cheapest worker that fits (Haiku, Sonnet or Opus, each with its own skill menu and context cap). The result goes to review-worker, and once all agents have finished, a Stop hook asks for one summary of every request. Underneath, a usage guard checks every tool call. Near the limit it blocks new workers, a handoff note is written, and after the reset the cq queue starts a new run from that note.">
+  <img src="docs/assets/flow-light.svg" width="100%" alt="One request moving through the harness. The main chat discusses it with you and sends the work to one worker, or, when it has several steps, to an orchestrator that plans the task and runs its own workers and reviews. Workers are the cheapest that fit (Haiku, Sonnet or Opus, each with its own skill menu and context cap). The result goes to review-worker, and at every turn end, even while work is still running, a Stop hook asks for one summary of every request. Underneath, a usage guard checks every tool call. Near the limit it blocks new workers, a handoff note is written, and after the reset the cq queue starts a new run from that note.">
 </picture>
 
 Which file does what, once installed:
@@ -18,11 +18,11 @@ Which file does what, once installed:
 ├── agents/*.md                one per worker: model, context cap, skill menu
 ├── skills/*/SKILL.md          opened only when a task calls for it
 └── harness/
-    ├── rules/orchestrator.md  main session only: routing, review, wrap-up
-    ├── rules/subagent.md      workers only: short returns, handoffs
-    ├── guard/                 usage guard, router, job queue (cq), wrap-up hook
-    ├── bin/claude-orchestrator  start a big job with an Opus coordinator
-    └── bin/cheap-agent          low-cost Haiku chat, about 3k tokens
+    ├── rules/main.md          main chat: discuss, decide, commission, wrap up
+    ├── rules/routing.md       main chat and orchestrator: who does what, briefs, scouting, when to verify
+    ├── rules/subagent.md      workers and orchestrator: follow the brief, short returns, handoffs
+    ├── guard/                 usage guard, router (spawn limits, main-chat tool limit), project-files hook, job queue (cq), wrap-up hook
+    └── bin/cheap-agent        low-cost Haiku chat, about 3k tokens
 ```
 
 Every file the installer touches, and why it is not a plugin: [docs/HARNESS.md](docs/HARNESS.md).
@@ -35,11 +35,13 @@ Every file the installer touches, and why it is not a plugin: [docs/HARNESS.md](
 | Sonnet | `worker-sonnet` (implementation), `engineering-worker`, `frontend-worker`, `data-worker`, `writing-worker`, `research-worker` (reports), `web-researcher` (lookups), `browser-worker`, `review-worker` (tries to refute results), `all-skills-worker` |
 | Opus | `worker-opus` (hard bugs, design), `security-worker` |
 
-`orchestrator` (Opus) is a fifteenth agent file: the coordinator that `claude-orchestrator` starts. `cheap-agent` (Haiku) is a sixteenth, not a worker: a low-cost chat for cheap usage, about 3k tokens at first load. `harness/bin/cheap-agent` starts it as a plain conversation with web search and file read, write and edit. It loads no user settings, so the usage guard does not run in it.
+`orchestrator` (Opus) is a fifteenth agent file: a subagent the main chat sends any multi-step task to. It designs a plan for that task, runs workers, helpers and a verifier, and returns a short report.
+
+`harness/bin/cheap-agent` is a launcher, not a worker: a plain low-cost Haiku conversation, about 3k tokens at first load, with web search and file read, write and edit. It loads no user settings, so the usage guard does not run in it.
 
 ## Skills
 
-The 12 written here, each with an `evals/` folder:
+The 13 written here, 12 of them with an `evals/` folder:
 
 | Skill | For |
 |---|---|
@@ -55,11 +57,12 @@ The 12 written here, each with an `evals/` folder:
 | [skill-sourcer](skill-sourcer/) | Find a skill and safety-check it before installing |
 | [microworld](microworld/) | A playable explainer built from real execution traces |
 | [learn-ledger](learn-ledger/) | Tutoring scored from what you actually answered |
+| [save](save/) | Keeps what you agreed in the project's files. The main chat runs it; you can type `/save` too |
 
 Also installed:
 
-- Copied into [third-party/](third-party/): `codebase-design`, `prototype`, `writing-for-agents` (Matt Pocock), `browser-qa`, `database-migrations` (ECC).
-- Plugins: superpowers, Trail of Bits and Anthropic's. Playwright and Context7 add tools to the workers that use them.
+- Copied into [third-party/](third-party/): `codebase-design`, `prototype`, `writing-for-agents` (Matt Pocock), `browser-qa`, `database-migrations` (ECC), and nine of superpowers' skills (`brainstorming`, `test-driven-development`, `writing-plans`, `verification-before-completion` and five more).
+- Plugins: Trail of Bits and Anthropic's. Playwright and Context7 add tools to the workers that use them.
 
 [Which worker gets which skill](docs/SKILLS.md) · [What each skill does, and installing just one](docs/REPO-SKILLS.md)
 
@@ -68,9 +71,11 @@ Also installed:
 - **Context stays bounded.** Workers compact at 100k to 200k tokens depending on the model. One that nears its limit ends with a handoff block, and a fresh worker of the same tier finishes. The main session compacts at 400k.
 - **The session stops before your plan limit does.** At 90% of the 5-hour window or 95% of the week, a guard blocks new workers and asks for a handoff note. The `cq` queue starts a new run from that note after the reset.
 - **Results are checked before they are called done.** For multi-file or risky code, security work, research you will act on, and anything you publish, the rules hand the artifact (not the conclusion) to `review-worker` for one round.
-- **A long run ends with a wrap-up you can read cold.** After a run that used workers or many tool calls, a Stop hook asks once for a summary: what you asked, the result, the state now, and what needs you.
+- **Read only the latest wrap-up.** After a prompt that used workers or many tool calls, every turn end gets a wrap-up, even while work is still running. Each replaces the last and covers the run so far: what you asked, the latest result, what is still running, and what needs you.
 - **Uninstall puts things back.** Every change is recorded in a manifest. If nothing else touched them, `settings.json` and `CLAUDE.md` come back byte for byte.
-- **Work goes to the cheapest worker that can do it.** There are 14 workers on Haiku, Sonnet or Opus, each scoped to one kind of job. The session's rules carry the routing table, and a hook sends `general-purpose` calls to a Sonnet worker and moves web lookups off Opus.
+- **The main chat only discusses, decides and commissions.** One step goes to one worker; a task with several steps goes to one `orchestrator`, which plans it; independent features go to one orchestrator each. A hook limits the main chat to delegating, messaging agents, asking you, running skills and plan mode, and refuses its other tools with the worker to use. Start Claude Code with `CLAUDE_MAIN_TOOLS=all` to lift the limit. When something is settled, it saves it and tells you in a line.
+- **What you agreed survives compaction.** The main chat keeps your project's vision, decisions and features in `docs/PROJECT.md` and the work in hand in `docs/STATE.md`, and a hook adds both to every session. A reversed decision is replaced, so later plans do not see it; the old one goes to `docs/HISTORY.md`, which is never loaded. Each save is a local git commit of those files only, so a reversal saved on one branch applies to another once merged. The hook has not been tested in a live session, and a known Claude Code bug (#116941) may affect SessionStart context.
+- **Work goes to the cheapest worker that can do it.** There are 14 workers on Haiku, Sonnet or Opus, each scoped to one kind of job. A hook sends `general-purpose` calls to a Sonnet worker and moves web lookups off Opus.
 - **Each worker sees a short skill menu.** The installer writes into each worker only the skills that fit its job and are actually installed. The worker opens a skill when the task calls for it.
 
 ## Requirements and limits
@@ -85,7 +90,7 @@ Also installed:
 
 ## Credits and licence
 
-This repo is [MIT](LICENSE). The skills in [third-party/](third-party/) are copied unchanged from [mattpocock/skills](https://github.com/mattpocock/skills) (MIT, Matt Pocock) and [affaan-m/everything-claude-code](https://github.com/affaan-m/everything-claude-code) (MIT, Affaan Mustafa). Each folder keeps its author's LICENSE, and [third-party/README.md](third-party/README.md) records the source commits. Plugins install from their authors under their own licences: superpowers (MIT), Anthropic's plugins (Apache-2.0 marketplace) and Trail of Bits (CC-BY-SA-4.0). See [docs/HARNESS.md](docs/HARNESS.md).
+This repo is [MIT](LICENSE). The skills in [third-party/](third-party/) are copied, with a few edits listed there, from [mattpocock/skills](https://github.com/mattpocock/skills) (MIT, Matt Pocock), [affaan-m/everything-claude-code](https://github.com/affaan-m/everything-claude-code) (MIT, Affaan Mustafa) and [obra/superpowers](https://github.com/obra/superpowers) (MIT, Jesse Vincent; nine of its skills, so this harness is inspired by superpowers and includes parts of it). Each folder keeps its author's LICENSE, and [third-party/README.md](third-party/README.md) records the source commits. Plugins install from their authors under their own licences: Anthropic's plugins (Apache-2.0 marketplace) and Trail of Bits (CC-BY-SA-4.0). See [docs/HARNESS.md](docs/HARNESS.md).
 
 Editing this repo? Start with [CLAUDE.md](CLAUDE.md).
 

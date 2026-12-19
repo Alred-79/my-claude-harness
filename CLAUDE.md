@@ -1,13 +1,13 @@
 # Working on this repo
 
 This file is for agents editing this repo.
-The rules the installed harness adds live in `harness/rules/`; edit them there, not here: `shared.md` reaches sessions and workers, `orchestrator.md` only sessions, `subagent.md` only workers. Put each rule in one of the three.
+The rules the installed harness adds live in `harness/rules/`; edit them there, not here: `shared.md` reaches sessions and workers, `main.md` only the main chat, `routing.md` the main chat and the `orchestrator`, `subagent.md` the workers and the `orchestrator`. Put each rule in one of the four; `docs/HARNESS.md` has the full table.
 
 ## Rules for changes here
 
 - Never add your agent name or a Co-Authored-By line to a commit or PR.
 - The repo is public. Never commit an email address, a `/Users/<name>` or `/home/<name>` path, tokens, memory files, or personal or employer content. Grep the whole diff for these before each commit.
-- Third-party plugins are installed from their own sources by `harness/plugins.json`. A single third-party skill may be copied into `third-party/<name>/` only if its licence allows it; keep its LICENSE, record the source commit in `third-party/README.md`, and do not edit it.
+- Third-party plugins are installed from their own sources by `harness/plugins.json`. A single third-party skill may be copied into `third-party/<name>/` only if its licence allows it; keep its LICENSE, and record the source commit in `third-party/README.md`. Edit it only where it would not work in this harness, and list each edit there.
 - A claim in a README, spec or SKILL.md must match what the repo backs. Do not state results that were not measured. Log fixes in `docs/ACCURACY.md`.
 - Editing a skill or agent prompt gets one adversarial review round. Fix only what would make it take a wrong action.
 - Keep skills lean. Before adding a skill or a menu row, check that no existing one does the job; one skill per job.

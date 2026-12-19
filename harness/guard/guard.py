@@ -47,7 +47,8 @@ def decide(hook, data, unattended):
     if not soft:
         return None
     wrap = (f"{soft}. Keep the reserve: start no new work. Finish the current step, write a short handoff "
-            f"note (done, next step, file paths), and queue the rest with: "
+            f"note (done, next step, file paths; the main chat's tool limit is lifted, so it writes the note itself), "
+            f"and queue the rest with: "
             f"{CQ} add <name> --cwd <dir> --then '<instructions that point at the note>'")
     if unattended:
         wrap = soft + UNATTENDED_WRAP

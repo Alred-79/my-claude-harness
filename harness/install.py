@@ -8,11 +8,12 @@
 What it touches, all recorded in <config>/harness/manifest.json so uninstall can reverse it:
   agents/<name>.md            workers, the orchestrator, and agents nested in this repo's skills
   skills/<name>/              this repo's skills (without their evals) and the copies in third-party/
-  harness/                    guard hooks, job queue, menu generator, orchestrator launcher, scheduler template,
-                              and rules/: orchestrator.md and subagent.md, which hooks add to sessions and to workers
+  harness/                    guard hooks, job queue, menu generator, cheap-agent launcher, scheduler template,
+                              and rules/: main.md, routing.md and subagent.md, which hooks add to sessions and workers
   settings.json               hooks, status line, autoCompactWindow and skillOverrides merged in, after a backup
   CLAUDE.md                   one marked block: the working rules that sessions and workers both need
-  plugins                     third-party plugins from harness/plugins.json, installed from their own sources
+  plugins                     third-party plugins from harness/plugins.json, installed from their own sources;
+                              a plugin this installer added that the list no longer names is uninstalled
 It never loads the scheduler; the summary says how to.
 """
 import argparse, datetime, json, os, re, shlex, shutil, subprocess, sys
@@ -25,13 +26,15 @@ BEGIN = '<!-- coding-harness:begin (managed by mySkillsPublic install.py; edits 
 END = '<!-- coding-harness:end -->'
 ABSENT = '__absent__'
 MAIN_WINDOW = 400000
-# Listed by name only, so the description costs the session no context. Still usable: workers read a skill by path.
-# Test a skill before adding it: without its description the session stopped picking codebase-design and explain-changes.
-SKILL_OVERRIDES = {name: 'name-only' for name in
-                   ('prototype', 'better-tools', 'productionize', 'microworld', 'browser-qa', 'database-migrations')}
-GUARD_FILES = ['guard.py', 'route.py', 'context.py', 'wrapup.py', 'usage.py', 'statusline.py', 'cq', 'tests.py']
-RULE_FILES = ['shared.md', 'orchestrator.md', 'subagent.md']
-HOOK_SCRIPTS = ['guard.py', 'route.py', 'context.py', 'wrapup.py']
+# The only skills the main chat loads itself (rules/main.md), so the only ones whose description it needs. The rest are
+# listed by name only: it names them in a brief and the worker reads them by path. /<name> still runs any of them.
+MAIN_SKILLS = {'brainstorming', 'learn-ledger', 'save'}
+GUARD_FILES = ['guard.py', 'route.py', 'context.py', 'project.py', 'wrapup.py', 'usage.py', 'statusline.py', 'cq', 'tests.py']
+RULE_FILES = ['shared.md', 'main.md', 'routing.md', 'subagent.md']
+# Left by earlier versions: one rules file, the main rules' old name, the orchestrator launcher.
+STALE_FILES = ['rules.md', 'rules/orchestrator.md', 'bin/claude-orchestrator']
+# What a hand install under <config>/guard/ ran before this harness (context.py and project.py are new here).
+HAND_SCRIPTS = ['guard.py', 'route.py', 'wrapup.py']
 
 
 def log(msg):
@@ -78,27 +81,21 @@ def why_failed(r):
     return 'timed out' if r is None else (r.stderr or r.stdout).strip()[:200]
 
 
-def docstring_line(path):
-    try:
-        with open(path, errors='replace') as f:
-            return next((line.strip() for line in f if line.startswith('"""')), None)
-    except OSError:
-        return None
-
-
 def is_hand_installed(command, cfg):
-    """Whether a hook command runs a copy of our hook script from <config>/guard, outside the harness dir."""
+    """Whether a hook command is one a hand install left: guard.py, route.py or wrapup.py, or `cat wrapup.md`, in <config>/guard.
+
+    Matched by file name, not content, because older copies of the scripts differ from ours."""
     try:
         words = shlex.split(command)
     except ValueError:
         return False
-    for word in words:
-        path = os.path.expanduser(os.path.expandvars(word))
-        name = os.path.basename(path)
-        if name in HOOK_SCRIPTS and os.path.realpath(os.path.dirname(path)) == os.path.realpath(
-                os.path.join(cfg, 'guard')):
-            ours = docstring_line(os.path.join(REPO, 'harness', 'guard', name))
-            return ours is not None and docstring_line(path) == ours
+    guard = os.path.realpath(os.path.join(cfg, 'guard'))
+    paths = [os.path.expanduser(os.path.expandvars(w)) for w in words]
+    cat = len(words) == 2 and os.path.basename(words[0]) == 'cat'
+    for path in paths:
+        name, where = os.path.basename(path), os.path.realpath(os.path.dirname(path))
+        if where == guard and (name in HAND_SCRIPTS or (cat and name == 'wrapup.md')):
+            return True
     return False
 
 
@@ -110,6 +107,14 @@ def repo_skills():
             if os.path.isfile(os.path.join(root, d, 'SKILL.md')):
                 out.setdefault(d, os.path.join(root, d))
     return out
+
+
+def support_dirs():
+    """Folder name -> source: third-party/ folders without a SKILL.md that a copied skill's scripts call
+    (executing-plans runs ../../subagent-driven-development/scripts/)."""
+    root = os.path.join(REPO, 'third-party')
+    return {d: os.path.join(root, d) for d in sorted(os.listdir(root))
+            if os.path.isdir(os.path.join(root, d)) and not os.path.isfile(os.path.join(root, d, 'SKILL.md'))}
 
 
 def frontmatter_name(path):
@@ -181,12 +186,15 @@ class Install:
         guard = {'type': 'command', 'command': self.hook_cmd('guard.py'), 'timeout': 15}
         route = {'type': 'command', 'command': self.hook_cmd('route.py'), 'timeout': 15}
         context = {'type': 'command', 'command': self.hook_cmd('context.py'), 'timeout': 15}
+        project = {'type': 'command', 'command': self.hook_cmd('project.py'), 'timeout': 15}
         wrapup = {'type': 'command', 'command': self.hook_cmd('wrapup.py'), 'timeout': 15}
         return {'PreToolUse': [{'matcher': '*', 'hooks': [guard]},
-                               {'matcher': 'Agent|Task|WebSearch|WebFetch', 'hooks': [route]}],
+                               {'matcher': '*', 'hooks': [route]}],  # every tool: route.py limits the main chat's tools
                 'PostToolUse': [{'matcher': '*', 'hooks': [guard]}],
-                'SessionStart': [{'hooks': [context]}],
-                'SubagentStart': [{'hooks': [context]}],
+                'SessionStart': [{'hooks': [context]}, {'hooks': [project]}],
+                'PreCompact': [{'hooks': [project]}],
+                'SubagentStart': [{'hooks': [context, route]}],
+                'SubagentStop': [{'hooks': [route]}],
                 'Stop': [{'hooks': [wrapup]}]}
 
     # ---- steps
@@ -201,18 +209,14 @@ class Install:
         os.makedirs(os.path.join(self.h, 'rules'), exist_ok=True)
         for f in RULE_FILES:
             with open(os.path.join(REPO, 'harness', 'rules', f)) as src:
-                text = src.read().replace('{{HARNESS}}', self.h)
+                text = src.read().replace('{{HARNESS}}', self.h).replace('{{SKILLS}}', os.path.join(self.cfg, 'skills'))
             with open(os.path.join(self.h, 'rules', f), 'w') as dst:
                 dst.write(text)
-        if os.path.exists(os.path.join(self.h, 'rules.md')):  # where earlier versions kept the one rules file
-            os.remove(os.path.join(self.h, 'rules.md'))
+        for rel in STALE_FILES:
+            if os.path.exists(os.path.join(self.h, rel)):
+                os.remove(os.path.join(self.h, rel))
         os.makedirs(os.path.join(self.h, 'bin'), exist_ok=True)
-        launcher = os.path.join(self.h, 'bin', 'claude-orchestrator')
         env = '' if self.cfg == os.path.expanduser('~/.claude') else f'export CLAUDE_CONFIG_DIR="{self.cfg}"\n'
-        with open(launcher, 'w') as f:
-            f.write('#!/bin/sh\n# Main thread = orchestrator agent, compacting at 400k tokens.\n'
-                    f'{env}exec claude --agent orchestrator --autocompact 400000 "$@"\n')
-        os.chmod(launcher, 0o755)
         self.cheap_launcher(env)
         with open(os.path.join(REPO, 'harness', 'launchd', 'local.claude-queue.plist.template')) as f:
             plist = f.read()
@@ -227,7 +231,7 @@ class Install:
 
     def cheap_launcher(self, env):
         """A low-cost chat session (about 3k tokens at first load). It loads no user settings, so it gets its prompt and tools as flags."""
-        with open(os.path.join(REPO, 'agents', 'cheap-agent.md')) as f:
+        with open(os.path.join(REPO, 'harness', 'cheap-agent.md')) as f:
             _, head, body = f.read().split('---\n', 2)
         meta = dict(line.split(': ', 1) for line in head.splitlines())
         prompt = os.path.join(self.h, 'cheap-agent-prompt.md')
@@ -242,10 +246,28 @@ class Install:
                     '  --setting-sources project --strict-mcp-config --disable-slash-commands "$@"\n')
         os.chmod(launcher, 0o755)
 
+    def retire(self, kind, names, suffix=''):
+        """Remove what an earlier version installed and this one no longer ships, putting back any file it replaced."""
+        for name in [n for n in self.m[kind] if n not in names]:
+            path = os.path.join(self.cfg, kind, name + suffix)
+            if os.path.isdir(path) and not os.path.islink(path):
+                shutil.rmtree(path)
+            elif os.path.lexists(path):
+                os.remove(path)
+            self.m[kind].remove(name)
+            self.save()  # struck first, as in uninstall, so a rerun never deletes a file it already put back
+            saved = self.m['replaced'].get(path)
+            if saved and os.path.lexists(saved):
+                shutil.move(saved, path)
+            self.m['replaced'].pop(path, None)
+            self.save()
+
     def skills(self):
         root = os.path.join(self.cfg, 'skills')
         os.makedirs(root, exist_ok=True)
-        for name, src in repo_skills().items():
+        wanted = {**support_dirs(), **repo_skills()}
+        self.retire('skills', wanted)
+        for name, src in wanted.items():
             dst = os.path.join(root, name)
             if name not in self.m['skills']:
                 self.keep_original(dst)
@@ -260,6 +282,7 @@ class Install:
     def agents(self):
         root = os.path.join(self.cfg, 'agents')
         os.makedirs(root, exist_ok=True)
+        self.retire('agents', repo_agents(), '.md')
         for name, src in repo_agents().items():
             dst = os.path.join(root, name + '.md')
             if name not in self.m['agents']:
@@ -294,6 +317,7 @@ class Install:
                 if r is not None:
                     added.remove(name)
                     self.save()
+        self.drop_unlisted(spec, claude, env)
         installed = load_json(os.path.join(self.cfg, 'plugins', 'installed_plugins.json'), {}).get('plugins', {})
         ok, failed = 0, []
         for p in spec.get('plugins', []):
@@ -314,6 +338,18 @@ class Install:
         log(f'  plugins: {ok} installed, {len(spec.get("plugins", [])) - ok - len(failed)} already present'
             + (f', failed: {" ".join(failed)} (rerun later; the harness works without them)' if failed else ''))
 
+    def drop_unlisted(self, spec, claude, env):
+        """Uninstall plugins an earlier run added that plugins.json no longer lists (superpowers is now copied in part)."""
+        listed = {p['id'] for p in spec.get('plugins', [])}
+        for pid in [p for p in self.m['plugins_added'] if p not in listed]:
+            r = claude_cli([claude, 'plugin', 'uninstall', pid, '--scope', 'user'], env)
+            if r is not None and r.returncode == 0:
+                self.m['plugins_added'].remove(pid)
+                self.save()
+                log(f'  plugin {pid}: removed, no longer used')
+            else:
+                log(f'  plugin {pid}: no longer used, but removal failed ({why_failed(r)}); remove it with /plugin')
+
     def settings(self):
         path = os.path.join(self.cfg, 'settings.json')
         s = load_json(path, None) or {}
@@ -329,9 +365,9 @@ class Install:
         else:
             log('  status line: kept yours (the usage guard does not need it)')
         overrides = s.setdefault('skillOverrides', {})
-        for name, mode in SKILL_OVERRIDES.items():
+        for name in sorted(set(repo_skills()) - MAIN_SKILLS):
             if name not in overrides:  # a choice the user already made wins
-                overrides[name] = mode
+                overrides[name] = 'name-only'
                 self.m.setdefault('overrides_added', []).append(name)
         hooks = s.setdefault('hooks', {})
         strip_our_hooks(hooks, self.h)
@@ -412,7 +448,6 @@ class Install:
             log('  menus: no installed skill by these names, left out: ' + ' '.join(sorted(missing)))
         self.save()
         log(f'Done. Backup of what was there before: {self.backup}')
-        log(f'Big multi-part jobs: {os.path.join(self.h, "bin", "claude-orchestrator")}')
         if sys.platform == 'darwin':
             log('Job queue scheduler (not loaded): cp '
                 f'"{os.path.join(self.h, "launchd", "local.claude-queue.plist")}" ~/Library/LaunchAgents/ '
@@ -500,7 +535,7 @@ def uninstall(cfg):
         for pid in m['plugins_added']:
             s.get('enabledPlugins', {}).pop(pid, None)
         for name in m.get('overrides_added', []):
-            if s.get('skillOverrides', {}).get(name) == SKILL_OVERRIDES.get(name):
+            if s.get('skillOverrides', {}).get(name) == 'name-only':
                 s['skillOverrides'].pop(name)
         original = os.path.join(m['backup_dir'], 'settings.json')
         before = load_json(original, {}) if m['settings_original'] else {}

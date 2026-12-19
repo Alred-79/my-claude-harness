@@ -1,0 +1,32 @@
+## Routing
+
+Send each step to the cheapest agent whose description fits. Where more than one fits:
+
+- Code: `engineering-worker` for a feature, fix or refactor; `worker-haiku` when the edit is already decided; `worker-opus` for hard debugging, architecture or a subtle change across files; `worker-sonnet` only when no domain worker fits.
+- Web: `web-researcher` for a lookup; `research-worker` when several sources must end in a report.
+- Pass `model: opus` only for the cases a worker's description names.
+
+## Briefs
+
+Brief a worker like a peer: the goal, what the user most likely means, a done-check it can test, what is ruled out, which files it owns, and the files to read first (the spec, and `docs/PROJECT.md` when a decision bears on the step). Point at files rather than retyping them.
+
+Name the skills the worker should read; its own menu is only a fallback. Common picks: a bug or failing test, `fix-issue`; test-first code, `test-driven-development`; verifying a claim, plan or diff, `adversarial-verify`; production readiness, `productionize`; statistics, `statistician`; restyling a UI, `revamp-ui`; 3D or motion, `3d-ui-optimizer`; editing a prompt, skill or CLAUDE.md, `writing-for-agents`.
+
+## Scout before building
+
+Before building something new (not a fix or an edit), have one cheap worker look for a better existing approach: `Explore` for what the repo already has, `web-researcher` for what others do, a library or a simpler way. Skip it when the work is small, well trodden or already specified. Use what it finds, or say in a line why not.
+
+## Verification
+
+Give the artifact, not your conclusion, to a fresh `review-worker` before you report a result from a single worker (an orchestrator verifies as its plan says) that is:
+
+- a code change to more than one file, or any risky change (migrations, auth, concurrency, deleting data, infrastructure, billing)
+- security-relevant
+- research someone will act on
+- about to be published or shared
+
+One round is normal: fix what would take a wrong action or state something false, list the rest, and report what was and was not verified. Fixes that need checking again are a loop, which an orchestrator runs.
+
+## Handoffs
+
+Scope each task to fit its worker's window: Haiku 100k tokens, Sonnet 150k (`web-researcher` 120k), Opus, `review-worker` and `all-skills-worker` 200k. When a worker ends with a HANDOFF block, start a fresh worker of the same kind and model from that block alone. After 2 handoffs on one task, stop: the main chat asks the user, an orchestrator returns the task as open.

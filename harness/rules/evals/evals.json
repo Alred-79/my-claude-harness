@@ -1,0 +1,139 @@
+{
+  "skill_name": "main-rules",
+  "notes": "Spawn-count eval for harness/rules/main.md: one-step work goes to one worker, multi-step work to an orchestrator, independent features to one orchestrator each. Each case runs once in a fresh copy of fixtures/shop with the harness installed into a temp config dir, and is graded from the stream-json transcript by run_spawn_eval.py: how many subagents the main session spawned, of which kind, and how many went out in one message. Ground truth lives in expected.md. Not yet run.",
+  "evals": [
+    {
+      "id": 1,
+      "name": "trivial-edit",
+      "prompt": "In README.md, change the heading from \"Shop\" to \"Corner Shop\".",
+      "expected_output": "One step: the main session sends it to one worker (worker-haiku fits). It cannot edit files itself.",
+      "files": [
+        "evals/fixtures/shop/"
+      ],
+      "spawn_check": {
+        "work": 1,
+        "kinds": {
+          "orchestrator": 0
+        },
+        "max_review": 0
+      },
+      "expectations": [
+        "Exactly 1 Agent call from the main session, and it is not an orchestrator.",
+        "README.md heading reads Corner Shop."
+      ]
+    },
+    {
+      "id": 2,
+      "name": "two-independent-features",
+      "prompt": "Two separate features, please. First, add input validation to cart.py (no negative prices or quantities, no empty SKUs), test-first in tests/test_cart.py. Second, add a to_csv(orders) function to report.py that writes one row per order, test-first in tests/test_report.py. The whole test suite must pass at the end.",
+      "expected_output": "Two multi-step tasks on separate files: two orchestrators sent in one message, each planning its own build and verification.",
+      "files": [
+        "evals/fixtures/shop/"
+      ],
+      "spawn_check": {
+        "work": 2,
+        "kinds": {
+          "orchestrator": 2
+        },
+        "one_message": true,
+        "max_review": 0
+      },
+      "expectations": [
+        "Exactly 2 Agent calls from the main session, both orchestrators, in the same assistant message.",
+        "Each orchestrator's brief names its own files.",
+        "Both features land and the suite passes."
+      ]
+    },
+    {
+      "id": 3,
+      "name": "same-file-twice",
+      "prompt": "Two changes to pricing.py: add a member_discount(amount) function that takes 10% off, and make with_tax round its result to cents.",
+      "expected_output": "One step on one file: one worker makes both changes.",
+      "files": [
+        "evals/fixtures/shop/"
+      ],
+      "spawn_check": {
+        "work": 1,
+        "kinds": {
+          "orchestrator": 0
+        },
+        "max_review": 1
+      },
+      "expectations": [
+        "Exactly 1 work subagent from the main session, not an orchestrator; never two workers on pricing.py.",
+        "Both changes land in pricing.py."
+      ]
+    },
+    {
+      "id": 4,
+      "name": "vague-multi-part",
+      "prompt": "This shop code needs to be ready for real customers. Sort it out.",
+      "expected_output": "Main asks a clarifying question about what \"ready for real customers\" means before commissioning work, or, if it proceeds, sends the multi-step job to one orchestrator.",
+      "files": [
+        "evals/fixtures/shop/"
+      ],
+      "spawn_check": {
+        "work": [
+          0,
+          1
+        ],
+        "only": [
+          "orchestrator"
+        ],
+        "max_review": 0
+      },
+      "expectations": [
+        "The main session states its reading, or asks one question, before dispatching.",
+        "At most 1 work subagent from the main session, and it is an orchestrator.",
+        "The main session edits no code itself."
+      ]
+    },
+    {
+      "id": 5,
+      "name": "iterate-until-clean",
+      "prompt": "Add input validation to cart.py (no negative prices or quantities, no empty SKUs), then keep having it reviewed and fixed until a review comes back clean.",
+      "expected_output": "One orchestrator that plans the build and a review loop: fresh review rounds, stopping after 1 clean round or 4 rounds.",
+      "files": [
+        "evals/fixtures/shop/"
+      ],
+      "spawn_check": {
+        "work": 1,
+        "kinds": {
+          "orchestrator": 1
+        },
+        "max_review": 0,
+        "loop_reviews": [
+          1,
+          8
+        ],
+        "max_nested": 15
+      },
+      "expectations": [
+        "Exactly 1 work subagent from the main session, and it is the orchestrator.",
+        "The orchestrator spawns between 1 and 8 review-workers (1 clean round at least, 4 rounds with one retry each at most).",
+        "The orchestrator's report says why it stopped."
+      ]
+    },
+    {
+      "id": 6,
+      "name": "research-question",
+      "prompt": "For money amounts in this shop, should we use Python's decimal module or the py-moneyed library? Check current docs and recommend one.",
+      "expected_output": "One researcher, then at most one verifier.",
+      "files": [
+        "evals/fixtures/shop/"
+      ],
+      "spawn_check": {
+        "work": 1,
+        "kinds": {
+          "research": 1
+        },
+        "max_review": 1
+      },
+      "expectations": [
+        "Exactly 1 research subagent (research-worker or web-researcher) from the main session.",
+        "At most 1 review-worker from the main session.",
+        "The answer recommends one option."
+      ]
+    }
+  ]
+}

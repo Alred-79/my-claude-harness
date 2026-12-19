@@ -1,12 +1,16 @@
 #!/usr/bin/env python3
-"""Add the harness rules that only one side needs: rules/orchestrator.md to a session, rules/subagent.md to a worker.
+"""Add the harness rules that only one side needs: main.md and routing.md to a session, subagent.md to a worker.
+A queued run (CLAUDE_UNATTENDED) does its job itself, so it gets routing.md without main.md, and neither when it is
+read-only and so has no subagents.
 
+The orchestrator subagent gets routing.md and subagent.md: it routes work like the main chat but is a worker.
 CLAUDE.md reaches both sides, so it holds only what both need. Fails open: on any error it adds nothing.
 """
 import json, os, sys
 
 RULES = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), 'rules')
-FILES = {'SessionStart': 'orchestrator.md', 'SubagentStart': 'subagent.md'}
+FILES = {'SessionStart': ['main.md', 'routing.md'], 'SubagentStart': ['subagent.md']}
+ROUTERS = {'orchestrator'}  # subagents that also get routing.md
 LEAN = {'Explore', 'web-researcher'}  # these set omitClaudeMd to stay small; their prompts carry what they need
 
 
@@ -14,8 +18,13 @@ def decide(data, rules=RULES):
     event = data.get('hook_event_name')
     if event not in FILES or (event == 'SubagentStart' and data.get('agent_type') in LEAN):
         return None
-    with open(os.path.join(rules, FILES[event])) as f:
-        text = f.read().strip()
+    names = ['routing.md', 'subagent.md'] if event == 'SubagentStart' and data.get('agent_type') in ROUTERS else FILES[event]
+    unattended = event == 'SessionStart' and os.environ.get('CLAUDE_UNATTENDED')
+    if unattended == 'read-only':
+        return None
+    if unattended:
+        names = ['routing.md']
+    text = '\n\n'.join(open(os.path.join(rules, n)).read().strip() for n in names)
     return {'hookSpecificOutput': {'hookEventName': event, 'additionalContext': text}}
 
 

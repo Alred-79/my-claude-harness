@@ -143,7 +143,7 @@ def run_claude(job, why):
                  '--disable-slash-commands']
     try:
         done = subprocess.run(args, cwd=job['cwd'], capture_output=True, text=True, timeout=3600,
-                              env=dict(os.environ, CLAUDE_UNATTENDED='1'), stdin=subprocess.DEVNULL)
+                              env=dict(os.environ, CLAUDE_UNATTENDED='1' if job.get('edits') else 'read-only'), stdin=subprocess.DEVNULL)
         out = done.stdout + done.stderr
         result = json.loads(done.stdout)
         stopped = result.get('terminal_reason') == 'hook_stopped'    # the usage guard cut it off

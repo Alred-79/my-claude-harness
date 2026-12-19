@@ -15,32 +15,96 @@ Everything is recorded in `<config>/harness/manifest.json`. On the first run, `s
 
 | Where | What |
 |---|---|
-| `agents/` | 14 workers, the orchestrator and `cheap-agent` from `agents/`, plus agents with frontmatter from skill folders (adversarial-verifier, learn-ledger-examiner, learn-ledger-distiller). A file of yours with the same name is moved to the backup and put back on uninstall. |
-| `skills/` | The 12 skills in this repo, without their `evals/` folders, plus the 5 in `third-party/`. |
-| `harness/` | Usage guard, routing and rules hooks, `rules/`, the `cq` job queue, `menus.py`, `bin/claude-orchestrator`, `bin/cheap-agent` (low-cost chat, about 3k tokens) with its `cheap-agent-prompt.md`, and a launchd plist for the queue (written, never loaded). |
-| `settings.json` | PreToolUse and PostToolUse hooks for the guard and router, SessionStart and SubagentStart hooks that add the rules, a Stop hook that asks once for a wrap-up after a long run, a status line (only if you have none), `autoCompactWindow: 400000`, and `skillOverrides` that list six skills by name only (a setting you already made wins). Your other keys and hooks are kept. |
+| `agents/` | 14 workers, the orchestrator and, from skill folders, agents with frontmatter (adversarial-verifier, learn-ledger-examiner, learn-ledger-distiller). A file of yours with the same name is moved to the backup and put back on uninstall. |
+| `skills/` | The 13 skills in this repo (12 with `evals/` folders, which are left out, and `save`), plus the 14 in `third-party/`. |
+| `harness/` | Usage guard, routing and rules hooks (router, rules, project files), `rules/`, the `cq` job queue, `menus.py`, `bin/cheap-agent` (low-cost chat, about 3k tokens) with its `cheap-agent-prompt.md`, and a launchd plist for the queue (written, never loaded). |
+| `settings.json` | PreToolUse and PostToolUse hooks for the guard and router (the router sees every tool call, to limit the main chat's tools), SessionStart hooks that add the rules and the project files, a PreCompact hook that asks the summary to list what is not saved yet, a SubagentStart hook that adds the worker rules, SubagentStart and SubagentStop hooks that let the router count running subagents, a Stop hook that asks, once per turn end, for a cumulative wrap-up after a long run (even while work is still running; a save on its own does not count), a status line showing model and usage (only if you have none), `autoCompactWindow: 400000`, and `skillOverrides` that list every skill by name only except the ones the main chat loads itself, `brainstorming`, `learn-ledger` and `save` (a setting you already made wins). Your other keys and hooks are kept. |
 | `CLAUDE.md` | One marked block holding `harness/rules/shared.md`, the working style that sessions and workers both need. Text outside the block is untouched. |
-| Plugins | The plugins in `harness/plugins.json`, installed from their own marketplaces with `claude plugin install`. Failures are reported and skipped. |
+| Plugins | The plugins in `harness/plugins.json`, installed from their own marketplaces with `claude plugin install`. Failures are reported and skipped. A plugin an earlier run of this installer added that the list no longer names (superpowers) is uninstalled. |
 
 After installing, `menus.py` writes a skills menu into each worker, listing only the skills that are actually installed, and adds Playwright or Context7 tools to the workers that use them only when those plugins are present. An agent whose tool list names a missing MCP server can fail to launch, so that list is never written ahead of time.
 Run `python3 <config>/harness/menus.py` again after adding or removing skills.
 
-Rerunning `install.sh` updates the files and changes nothing else. Uninstall removes the skills, agents, hooks, status line, rules block and the plugins and marketplaces it added. If nothing else changed, it puts back the original `settings.json` and `CLAUDE.md` byte for byte. The backup folder is kept, and any queued jobs (with their logs and results) are moved into it.
+Rerunning `install.sh` updates the files, removes skills and agents this version no longer ships, and changes nothing else. Uninstall removes the skills, agents, hooks, status line, rules block and the plugins and marketplaces it added. If nothing else changed, it puts back the original `settings.json` and `CLAUDE.md` byte for byte. The backup folder is kept, and any queued jobs (with their logs and results) are moved into it.
 
 ## Who reads which rules
 
-| File | Added by | Read by |
-|---|---|---|
-| `rules/shared.md` | the block in `CLAUDE.md` | sessions, and workers except `Explore` and `web-researcher` |
-| `rules/orchestrator.md` | SessionStart hook | sessions only: routing, which skill when, verification, handoffs, the wrap-up, long jobs |
-| `rules/subagent.md` | SubagentStart hook | workers except `Explore` and `web-researcher`: short returns, handoff block, commit and queue rules |
+Each rule is written in one place, the file that reaches exactly the agents that need it.
 
-Each agent file holds only what makes that worker different. Claude Code has no built-in subagents file, which is why hooks add the last two.
+| File | Added by | Read by | Holds |
+|---|---|---|---|
+| `rules/shared.md` | the block in `CLAUDE.md` | sessions, and workers except `Explore` and `web-researcher` | how to work and report, what waits for the user, queueing long jobs |
+| `rules/main.md` | SessionStart hook | the main chat | understand, commission, steer, decide, save; its three skills; the wrap-up format, which `guard/wrapup.py` also reads from here |
+| `rules/routing.md` | SessionStart hook, and SubagentStart for `orchestrator` | the main chat, the `orchestrator`, and queued runs with `--edits` | who does what, briefs, scouting, when to verify, handoffs |
+| `rules/subagent.md` | SubagentStart hook | workers except `Explore` and `web-researcher`, and the `orchestrator` | reading the brief's files and skills, not being able to ask, short returns, the HANDOFF block |
+| `agents/<name>.md` | Claude Code | that agent | only what makes it different, plus the menu `menus.py` writes |
+
+Limits that a hook enforces are explained in the hook's refusal and not in the rules.
+
+## How work flows
+
+You talk only to the main chat. One step goes to one worker. Anything with more steps goes to an `orchestrator` (Opus), which plans it fresh, adds the helpers and verification it needs, and reports back; independent pieces get one orchestrator each. A correction goes straight to the orchestrator, which records it in the spec and re-reads the spec before each step. Its review loops follow the elephant and goldfish pattern of Google's [elephant-goldfish-model](https://github.com/google/elephant-goldfish-model) plugin: each round's reviewer sees only the artifact and the spec.
+
+### Tool limit
+
+`guard/route.py` limits the main chat (calls with no `agent_id`) to Agent and Task, SendMessage, TaskStop, TaskOutput, TaskCreate, TaskUpdate, TaskList, TaskGet, TodoWrite, ToolSearch, AskUserQuestion, Skill, and ExitPlanMode and EnterPlanMode. It may also read files under `<config>/skills/` (or `CLAUDE_SKILL_DIR`) and run one simple command whose script sits in `<config>/skills/<skill>/scripts/` (or `CLAUDE_SKILL_DIR/scripts/`), directly or through `python3`, `bash` or `sh`, so `learn-ledger` can tutor in the main chat, and read and write its plan-mode plan under `<config>/plans/`. Paths are resolved with `realpath` and compared by path components, so `..`, symlinks and a project's own `skills/` or `plans/` folder do not qualify, and a command with `;`, `&`, `|`, a backtick, `$(`, a redirect or a newline is refused. Any other tool is refused, and the refusal names the worker to use. This is a routing nudge, not a sandbox: the Bash check is a conservative text filter. `CLAUDE_MAIN_TOOLS=all` lifts it (an Opus main chat is still sent to `web-researcher` for web search). Workers and the orchestrator are not limited.
+
+The limit is also off in a queued run, and at the usage guard's soft limit, when no subagent may start: the main chat can then write its handoff note and queue the rest.
+
+### Project files and /save
+
+Everything kept about a project lives in its `docs/` folder. A file is created only when there is something to put in it.
+
+| File | Holds | Written by | Read by |
+|---|---|---|---|
+| `docs/PROJECT.md` | what is true now: vision, decisions in force, features, how we work, ideas for later (7 at most); up to 6,000 characters | a save | every session; workers whose brief names it; the orchestrator |
+| `docs/STATE.md` | now, next and open questions; finished work is deleted; up to 2,500 characters | a save | every session; the orchestrator |
+| `docs/HISTORY.md` | reversals, dropped features and vision changes: was, now, why | a save, at the end only | you. Never loaded or named in a brief |
+| `docs/decisions/<nnn>-<title>.md` | an ADR: context, options, decision, consequences; only for a decision that is hard to undo | a save | whoever follows the link from its line in `docs/PROJECT.md` |
+| `docs/ideas/<idea>.md` | a parked idea that needs more than a line | a save | whoever follows the link |
+| `docs/specs/<feature>.md` | what to build, the approach chosen and why, the done-check | a worker during `brainstorming`, or a save; the orchestrator writes corrections over what they replace | the orchestrator before each step; workers and reviewers |
+| `docs/plans/<task>.md` | steps, workers, owned files, progress | the orchestrator running the task | that orchestrator, and a fresh one after a handoff; a save deletes it when the task is finished |
+| `docs/plans/<feature>-code.md` | code-level steps for one worker | a worker using `writing-plans` | the worker using `executing-plans` |
+
+The first two files are an index: one line per item, with a link when there is more to say. Each decision line gives the choice, why, what was rejected, the date, and whether you said it, agreed to it, or it was assumed.
+
+**Saving.** The main chat runs [save](../save/SKILL.md) by itself when something is settled, reversed or parked and when multi-step work starts or finishes. It sends the exact entries to one cheap worker, which follows [save/writing.md](../save/writing.md), and tells you in a line what was saved. It asks first when a change no longer fits the vision or it cannot tell whether you agreed. Compacting stays yours: after a big save you get a `/compact` line to paste.
+
+**Reversing.** The new decision replaces the old line, the old one moves to `docs/HISTORY.md`, and the specs, state and ideas that assumed it are corrected in the same save. The notes live in git, so a reversal saved on one branch applies to another only once merged. A plan in `docs/plans/` that still holds the old choice is not edited: it goes back to the main chat, which corrects or stops its orchestrator.
+
+**Committing.** A save commits only the files it wrote, locally, on the current branch, and leaves your staged and other changes as they were. It skips the commit and says why when there is no git repo, a merge, rebase, cherry-pick or revert is under way, HEAD is detached, git ignores the files, or your own pre-commit hook refuses. Earlier uncommitted edits in a file it writes go into the commit, and the worker says so, so one skipped save does not make the next one skip.
+
+**Checking.** `guard/project.py` holds the limits. The save worker runs it as `--before <root> <files>` (the `docs/` folder to write to, is each file new, clean, uncommitted or foreign, and may this save commit), `--check <root> [files]` (exits 1 and lists each file over its limit and by how much, broken links and more than 7 ideas) and `--commit <root> <headline> <files>`. `<root>` may be any folder in the project, and the script finds the git root itself. `--trust <root>` is described below.
+
+**Loading.** The same script is the SessionStart hook. It looks in the git root of `CLAUDE_PROJECT_DIR` or the working directory (the folder itself without git), never in a folder nested in a repo, so each branch and worktree loads its own copy. It loads a file only if the fixed line under its title is there and the project is recorded on this machine, because a cloned repo can carry that line. The first save's `--before` records it in `guard/state/projects`, outside the repo, if it has no such notes yet: the shared `.git` folder, so every branch and worktree is one project. A clone, or a moved project, loads nothing until the main chat asks you and, on your yes, a worker runs `project.py --trust <root>`. The text is framed as data, not instructions, with `<` escaped. Until a project is recorded the script runs only `git rev-parse`, and its git calls turn off `core.fsmonitor` and git hooks. A file over its limit is cut at a line end, with a note. When 10 or more commits outside `docs/` are newer than `docs/STATE.md`, a line says it may be out of date.
+
+**Compacting.** A PreCompact hook asks the summary for two lists, "Agreed but not saved" and "Still open", and the next session start asks the main chat to save the first one.
+
+None of this has been tested in a live session. A known Claude Code bug (#116941) may affect SessionStart `additionalContext`, so check by asking a new session what `docs/STATE.md` says.
+
+2026-12-18: the orchestrator became the planner for every multi-step task, the main chat stopped doing work itself, and the rules were consolidated. 2026-12-19: the project files took the layout above. Earlier designs are in `docs/ACCURACY.md` and the git history.
 
 ## Context caps
 
-The main session compacts at 400k tokens, which needs a model whose context window is larger than 400k. `claude-orchestrator` starts a session as the orchestrator agent with `--autocompact 400000`. Subagent windows are set in each worker's frontmatter: Haiku 100k, Sonnet 120k to 150k, Opus, review-worker and all-skills-worker 200k. The agents inside skills (adversarial-verifier, learn-ledger's distiller and examiner) set none, so they get the session's 400k.
-An agent's `autoCompactWindow` can only lower the session's window, and it is ignored when the agent runs as the main thread, which is why the orchestrator uses the CLI flag.
+The main session compacts at 400k tokens, which needs a model whose context window is larger than 400k. Subagent windows are set in each worker's frontmatter: Haiku 100k, Sonnet 120k to 150k, Opus, the orchestrator, review-worker and all-skills-worker 200k. The agents inside skills (adversarial-verifier, learn-ledger's distiller and examiner) set none, so they get the session's 400k.
+An agent's `autoCompactWindow` can only lower the session's window.
+
+## Spawn limits
+
+`guard/route.py` checks every Agent call before it runs. The limits are constants at the top of the file, one line each.
+
+| Limit | Value |
+|---|---|
+| Subagents running at once | 4 from the main session, 4 from the orchestrator, 2 from any other worker |
+| Spawns per orchestrator task | 15 |
+| Orchestrator spawning an orchestrator | refused |
+| Main chat using a tool outside its list | refused, with the worker to use (see Tool limit) |
+| The same kind of worker with a prompt identical after whitespace normalisation from the same parent, while the first is still running and under 10 minutes old | refused as already delegated; a prompt that starts with `Retry:` runs again |
+| Nesting depth | Claude Code's default of 3 layers below the main session, left as is (`CLAUDE_CODE_MAX_SUBAGENT_SPAWN_DEPTH` changes it) |
+
+Each refusal tells the model what to do instead. Each spawn is counted against the `agent_id` of the agent that made the call (the main session has none). No hook field names a child's parent, so an allowed spawn is matched to the next SubagentStart of its kind and freed at its SubagentStop. A spawn that never starts stops counting after 5 minutes, and one that never reports a stop after an hour, so a missed event costs a slot for a while rather than for good. The counts live in `harness/guard/state/spawns-<session>.json`, under a file lock (none on Windows).
+
+Why these numbers: Anthropic's multi-agent research system runs 3-5 subagents in parallel, and refinement loops give diminishing returns after the first rounds, so the caps are fixed rather than tuned per task. The router sets no `effort` on subagents; each runs at its model's default. Nothing here was measured (see `docs/ACCURACY.md`).
 
 ## Requirements and limits
 
@@ -49,17 +113,17 @@ An agent's `autoCompactWindow` can only lower the session's window, and it is ig
 - A queued run without `--edits` gets only Read, Grep, Glob, WebSearch and WebFetch, with no MCP servers, skills or subagents, so allow rules such as `Bash(*)` cannot let it write. With `--edits` it gets your normal tools and allow rules, and file edits in `--cwd` are accepted.
 - A job is `done` only if the run ends its reply with `STATUS: DONE`; otherwise it is retried, carried on from its handoff note, or left `blocked` (see `cq list`; `cq retry <name>` runs it again). The queue saves the handoff note from the reply.
 - A failed run is put down to the usage limit at most 4 times per job; after that it counts as an attempt. Accounts billed per token have no plan windows, so their jobs start without waiting.
-- learn-ledger runs in the main session and is in no worker menu. Its post-commit hooks are opt-in: `python3 <config>/skills/learn-ledger/scripts/ll.py hook install --print`.
+- learn-ledger runs in the main chat (the tool limit allows reading its files and running its scripts; it passes each taught step on stdin, since main has no Write) and is in no worker menu. Its post-commit hooks are opt-in: `python3 <config>/skills/learn-ledger/scripts/ll.py hook install --print`.
 - Not tested by the installer's checks: signing in, the launchd scheduler running jobs, live agent spawning and hook firing inside a real session.
 
 ## Where each piece comes from
 
 | Piece | Source | Licence |
 |---|---|---|
-| The 12 skills, agents, harness scripts | This repo | MIT |
+| The 13 skills, agents, harness scripts | This repo | MIT |
 | `codebase-design`, `prototype`, `writing-for-agents` | Copied into `third-party/` from mattpocock/skills | MIT |
 | `database-migrations`, `browser-qa` | Copied into `third-party/` from affaan-m/everything-claude-code | MIT |
-| superpowers | obra/superpowers via anthropics/claude-plugins-official | MIT |
+| `brainstorming`, `executing-plans`, `finishing-a-development-branch`, `receiving-code-review`, `requesting-code-review`, `test-driven-development`, `using-git-worktrees`, `verification-before-completion`, `writing-plans` | Copied into `third-party/` from obra/superpowers (commit and edits in `third-party/README.md`), with its LICENSE | MIT |
 | skill-creator, frontend-design, playwright, context7 | anthropics/claude-plugins-official | Apache-2.0 (marketplace); see each plugin |
 | differential-review, insecure-defaults, supply-chain-risk-auditor, static-analysis (semgrep, codeql, sarif-parsing), sharp-edges, agentic-actions-auditor | trailofbits/skills | CC-BY-SA-4.0 |
 
@@ -67,7 +131,9 @@ insecure-defaults 2.0.x ships as a command rather than a skill, so the security-
 
 ### Left out on purpose
 
-- mattpocock-skills (codebase-design, code-review, tdd, diagnosing-bugs and more): the plugin installs whole, and its tdd and diagnosing-bugs duplicate superpowers' test-driven-development and this repo's fix-issue. Add it yourself if you want codebase-design.
+- The rest of superpowers: it is no longer installed as a plugin, so its session-start prompt and the skills nothing here uses (including `systematic-debugging`, `subagent-driven-development` and `writing-skills`, which the copied skills still mention but which do not resolve) are gone. `fix-issue` covers debugging.
+- The rest of mattpocock-skills: the plugin installs whole, and its tdd and diagnosing-bugs duplicate the copied test-driven-development and this repo's fix-issue.
+- superpowers' `dispatching-parallel-agents`: the orchestrator does this job.
 - fp-check (Trail of Bits): its Stop and SubagentStop hooks run a model check on every stop of every session.
 - understand-anything, taste-skill, gsap-skills, claude-design-skillstack, ui-ux-pro-max, warp, ralph-loop, conductor: not needed by any menu row, or only useful in one terminal or workflow.
 - Account-synced skills (deep-research, docx, pptx, xlsx, pdf, browser and computer use): they come with a claude.ai account, not from a public source.

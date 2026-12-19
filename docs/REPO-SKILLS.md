@@ -84,6 +84,9 @@ Where Jane Street's socratic-tutor judges your level in its own context and lear
 It covers learning while coding with AI too, with an examiner subagent that quizzes you on a commit having seen only the diff, never the chat, plus a rate-limited offer after real commits and an Obsidian view generated from the log.
 Its eval seeds a learner with one exact misconception, a commit whose chat history carries a canary sentence that must never reach the examiner, and a review store with a hand-computed due queue, and it scores sealed-before-asked, credit only for answers the learner really sent, and no mastery claim the script did not print.
 
+**[save](../save/).**
+Part of the harness rather than a standalone skill: when something is settled, reversed or parked, the main chat picks the entries and a cheap worker writes them into the project's `docs/` folder, checks their size and links, and commits them. You can also type `/save`. It has no eval cases. After a big save it offers a `/compact` line for you to paste. [HARNESS.md](HARNESS.md#project-files-and-save) lists the files and who reads them.
+
 explain-changes, microworld, and adversarial-verify form one pipeline. explain-changes briefs any change you ship, microworld lets you inhabit the ones worth a closer look, and adversarial-verify blind-audits the claims of either, so the deeper you go the harder the check. learn-ledger then tests you on what they explained, so the understanding stays with you rather than with the agent.
 
 ## Install
@@ -92,14 +95,14 @@ explain-changes, microworld, and adversarial-verify form one pipeline. explain-c
 
 ### What the harness installs
 
-Twelve skills are written for this repo (described above). Five more are copied into [third-party/](../third-party/) with their licences. The rest are installed from their authors by the installer. Workers see a short menu and read a skill only when the task calls for it.
+Thirteen skills are written for this repo: twelve described above, plus `save`. Fourteen more are copied into [third-party/](../third-party/) with their licences. The rest are installed from their authors by the installer. Workers see a short menu and read a skill only when the task calls for it.
 
 | Source | Skills | On a worker menu |
 |---|---|---|
-| This repo | 12 | 11. `learn-ledger` needs you at the keyboard, so it runs in the main session |
-| [Matt Pocock](https://github.com/mattpocock/skills), copied here | 3 | `codebase-design`. `writing-for-agents` runs in the main session and `prototype` is listed by name only |
+| This repo | 13 | 11. `learn-ledger` needs you at the keyboard and `save` is run only by you, so both run in the main chat |
+| [Matt Pocock](https://github.com/mattpocock/skills), copied here | 3 | `codebase-design`. `writing-for-agents` and `prototype` are named in a worker's brief |
 | [ECC](https://github.com/affaan-m/everything-claude-code), copied here | 2 | `database-migrations` (engineering), `browser-qa` (browser) |
-| [superpowers](https://github.com/obra/superpowers) | 15 | Verification, test-first, plans, subagent-driven and parallel work, worktrees, code review |
+| [superpowers](https://github.com/obra/superpowers), nine skills copied here | 9 | `brainstorming` (main chat), `test-driven-development`, `writing-plans`, `executing-plans`, `verification-before-completion`, `using-git-worktrees`, `finishing-a-development-branch`, `requesting-code-review`, `receiving-code-review` |
 | [Trail of Bits](https://github.com/trailofbits/skills) | 7 | `security-worker`: diff review, supply chain, Semgrep, sharp edges, agent CI audit |
 | [Anthropic](https://github.com/anthropics/claude-plugins-official) | 2 | `frontend-design` and `skill-creator` |
 

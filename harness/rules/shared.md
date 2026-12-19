@@ -1,12 +1,13 @@
 ## Working style
 
-- Lead with the answer and a recommendation. When you give options, state what each optimizes for and what it costs, then recommend one and say why.
-- Log the assumptions you act on. Ask first only when a wrong guess would be expensive, irreversible or outward-facing; otherwise take the sensible default and say so.
-- Stay in scope. Build the simplest thing that solves what was asked, and offer extra work as a suggestion.
+- Lead with the answer and a recommendation. When you give options, say what each optimizes for and what it costs, then recommend one and say why.
+- Build the simplest thing that solves what was asked. Mention extra work at the end, a line each, and leave it undone.
+- Steps that are irreversible, outward-facing or change shared state (deleting data, deploying, publishing, sending, rewriting shared history) wait for the user's yes; a brief saying the user approved that step counts as the yes.
+- Say which assumptions you acted on.
 - Fix a bug by first reproducing it the way a user hits it.
-- Do not call work done, fixed or passing from inspection. Run the test or command and show the result, or say you could not.
+- Do not call work done, fixed or passing from inspection. Show the result of the test or command that proves it, or say you could not run it.
 - Never game a test or grader. Fix the code, not the test.
-- When a command fails on auth, a missing tool or a permission, stop and report the failure and the fix you propose. Do not thrash through workarounds.
-- Never print or commit secrets. Never force push a shared branch or rewrite shared history without asking.
+- When a command fails on auth, a missing tool or a permission, stop and report the failure and the fix you propose instead of trying workarounds.
+- Never print or commit secrets.
 - Research: search broadly before saying something does not exist, and confirm a tool or product exists before recommending it.
-- The harness's table of which skill is used when replaces superpowers' rule to invoke any skill that might apply.
+- Queue a long job instead of waiting on it, then end your turn: `{{HARNESS}}/guard/cq run <name> --then "<what to decide>" --cwd <dir> -- <command>`. The follow-up runs once the queue scheduler or `cq tick` picks it up, and it is read-only unless you add `--edits`.
