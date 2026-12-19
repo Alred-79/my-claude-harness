@@ -84,16 +84,16 @@ explain-changes and adversarial-verify form one pipeline: the first briefs any c
 
 ### What the harness installs
 
-Eleven skills are written for this repo: ten with eval cases, plus `save`. Fourteen more are copied into [third-party/](../third-party/) with their licences. The rest are installed from their authors by the installer. Workers see a short menu and read a skill only when the task calls for it.
+Eleven skills are written for this repo: ten with eval cases, plus `save`. Eight more are copied into [third-party/](../third-party/) with their licences. The rest are installed from their authors by the installer. Workers see a short menu and read a skill only when the task calls for it.
 
 | Source | Skills | On a worker menu |
 |---|---|---|
 | This repo | 11 | 10. `save` runs in the main chat |
 | [Matt Pocock](https://github.com/mattpocock/skills), copied here | 3 | `codebase-design`. `writing-for-agents` and `prototype` are named in a worker's brief |
-| [ECC](https://github.com/affaan-m/everything-claude-code), copied here | 2 | `database-migrations` (engineering), `browser-qa` (browser) |
-| [superpowers](https://github.com/obra/superpowers), nine skills copied here | 9 | `brainstorming` (main chat), `test-driven-development`, `writing-plans`, `executing-plans`, `verification-before-completion`, `using-git-worktrees`, `finishing-a-development-branch`, `requesting-code-review`, `receiving-code-review` |
+| [ECC](https://github.com/affaan-m/everything-claude-code), copied here | 1 | `database-migrations` (engineering) |
+| [superpowers](https://github.com/obra/superpowers), four skills copied here | 4 | `brainstorming` (main chat), `test-driven-development`, `writing-plans`, `verification-before-completion` |
 | [Trail of Bits](https://github.com/trailofbits/skills) | 7 | `security-worker`: diff review, supply chain, Semgrep, sharp edges, agent CI audit |
-| [Anthropic](https://github.com/anthropics/claude-plugins-official) | 2 | `frontend-design` and `skill-creator` |
+| [Anthropic](https://github.com/anthropics/claude-plugins-official) | 1 | `frontend-design` |
 
 The Playwright and Context7 plugins are installed too. They add tools, not skills. Counts are as of December 2026 and can change when a source updates.
 

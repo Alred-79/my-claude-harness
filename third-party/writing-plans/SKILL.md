@@ -11,8 +11,6 @@ Write implementation plans for an engineer who has not seen this codebase or thi
 
 **Announce at start:** "I'm using the writing-plans skill to create the implementation plan."
 
-**Context:** If working in an isolated worktree, it should have been created via the `superpowers:using-git-worktrees` skill at execution time.
-
 **Save plans to:** `docs/plans/<feature>-code.md`, unless your brief names a path (`docs/plans/<task>.md` is an orchestrator's own plan)
 - (User preferences for plan location override this default)
 
@@ -56,7 +54,7 @@ independently testable deliverable.
 ```markdown
 # [Feature Name] Implementation Plan
 
-> **For agentic workers:** REQUIRED SUB-SKILL: Use executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
+> **For agentic workers:** If your brief names this plan, implement it task by task, in order, and run each task's checks before the next. Steps use checkbox (`- [ ]`) syntax for tracking.
 
 **Goal:** [One sentence describing what this builds]
 
@@ -178,4 +176,4 @@ If you find issues, fix them inline. No need to re-review — just fix and move 
 
 ## Execution Handoff
 
-After saving and self-reviewing the plan, report its path to whoever briefed you and say it should be executed with executing-plans. Do not start implementing.
+After saving and self-reviewing the plan, report its path to whoever briefed you and say it is ready to be carried out by the orchestrator or by a worker whose brief names it. Do not start implementing.

@@ -18,19 +18,16 @@ DEBUG = ('Bug, failing test or regression', 'fix-issue')
 MENUS = {
     'engineering-worker': [
         TDD, DEBUG,
-        ('Plan a multi-step change, then carry the plan out', 'writing-plans executing-plans'),
-        ('Work in a separate worktree, then finish the branch', 'using-git-worktrees finishing-a-development-branch'),
-        ('Ask for a code review, or act on one', 'requesting-code-review receiving-code-review'),
+        ('Plan a multi-step change', 'writing-plans'),
         ('Take working code to production', 'productionize'),
         ('Cost of a cloud or LLM setup', 'cost-optimizer'),
         ('Replace or upgrade a dependency', 'better-tools'),
         ('Explain a change you are shipping', 'explain-changes'),
         ('Design a module or interface, or decide where a seam goes', 'codebase-design'),
         ('Write a schema or data migration', 'database-migrations'),
-        ('Write or edit an agent skill', 'skill-creator'),
         VERIFY,
     ],
-    'worker-sonnet': [TDD, DEBUG, ('Carry out a written plan', 'executing-plans'), VERIFY],
+    'worker-sonnet': [TDD, DEBUG, VERIFY],
     'worker-opus': [
         DEBUG,
         ('Write an implementation plan', 'writing-plans'),
@@ -70,7 +67,7 @@ MENUS = {
         ('GitHub Actions that run AI agents', 'agentic-actions-auditor'),
         VERIFY,
     ],
-    'browser-worker': [('Check a deployed or preview UI before shipping', 'browser-qa'), VERIFY],
+    'browser-worker': [VERIFY],
 }
 
 # The cards every worker gets (guard/context.py adds them): for each skill, when to use it and how it fits with the
@@ -78,7 +75,7 @@ MENUS = {
 CARDS = {
     'Plan and design': [
         ('writing-plans', 'a multi-step change has a clear spec and no plan yet',
-         'Comes before executing-plans. In an orchestrator\'s task the plan already exists.'),
+         'In an orchestrator\'s task the plan already exists. Whoever gets the plan in a brief carries it out.'),
         ('codebase-design', 'you must decide a module\'s interface or where a seam goes',
          'Comes before the code; test-driven-development then builds it.'),
         ('prototype', 'a design question is settled fastest by a throwaway build',
@@ -93,10 +90,6 @@ CARDS = {
          'For something broken with an unknown cause, use fix-issue.'),
         ('fix-issue', 'something is broken, flaky or wrong and the cause is not proven',
          'For new behaviour, use test-driven-development.'),
-        ('executing-plans', 'a written plan is yours to carry out',
-         'Needs a plan from writing-plans or your brief.'),
-        ('using-git-worktrees', 'the work must not touch the current checkout',
-         'Ends with finishing-a-development-branch.'),
         ('database-migrations', 'a schema or stored data changes',
          'Usually a job of its own, apart from the feature that needs it.'),
         ('frontend-design', 'building a page or component that does not exist yet',
@@ -105,9 +98,7 @@ CARDS = {
          'Hands 3D and motion to 3d-ui-optimizer.'),
         ('3d-ui-optimizer', 'the work is 3D, WebGL, shaders, animation or the feel of one interaction',
          'For the look of a whole page, use revamp-ui or frontend-design.'),
-        ('skill-creator', 'creating an agent skill or measuring one with evals',
-         'For the wording itself, use writing-for-agents.'),
-        ('writing-for-agents', 'editing a prompt, a skill, CLAUDE.md or AGENTS.md',
+        ('writing-for-agents', 'writing or editing a prompt, a skill, CLAUDE.md or AGENTS.md',
          'For prose that people read, no skill is needed.'),
     ],
     'Check': [
@@ -117,12 +108,6 @@ CARDS = {
          'Comes before adversarial-verify, which checks the finished claim.'),
         ('adversarial-verify', 'a finished claim, diff, plan or analysis will be relied on',
          'Comes last, in a fresh worker that did not make the thing.'),
-        ('requesting-code-review', 'handing your finished change to a reviewer',
-         'The reviewer uses adversarial-verify, or differential-review for security.'),
-        ('receiving-code-review', 'you were given review findings to act on',
-         'Check each finding before you change code.'),
-        ('browser-qa', 'a deployed or preview UI needs checking in a browser',
-         'Needs a worker with browser tools.'),
     ],
     'Security': [
         ('differential-review', 'reviewing a diff, branch or PR for security',
@@ -147,8 +132,6 @@ CARDS = {
          'Comes after the feature works. For cost, use cost-optimizer.'),
         ('cost-optimizer', 'cloud, LLM or data spend must be found or cut',
          'Reads code and config only. For reliability, use productionize.'),
-        ('finishing-a-development-branch', 'the work is done, tests pass and the branch must be merged or closed',
-         'Comes after the review.'),
         ('explain-changes', 'a reviewer must understand a change before it merges',
          'Explains one change; adversarial-verify can then audit its claims.'),
     ],

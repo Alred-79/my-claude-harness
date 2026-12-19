@@ -1,6 +1,6 @@
 ---
 name: engineering-worker
-description: Software engineering with a method: features and fixes test-first, plans, git worktrees, branches and PRs, code review, production readiness. Sonnet; pass model opus for hard design.
+description: Software engineering with a method: features and fixes test-first, plans, module design, branches and PRs, production readiness. Sonnet; pass model opus for hard design.
 tools: Read, Grep, Glob, Bash, Edit, Write, Monitor, TaskStop, Agent, ToolSearch
 model: sonnet
 maxTurns: 60

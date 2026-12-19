@@ -15,12 +15,12 @@ Everything is recorded in `<config>/harness/manifest.json`. On the first run, `s
 
 | Where | What |
 |---|---|
-| `agents/` | 14 workers, the orchestrator and, from skill folders, agents with frontmatter (adversarial-verifier). A file of yours with the same name is moved to the backup and put back on uninstall. |
-| `skills/` | The 11 skills in this repo (10 with `evals/` folders, which are left out, and `save`), plus the 14 in `third-party/`. |
+| `agents/` | 13 workers, the orchestrator and, from skill folders, agents with frontmatter (adversarial-verifier). A file of yours with the same name is moved to the backup and put back on uninstall. |
+| `skills/` | The 11 skills in this repo (10 with `evals/` folders, which are left out, and `save`), plus the 8 in `third-party/`. |
 | `harness/` | Usage guard, routing and rules hooks (router, rules, project files), `rules/`, the `cq` job queue, `menus.py`, `bin/cheap-agent` (low-cost chat, about 3k tokens) with its `cheap-agent-prompt.md`, and a launchd plist for the queue (written, never loaded). |
 | `settings.json` | PreToolUse and PostToolUse hooks for the guard and router (the router sees every tool call, to limit the main chat's tools), SessionStart hooks that add the rules and the project files, a PreCompact hook that asks the summary to list what is not saved yet, a SubagentStart hook that adds the worker rules, SubagentStart and SubagentStop hooks that let the router count running subagents, a Stop hook that asks, once per turn end, for a cumulative wrap-up after a long run (even while work is still running; a save on its own does not count), a status line showing model and usage (only if you have none), `autoCompactWindow: 400000`, and `skillOverrides` that list every skill by name only except the ones the main chat loads itself, `brainstorming` and `save` (a setting you already made wins). Your other keys and hooks are kept. |
 | `CLAUDE.md` | One marked block holding `harness/rules/shared.md`, the working style that sessions and workers both need. Text outside the block is untouched. |
-| Plugins | The plugins in `harness/plugins.json`, installed from their own marketplaces with `claude plugin install`. Failures are reported and skipped. A plugin an earlier run of this installer added that the list no longer names (superpowers) is uninstalled. |
+| Plugins | The plugins in `harness/plugins.json`, installed from their own marketplaces with `claude plugin install`. Failures are reported and skipped. A plugin an earlier run of this installer added that the list no longer names (superpowers, skill-creator) is uninstalled. |
 
 After installing, `menus.py` writes a skills menu into each worker, listing only the skills that are actually installed, and adds Playwright or Context7 tools to the workers that use them only when those plugins are present. An agent whose tool list names a missing MCP server can fail to launch, so that list is never written ahead of time.
 It also writes `<config>/harness/skills-index.md`: a two-sentence card for every installed skill a worker can use, saying when to use it and how it fits with the others. The SubagentStart hook gives the cards to every worker (about 1,000 tokens), because workers told only where the file was opened it in 1 of 8 runs. A worker opens a skill only when its card fits a step. A job that outgrows a worker goes back to the orchestrator or main chat, which sends a fresh worker.
@@ -65,7 +65,7 @@ Everything kept about a project lives in its `docs/` folder. A file is created o
 | `docs/ideas/<idea>.md` | a parked idea, or one that was tried and went nowhere, that needs more than a line | a save | whoever follows the link |
 | `docs/specs/<feature>.md` | what to build, the approach chosen and why, the done-check | a worker during `brainstorming`, or a save; the orchestrator writes corrections over what they replace | the orchestrator before each step; workers and reviewers |
 | `docs/plans/<task>.md` | steps, workers, owned files, progress | the orchestrator running the task | that orchestrator, and a fresh one after a handoff; a save deletes it when the task is finished |
-| `docs/plans/<feature>-code.md` | code-level steps for one worker | a worker using `writing-plans` | the worker using `executing-plans` |
+| `docs/plans/<feature>-code.md` | code-level steps for one worker | a worker using `writing-plans` | the worker whose brief names it |
 
 The first two files are an index: one line per item, with a link when there is more to say. Each decision line gives the choice, why, what was rejected, the date, and whether you said it, agreed to it, or it was assumed.
 
@@ -83,11 +83,11 @@ The first two files are an index: one line per item, with a link when there is m
 
 None of this has been tested in a live session. A known Claude Code bug (#116941) may affect SessionStart `additionalContext`, so check by asking a new session what `docs/STATE.md` says.
 
-2026-12-18: the orchestrator became the planner for every multi-step task, the main chat stopped doing work itself, and the rules were consolidated. 2026-12-19: the project files took the layout above. Later that day two teaching skills moved out, and with them the main chat's permission to run skill scripts. Earlier designs are in `docs/ACCURACY.md` and the git history.
+2026-12-18: the orchestrator became the planner for every multi-step task, the main chat stopped doing work itself, and the rules were consolidated. 2026-12-19: the project files took the layout above. Later that day two teaching skills moved out, and with them the main chat's permission to run skill scripts. The `all-skills-worker`, six copied skills (and a folder of scripts one of them ran) and the skill-creator plugin were cut the same day. Earlier designs are in `docs/ACCURACY.md` and the git history.
 
 ## Context caps
 
-The main session compacts at 400k tokens, which needs a model whose context window is larger than 400k. Subagent windows are set in each worker's frontmatter: Haiku 100k, Sonnet 120k to 150k, Opus, the orchestrator, review-worker and all-skills-worker 200k. The agent inside a skill (adversarial-verifier) sets none, so it gets the session's 400k.
+The main session compacts at 400k tokens, which needs a model whose context window is larger than 400k. Subagent windows are set in each worker's frontmatter: Haiku 100k, Sonnet 120k to 150k, Opus, the orchestrator and review-worker 200k. The agent inside a skill (adversarial-verifier) sets none, so it gets the session's 400k.
 An agent's `autoCompactWindow` can only lower the session's window.
 
 ## Spawn limits
@@ -122,16 +122,16 @@ Why these numbers: Anthropic's multi-agent research system runs 3-5 subagents in
 |---|---|---|
 | The 11 skills, agents, harness scripts | This repo | MIT |
 | `codebase-design`, `prototype`, `writing-for-agents` | Copied into `third-party/` from mattpocock/skills | MIT |
-| `database-migrations`, `browser-qa` | Copied into `third-party/` from affaan-m/everything-claude-code | MIT |
-| `brainstorming`, `executing-plans`, `finishing-a-development-branch`, `receiving-code-review`, `requesting-code-review`, `test-driven-development`, `using-git-worktrees`, `verification-before-completion`, `writing-plans` | Copied into `third-party/` from obra/superpowers (commit and edits in `third-party/README.md`), with its LICENSE | MIT |
-| skill-creator, frontend-design, playwright, context7 | anthropics/claude-plugins-official | Apache-2.0 (marketplace); see each plugin |
+| `database-migrations` | Copied into `third-party/` from affaan-m/everything-claude-code | MIT |
+| `brainstorming`, `test-driven-development`, `verification-before-completion`, `writing-plans` | Copied into `third-party/` from obra/superpowers (commit and edits in `third-party/README.md`), with its LICENSE | MIT |
+| frontend-design, playwright, context7 | anthropics/claude-plugins-official | Apache-2.0 (marketplace); see each plugin |
 | differential-review, insecure-defaults, supply-chain-risk-auditor, static-analysis (semgrep, codeql, sarif-parsing), sharp-edges, agentic-actions-auditor | trailofbits/skills | CC-BY-SA-4.0 |
 
 insecure-defaults 2.0.x ships as a command rather than a skill, so the security-worker menu leaves it out while the command stays available.
 
 ### Left out on purpose
 
-- The rest of superpowers: it is no longer installed as a plugin, so its session-start prompt and the skills nothing here uses (including `systematic-debugging`, `subagent-driven-development` and `writing-skills`, which the copied skills still mention but which do not resolve) are gone. `fix-issue` covers debugging.
+- The rest of superpowers: it is no longer installed as a plugin, so its session-start prompt and the skills nothing here uses are gone (the copied `test-driven-development` still mentions `writing-skills`, which does not resolve). `fix-issue` covers debugging.
 - The rest of mattpocock-skills: the plugin installs whole, and its tdd and diagnosing-bugs duplicate the copied test-driven-development and this repo's fix-issue.
 - superpowers' `dispatching-parallel-agents`: the orchestrator does this job.
 - fp-check (Trail of Bits): its Stop and SubagentStop hooks run a model check on every stop of every session.

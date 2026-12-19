@@ -13,14 +13,13 @@ import menus
 SOURCE = {
     'this repo': '3d-ui-optimizer adversarial-verify better-tools cost-optimizer explain-changes fix-issue '
                  'productionize revamp-ui save skill-sourcer statistician',
-    'superpowers (nine of its skills, in third-party/)': 'brainstorming executing-plans '
-                   'finishing-a-development-branch receiving-code-review requesting-code-review '
-                   'test-driven-development using-git-worktrees verification-before-completion writing-plans',
+    'superpowers (four of its skills, in third-party/)': 'brainstorming test-driven-development '
+                   'verification-before-completion writing-plans',
     'Trail of Bits': 'differential-review supply-chain-risk-auditor semgrep codeql sarif-parsing sharp-edges '
                      'agentic-actions-auditor insecure-defaults',
-    'Anthropic': 'frontend-design skill-creator',
+    'Anthropic': 'frontend-design',
     'Matt Pocock (in third-party/)': 'codebase-design prototype writing-for-agents',
-    'ECC (in third-party/)': 'browser-qa database-migrations',
+    'ECC (in third-party/)': 'database-migrations',
 }
 OFF_MENU = {
     'prototype': 'Named in a worker\'s brief for a throwaway build that answers a design question.',

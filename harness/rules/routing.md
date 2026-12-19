@@ -31,4 +31,4 @@ One round is normal: fix what would take a wrong action or state something false
 
 When a worker hands back a job that outgrew it, send that job to a fresh worker with the skill it named and what it found.
 
-Scope each task to fit its worker's window: Haiku 100k tokens, Sonnet 150k (`web-researcher` 120k), Opus, `review-worker` and `all-skills-worker` 200k. When a worker ends with a HANDOFF block, start a fresh worker of the same kind and model from that block alone. After 2 handoffs on one task, stop: the main chat asks the user, an orchestrator returns the task as open.
+Scope each task to fit its worker's window: Haiku 100k tokens, Sonnet 150k (`web-researcher` 120k), Opus and `review-worker` 200k. When a worker ends with a HANDOFF block, start a fresh worker of the same kind and model from that block alone. After 2 handoffs on one task, stop: the main chat asks the user, an orchestrator returns the task as open.

@@ -72,7 +72,7 @@ class Route(unittest.TestCase):
     def test_general_purpose_is_rerouted(self):
         for i, args in enumerate(({'prompt': 'x'}, {'prompt': 'x', 'subagent_type': 'general-purpose', 'model': 'opus'})):
             new = route.decide(pre('Agent', f'gp{i}', tool_input=args))['hookSpecificOutput']['updatedInput']
-            self.assertEqual((new['subagent_type'], new.get('model')), ('all-skills-worker', args.get('model')))
+            self.assertEqual((new['subagent_type'], new.get('model')), ('worker-sonnet', args.get('model')))
         self.assertIsNone(route.decide(pre('Agent', 'gp2', tool_input={'subagent_type': 'worker-opus'})))
 
     def test_web_agents_stay_on_sonnet(self):
@@ -273,7 +273,7 @@ class Spawns(unittest.TestCase):
 
     def test_rerouted_spawns_are_tracked_under_their_new_type(self):
         out = route.decide(pre('Agent', self.sid, tool_input={'prompt': 'one brief'}))
-        self.assertEqual(out['hookSpecificOutput']['updatedInput']['subagent_type'], 'all-skills-worker')
+        self.assertEqual(out['hookSpecificOutput']['updatedInput']['subagent_type'], 'worker-sonnet')
         self.assertTrue(self.denied(route.decide(pre('Agent', self.sid, tool_input={'prompt': 'one brief'}))))
 
     def test_without_a_session_nothing_is_tracked(self):

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """PreToolUse hook: send work to the cheaper agent, and keep spawning bounded.
 
-1. `general-purpose` (or no subagent_type) is rerouted to `all-skills-worker`: same tools, Sonnet, turn cap.
+1. `general-purpose` (or no subagent_type) is rerouted to `worker-sonnet`: Sonnet, its own tool list and a turn cap.
 2. Web search/fetch from an Opus or Fable main thread is refused in favour of `web-researcher` (Sonnet).
 3. The two web agents always run on Sonnet, whatever model the caller passed.
 4. Agent calls are capped: subagents running at once per parent (RUNNING), spawns per orchestrator task
@@ -215,7 +215,7 @@ def decide(hook):
     if tool in ('Agent', 'Task'):
         new = dict(args)
         if args.get('subagent_type', 'general-purpose') == 'general-purpose':
-            new['subagent_type'] = 'all-skills-worker'
+            new['subagent_type'] = 'worker-sonnet'
         if new['subagent_type'] in ('web-researcher', 'research-worker') and re.search(
                 r'opus|fable|mythos', args.get('model') or ''):
             new['model'] = 'sonnet'

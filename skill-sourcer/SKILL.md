@@ -22,7 +22,7 @@ This is the rigorous finder, not the first. Live incumbents exist (`affaan-m/eve
 
 ## What this skill does NOT do
 
-- **It does not write a new skill.** Authoring from scratch is skill-creator's job. This finds and vets what already exists.
+- **It does not write a new skill.** Authoring from scratch is a separate job (Anthropic's skill-creator plugin does it). This finds and vets what already exists.
 - **It does not recommend MCP servers.** That is a registry's job; it may point the user there, but it ranks skills, not servers.
 - **It does not certify third-party code as safe or promise it stays maintained.** The design reduces risk and states its limits. It never guarantees.
 - **It never installs blind and never installs without the flag.** Without the install flag it writes nothing at all - it outputs the ranked list with the exact install command quoted, and stops.

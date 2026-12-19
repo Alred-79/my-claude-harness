@@ -109,14 +109,6 @@ def repo_skills():
     return out
 
 
-def support_dirs():
-    """Folder name -> source: third-party/ folders without a SKILL.md that a copied skill's scripts call
-    (executing-plans runs ../../subagent-driven-development/scripts/)."""
-    root = os.path.join(REPO, 'third-party')
-    return {d: os.path.join(root, d) for d in sorted(os.listdir(root))
-            if os.path.isdir(os.path.join(root, d)) and not os.path.isfile(os.path.join(root, d, 'SKILL.md'))}
-
-
 def frontmatter_name(path):
     with open(path) as f:
         text = f.read()
@@ -265,7 +257,7 @@ class Install:
     def skills(self):
         root = os.path.join(self.cfg, 'skills')
         os.makedirs(root, exist_ok=True)
-        wanted = {**support_dirs(), **repo_skills()}
+        wanted = repo_skills()
         self.retire('skills', wanted)
         for name, src in wanted.items():
             dst = os.path.join(root, name)
@@ -277,7 +269,7 @@ class Install:
                 shutil.rmtree(dst) if os.path.isdir(dst) and not os.path.islink(dst) else os.remove(dst)
             shutil.copytree(src, dst,
                             ignore=shutil.ignore_patterns('evals', '__pycache__', '.DS_Store'))
-        log(f'  skills: {len(repo_skills())} installed')
+        log(f'  skills: {len(wanted)} installed')
 
     def agents(self):
         root = os.path.join(self.cfg, 'agents')

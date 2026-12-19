@@ -26,19 +26,14 @@ A worker's menu below is its fallback when its brief names no skill.
 | `skill-sourcer` | Find an existing agent skill for a need | research-worker |
 | `statistician` | Statistics, tests, intervals, joins, leakage checks; An analysis or its statistics | data-worker, review-worker |
 
-### From superpowers (nine of its skills, in third-party/)
+### From superpowers (four of its skills, in third-party/)
 
 | Skill | When | Workers |
 |---|---|---|
 | `brainstorming` | Main chat, before designing something new. It needs your answers. | none |
-| `executing-plans` | Plan a multi-step change, then carry the plan out; Carry out a written plan | engineering-worker, worker-sonnet |
-| `finishing-a-development-branch` | Work in a separate worktree, then finish the branch | engineering-worker |
-| `receiving-code-review` | Ask for a code review, or act on one | engineering-worker |
-| `requesting-code-review` | Ask for a code review, or act on one | engineering-worker |
 | `test-driven-development` | Build a feature or fix, test first | engineering-worker, worker-sonnet, frontend-worker, data-worker |
-| `using-git-worktrees` | Work in a separate worktree, then finish the branch | engineering-worker |
 | `verification-before-completion` | Before saying it works or is done | engineering-worker, worker-sonnet, worker-opus, frontend-worker, data-worker, writing-worker, security-worker, browser-worker |
-| `writing-plans` | Plan a multi-step change, then carry the plan out; Write an implementation plan | engineering-worker, worker-opus |
+| `writing-plans` | Plan a multi-step change; Write an implementation plan | engineering-worker, worker-opus |
 
 ### From Trail of Bits
 
@@ -58,7 +53,6 @@ A worker's menu below is its fallback when its brief names no skill.
 | Skill | When | Workers |
 |---|---|---|
 | `frontend-design` | New page, component or app | frontend-worker |
-| `skill-creator` | Write or edit an agent skill | engineering-worker |
 
 ### From Matt Pocock (in third-party/)
 
@@ -72,5 +66,4 @@ A worker's menu below is its fallback when its brief names no skill.
 
 | Skill | When | Workers |
 |---|---|---|
-| `browser-qa` | Check a deployed or preview UI before shipping | browser-worker |
 | `database-migrations` | Write a schema or data migration | engineering-worker |

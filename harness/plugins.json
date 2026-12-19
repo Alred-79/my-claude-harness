@@ -6,12 +6,6 @@
   },
   "plugins": [
     {
-      "id": "skill-creator@claude-plugins-official",
-      "for": "writing and testing skills",
-      "source": "github.com/anthropics/claude-plugins-official",
-      "licence": "see source"
-    },
-    {
       "id": "frontend-design@claude-plugins-official",
       "for": "new UI work in frontend-worker",
       "source": "github.com/anthropics/claude-plugins-official",
