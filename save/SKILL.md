@@ -1,6 +1,6 @@
 ---
 name: save
-description: Record in the project's docs/ what was settled, reversed or parked, and what work started or finished.
+description: Record in the project's docs/ what was settled, reversed, parked or ruled out, and what work started or finished.
 ---
 
 # save
@@ -17,7 +17,7 @@ Take what changed since the last save. If none of these happened, there is nothi
 | A settled choice is hard to undo | Also an **ADR**: context, options, decision, consequences |
 | A choice was reversed | **Reversal**: the old line, the new decision, why it changed. The old line moves to `docs/HISTORY.md`, which you never name in a brief |
 | A feature was agreed, changed or dropped | **Feature**: its status (next, building, built) and what its spec must say |
-| An idea was put off | **Later**: the idea, why it is parked, what would bring it back; detail beyond a line goes in its own file |
+| An idea was put off, or explored and went nowhere | **Later**: the idea, why it is parked or what was tried and stopped it, what would bring it back; detail beyond a line goes in its own file. A dead end only if it could well come up again and would take real work to relearn |
 | Work started, moved or finished | **State**: now, next, and open questions with the leaning. Finished work comes out and its plan is deleted: give the plan's path. Unfinished work, after a HANDOFF too, keeps its plan and the path stays in Now |
 | The user said how they want to work on this project | One line, only if it changes how work is done here |
 

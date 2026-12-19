@@ -11,6 +11,7 @@ You have entries from the main chat and a folder in the project. Write them into
    - Clash: an entry that contradicts a line already in the notes, or only works if that line were different, and does not say it reverses it. Another chat may have changed the notes. Leave that entry out, of the headline too, write the others, and return it as `clash` with the line it clashes with.
    - Reversal: replace the old line in PROJECT.md. Append the old one to HISTORY.md. Correct each spec, STATE.md line and Later idea that assumes it by replacing the text. Put `Superseded <date> by <new choice>.` at the top of its ADR. Leave code, CLAUDE.md, other files outside `docs/` and every file in `docs/plans/` alone, and return each that still holds the old idea, so main can correct or stop its orchestrator.
    - Dropped feature: take its line out and add it to HISTORY.md. Delete its spec if step 1 called it `clean`, so git still has it; otherwise put `Dropped <date>: <why>.` at its top.
+   - Parked or tried idea that is now agreed work: take its line out of Later.
    - Finished work: take it out of STATE.md, set the feature's status to `built` (never "done"), and delete the plan you were given, with its `-code.md` plan if there is one.
 3. **Run `project.py --check <folder> <names>`** until it prints `ok`. Over a limit: take finished work out of STATE.md; merge related decision lines; move decisions that concern one feature into its spec, leaving one line that links it; move other detail of the longest items into their spec, ADR or idea file and link it. Every decision in force stays findable from PROJECT.md, and every idea keeps its line. If that is not enough, return the file as `over`.
 4. **Commit** only if step 1 said `commit: yes`: `project.py --commit <folder> "<headline>" <names>`. It commits those files and nothing else; if step 1 added `including earlier uncommitted edits in <files>`, return that. If it refuses, leave the files as they are and return its reason. Never push.
@@ -42,6 +43,7 @@ What is true now; anything reversed is taken out.
 ## Later
 Not agreed work. Do not build or design for these.
 - <idea>. Parked <date>: <why>. Revisit if <what>.
+- <idea>. Tried <date>: <what stopped it>. Revisit if <what>.
 ```
 
 `docs/STATE.md`, up to 2,500 characters:

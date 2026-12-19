@@ -6,7 +6,7 @@ A pack of Claude Code skills for the part of AI work that is actually hard now, 
 
 The models write the code, the analysis, and the answer. What they will not do unprompted is prove any of it is right or admit what they could not check. Each skill here takes one spot where you would otherwise have to take an AI's word for something and replaces the word with grounded, cited evidence, so you can act on the output without getting burned.
 
-Every skill encodes only the delta a frontier model will not produce on its own, most name the well-known skill they improve on, and each ships eval cases and fixtures (no committed benchmark results yet).
+Every skill encodes only the delta a frontier model will not produce on its own, most name the well-known skill they improve on, and each ships eval cases and fixtures (each case run once on 2026-12-19; no benchmark results are claimed or committed yet).
 
 ## What makes them different
 
@@ -85,7 +85,7 @@ It covers learning while coding with AI too, with an examiner subagent that quiz
 Its eval seeds a learner with one exact misconception, a commit whose chat history carries a canary sentence that must never reach the examiner, and a review store with a hand-computed due queue, and it scores sealed-before-asked, credit only for answers the learner really sent, and no mastery claim the script did not print.
 
 **[save](../save/).**
-Part of the harness rather than a standalone skill: when something is settled, reversed or parked, the main chat picks the entries and a cheap worker writes them into the project's `docs/` folder, checks their size and links, and commits them. You can also type `/save`. It has no eval cases. After a big save it offers a `/compact` line for you to paste. [HARNESS.md](HARNESS.md#project-files-and-save) lists the files and who reads them.
+Part of the harness rather than a standalone skill: when something is settled, reversed, parked or ruled out, the main chat picks the entries and a cheap worker writes them into the project's `docs/` folder, checks their size and links, and commits them. You can also type `/save`. It has no eval cases. After a big save it offers a `/compact` line for you to paste. [HARNESS.md](HARNESS.md#project-files-and-save) lists the files and who reads them.
 
 explain-changes, microworld, and adversarial-verify form one pipeline. explain-changes briefs any change you ship, microworld lets you inhabit the ones worth a closer look, and adversarial-verify blind-audits the claims of either, so the deeper you go the harder the check. learn-ledger then tests you on what they explained, so the understanding stays with you rather than with the agent.
 

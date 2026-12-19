@@ -27,7 +27,7 @@ OFF_MENU = {
     'writing-for-agents': 'Named in a worker\'s brief when editing CLAUDE.md, a skill or an agent prompt.',
     'brainstorming': 'Main chat, before designing something new. It needs your answers.',
     'learn-ledger': 'Main chat, when you want to be taught. It needs your typed answers.',
-    'save': 'Main chat, when something is settled, reversed or parked, or when you type /save.',
+    'save': 'Main chat, when something is settled, reversed, parked or ruled out, or when you type /save.',
     'codeql': 'On request. `semgrep` is the default scan.',
     'sarif-parsing': 'On request, for scan result files.',
 }

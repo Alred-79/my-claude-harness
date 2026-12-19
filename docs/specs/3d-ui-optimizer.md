@@ -1,6 +1,6 @@
 # Spec: 3d-ui-optimizer
 
-Status: drafted 2026-10-24, adversarially verified and revised the same day, evals and trigger evals written, RED baseline not yet run.
+Status: drafted 2026-10-24, adversarially verified and revised the same day, evals and trigger evals written, each eval case run once with and without the skill on 2026-12-19 (results not committed, no uplift claimed).
 The repo's rule is evals and baseline before extensive skill text. This skill's text came first, so the baseline run is owed before it is called proven, and any baseline failure the text does not address is a required revision.
 Depends on: [evidence-protocol.md](evidence-protocol.md)
 
@@ -74,7 +74,7 @@ What was run during development, all on 2026-10-24 with Playwright 1.64.1. The t
 - After verification, the pages that broke version 1 (a resize right after the frozen draw, a late texture, CSS keyframes, a canvas starting below the fold, an unreachable URL) all capture correctly.
 - The R3F seek pattern in 3d-craft.md on R3F 9.8. Seeked frames differed, reduced motion matched its still, and `__stats` reported real counts.
 - The laggy-scene fixture builds and renders with no console errors.
-The three eval cases themselves have not been run in either arm.
+The three eval cases were run once in each arm on 2026-12-19; the results are not committed.
 
 ## Decisions
 

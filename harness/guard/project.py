@@ -34,7 +34,7 @@ LINK = re.compile(r'\]\(([^)\s]+)\)|(?<![\w/.(-])((?:docs/)?(?:specs|decisions|i
 UNRECORDED = 'this project is not recorded; --trust it once the user says the notes here are theirs'
 BUSY = ('MERGE_HEAD', 'CHERRY_PICK_HEAD', 'REVERT_HEAD', 'rebase-merge', 'rebase-apply')
 COMPACT = ("Add two headings to the summary, each only if it has something under it. 'Agreed but not saved': what the "
-           "user and you settled, reversed or parked that is not in the project's docs/ yet, with the reason and what "
+           "user and you settled, reversed, parked or ruled out that is not in the project's docs/ yet, with the reason and what "
            "was rejected. 'Still open': questions still being discussed, with the leaning. Where something was "
            'reversed, give only the latest position.')
 

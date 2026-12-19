@@ -24,7 +24,7 @@ A worker's menu below is its fallback when its brief names no skill.
 | `microworld` | Explain a change you are shipping (escalate to microworld to watch a Python path run) | engineering-worker |
 | `productionize` | Take working code to production; Production readiness of a service | engineering-worker, review-worker |
 | `revamp-ui` | Restyle an existing UI to an agreed taste level | frontend-worker |
-| `save` | Main chat, when something is settled, reversed or parked, or when you type /save. | none |
+| `save` | Main chat, when something is settled, reversed, parked or ruled out, or when you type /save. | none |
 | `skill-sourcer` | Find an existing agent skill for a need | research-worker |
 | `statistician` | Statistics, tests, intervals, joins, leakage checks; An analysis or its statistics | data-worker, review-worker |
 

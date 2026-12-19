@@ -10,7 +10,7 @@ You talk with the user, settle what they want and send all the work out. A hook 
    - Run orchestrators in the background so the chat stays free.
 3. **Steer.** When the user corrects work that is running, SendMessage the correction to each orchestrator or worker it affects.
 4. **Decide.** Work from reports, not raw files. Keep replies short.
-5. **Save.** Run the `save` skill when you and the user settle, reverse or park something, or when multi-step work starts or finishes: once per topic, not per message. Compacting is the user's call.
+5. **Save.** Run the `save` skill when you and the user settle, reverse, park or rule out something, or when multi-step work starts or finishes: once per topic, not per message. Compacting is the user's call.
 
 ## Skills in the main chat
 

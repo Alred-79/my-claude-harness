@@ -1,6 +1,6 @@
 # mySkillsPublic
 
-A Claude Code harness that includes skills from [superpowers](https://github.com/obra/superpowers), [Matt Pocock](https://github.com/mattpocock/skills), [Everything Claude Code](https://github.com/affaan-m/everything-claude-code) (ECC) and [Trail of Bits](https://github.com/trailofbits/skills), with working rules inspired by [guidelines distilled from Andrej Karpathy's posts](https://github.com/multica-ai/andrej-karpathy-skills). It adds 14 specialized workers, an orchestrator that plans multi-step tasks, and 13 skills of its own. Twelve of those ship eval cases, not yet run.
+A Claude Code harness that includes skills from [superpowers](https://github.com/obra/superpowers), [Matt Pocock](https://github.com/mattpocock/skills), [Everything Claude Code](https://github.com/affaan-m/everything-claude-code) (ECC) and [Trail of Bits](https://github.com/trailofbits/skills), with working rules inspired by [guidelines distilled from Andrej Karpathy's posts](https://github.com/multica-ai/andrej-karpathy-skills). It adds 14 specialized workers, an orchestrator that plans multi-step tasks, and 13 skills of its own. Twelve of those ship eval cases, run once so far, which is too few to claim a gain.
 
 ## How the pieces fit
 
