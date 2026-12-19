@@ -2,6 +2,8 @@
 """PreToolUse hook: send work to the cheaper agent, and keep spawning bounded.
 
 1. `general-purpose` (or no subagent_type) is rerouted to `worker-sonnet`: Sonnet, its own tool list and a turn cap.
+   The exception is a job for a connected app (Gmail, Drive, Vercel), which no shipped worker has the tools for: with a
+   description that starts `Apps:` it stays `general-purpose`, on Sonnet.
 2. Web search/fetch from an Opus or Fable main thread is refused in favour of `web-researcher` (Sonnet).
 3. The two web agents always run on Sonnet, whatever model the caller passed.
 4. Agent calls are capped: subagents running at once per parent (RUNNING), spawns per orchestrator task
@@ -36,6 +38,7 @@ SEND_TO = {
     'NotebookEdit': '`data-worker`',
     'WebSearch': '`web-researcher`', 'WebFetch': '`web-researcher`',
 }
+APPS = 'apps:'  # a description that starts so marks a job for the user's connected apps
 RETRY = 'retry:'  # a prompt that repeats a brief on purpose, after a run that ended without a report
 HERE = os.path.dirname(os.path.abspath(__file__))
 STATE = os.environ.get('CLAUDE_GUARD_STATE') or os.path.join(HERE, 'state')
@@ -195,7 +198,8 @@ def main_tool_limit(tool, args):
             or os.environ.get('CLAUDE_UNATTENDED') or reserve_reached()):
         return None
     if tool.startswith('mcp__'):
-        to = '`browser-worker` for browser tools, otherwise a worker whose tools include this server'
+        to = ('`browser-worker` for browser tools, otherwise `general-purpose` with a description that starts "Apps:" '
+              '(the only agent with the connected apps)')
     else:
         to = SEND_TO.get(tool, 'a worker whose tools include it')
     return (f'The main chat discusses and commissions; it does not use {tool} itself. Send this to {to}, with a brief '
@@ -215,7 +219,10 @@ def decide(hook):
     if tool in ('Agent', 'Task'):
         new = dict(args)
         if args.get('subagent_type', 'general-purpose') == 'general-purpose':
-            new['subagent_type'] = 'worker-sonnet'
+            if str(args.get('description') or '').strip().lower().startswith(APPS):
+                new.update(subagent_type='general-purpose', model='sonnet')
+            else:
+                new['subagent_type'] = 'worker-sonnet'
         if new['subagent_type'] in ('web-researcher', 'research-worker') and re.search(
                 r'opus|fable|mythos', args.get('model') or ''):
             new['model'] = 'sonnet'

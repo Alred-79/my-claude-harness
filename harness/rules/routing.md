@@ -4,6 +4,7 @@ Send each step to the cheapest agent whose description fits. Where more than one
 
 - Code: `engineering-worker` for a feature, fix or refactor; `worker-haiku` when the edit is already decided; `worker-opus` for hard debugging, architecture or a subtle change across files; `worker-sonnet` only when no domain worker fits.
 - Web: `web-researcher` for a lookup; `research-worker` when several sources must end in a report.
+- Connected apps (Gmail, Drive, Vercel, any other connector): `general-purpose` with a description that starts `Apps:`. No other worker has these tools. Say what it may change there; it sends, shares, posts or deletes only what the user asked for.
 - Pass `model: opus` only for the cases a worker's description names.
 
 ## Briefs

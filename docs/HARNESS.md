@@ -52,6 +52,8 @@ You talk only to the main chat. One step goes to one worker. Anything with more 
 
 `guard/route.py` limits the main chat (calls with no `agent_id`) to Agent and Task, SendMessage, TaskStop, TaskOutput, TaskCreate, TaskUpdate, TaskList, TaskGet, TodoWrite, ToolSearch, AskUserQuestion, Skill, and ExitPlanMode and EnterPlanMode. It may also read files under `<config>/skills/` (or `CLAUDE_SKILL_DIR`), because `brainstorming` and `save` each have a second file, and read and write its plan-mode plan under `<config>/plans/`. Paths are resolved with `realpath` and compared by path components, so `..`, symlinks and a project's own `skills/` or `plans/` folder do not qualify. Any other tool is refused, Bash included, and the refusal names the worker to use. This is a routing nudge, not a sandbox. `CLAUDE_MAIN_TOOLS=all` lifts it (an Opus main chat is still sent to `web-researcher` for web search). Workers and the orchestrator are not limited.
 
+The workers' tool lists leave out your connected apps (Gmail, Drive, Vercel and other connectors). A job for one goes to Claude Code's built-in `general-purpose` agent with a description that starts `Apps:`, and the router keeps it there, on Sonnet. Any other `general-purpose` call becomes `worker-sonnet`.
+
 The limit is also off in a queued run, and at the usage guard's soft limit, when no subagent may start: the main chat can then write its handoff note and queue the rest.
 
 ### Project files and /save

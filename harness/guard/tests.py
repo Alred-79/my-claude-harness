@@ -75,6 +75,20 @@ class Route(unittest.TestCase):
             self.assertEqual((new['subagent_type'], new.get('model')), ('worker-sonnet', args.get('model')))
         self.assertIsNone(route.decide(pre('Agent', 'gp2', tool_input={'subagent_type': 'worker-opus'})))
 
+    def test_only_connected_app_jobs_keep_general_purpose(self):
+        def sent(i, **args):
+            args = dict(args, prompt=f'find the invoice {i}')
+            out = route.decide(pre('Agent', f'apps{i}', tool_input=args))
+            new = out['hookSpecificOutput']['updatedInput'] if out else args
+            return new['subagent_type'], new.get('model')
+        gp = {'subagent_type': 'general-purpose'}
+        self.assertEqual(sent(1, description='Apps: find the invoice', model='opus', **gp), ('general-purpose', 'sonnet'))
+        self.assertEqual(sent(2, description='Apps: find the invoice'), ('general-purpose', 'sonnet'))
+        self.assertEqual(sent(3, description='Find apps: the invoice', **gp), ('worker-sonnet', None))
+        self.assertEqual(sent(4, description='Apps: find it', subagent_type='worker-haiku'), ('worker-haiku', None))
+        reason = route.decide(pre('mcp__mail__search', 'apps5'))['hookSpecificOutput']['permissionDecisionReason']
+        self.assertIn('Apps:', reason)
+
     def test_web_agents_stay_on_sonnet(self):
         out = route.decide(pre('Agent', 'web0', tool_input={'subagent_type': 'research-worker', 'model': 'opus'}))
         self.assertEqual(out['hookSpecificOutput']['updatedInput']['model'], 'sonnet')
