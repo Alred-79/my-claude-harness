@@ -1,6 +1,6 @@
 # Spec: learn-ledger
 
-Status: built 2026-11-13. Skill, `ll.py`, script tests (67 passing) and eval fixtures are in `learn-ledger/`, one sonnet smoke run of `teach-closures` passed every mechanical row (run output not committed), and the full with-skill and baseline benchmark has not been run. Designed 2026-11-13 from a brief plus one prior adversarial review, whose findings are folded in as constraints.
+Status: built 2026-11-13. Skill, `ll.py`, script tests (83 passing) and eval fixtures are in `learn-ledger/`, one sonnet smoke run of `teach-closures` passed every mechanical row (run output not committed), and the full with-skill and baseline benchmark has not been run. Designed 2026-11-13 from a brief plus one prior adversarial review, whose findings are folded in as constraints.
 Adversarially reviewed 2026-11-13 against the hooks, skills and subagents docs, a local hook experiment on Claude Code 2.1.322, and the cited papers; all 17 findings resolved in this revision, with dated notes where the design moved.
 Reviewed again 2026-11-13 after the build; six defects fixed (hint rungs derived from retries, witness bound to its qid, cold recall by a 12-hour window, unclosable questions closed, dispute pointer, short-answer verify) and `references/ledger.md` and `prop similar` cut.
 Depends on: [evidence-protocol.md](evidence-protocol.md)

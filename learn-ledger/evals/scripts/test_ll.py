@@ -216,7 +216,7 @@ class Gates(unittest.TestCase):
                 self.s.run("reveal", q)
         self.s.run("grade", q, "--verdict", "pass")
         g = [e for e in self.s.events() if e["type"] == "grade"][0]
-        self.assertEqual(g["hint_max"], 3)  # four retries, rungs R0 to R3, so it does not qualify
+        self.assertEqual(g["hint_max"], 4)  # four retries, rungs R1 to R4, so it does not qualify
 
     def test_just_tell_me_is_rung_five_and_cannot_pass(self):
         q = self.s.seal()
@@ -827,6 +827,161 @@ class Scorer(unittest.TestCase):
             rows, code = self.run_score(["What does f return?", said], ["quiz me", "1 @90"], ["1"])
             self.assertEqual(code, 1, said)
             self.assertFalse(rows["H3"]["pass"], said)
+
+
+class QuietCommitOffers(unittest.TestCase):
+    """A commit made with `git commit -q` prints no "[branch sha]" line. The hook finds it in the repo instead."""
+    setUp = Offers.setUp
+    tearDown = Offers.tearDown
+    commit = Offers.commit
+
+    def git(self, *args, **env):
+        r = subprocess.run(["git", "-C", str(self.repo), *args], capture_output=True, text=True,
+                           env=dict(os.environ, **env))
+        return r
+
+    def head(self):
+        return self.git("rev-parse", "HEAD").stdout.strip()
+
+    def hook(self, cmd="git add -A && git commit -q -m c", stdout="", session="sess-A", duration=None, agent=None):
+        data = {"session_id": session, "cwd": str(self.repo), "hook_event_name": "PostToolUse", "tool_name": "Bash",
+                "tool_input": {"command": cmd}, "tool_response": {"stdout": stdout, "stderr": "", "interrupted": False}}
+        if duration is not None:
+            data["duration_ms"] = duration
+        if agent:
+            data["agent_id"] = agent
+        r = self.s.run("hook", "post-commit", stdin=json.dumps(data), CLAUDE_CODE_SESSION_ID=session)
+        self.assertEqual((r.returncode, r.stderr), (0, ""))
+        return r.stdout.strip()
+
+    def aged_commit(self, seconds_ago, lines=20):
+        """A real commit whose reflog entry is `seconds_ago` old."""
+        import time
+        self.n += 1
+        (self.repo / "worker.py").write_text("".join(f"y{self.n}_{i} = {i}\n" for i in range(lines)))
+        self.git("add", "-A")
+        when = f"{int(time.time()) - seconds_ago} +0000"
+        self.git("commit", "-q", "-m", f"c{self.n}", GIT_COMMITTER_DATE=when)
+        return self.head()
+
+    def test_quiet_commit_in_a_compound_command_gets_the_offer(self):
+        self.commit()
+        out = json.loads(self.hook("pytest -q && git add worker.py && git commit -q -m c && git log --oneline -1",
+                                   stdout="abc1234 c1\n"))
+        ctx = out["hookSpecificOutput"]["additionalContext"]
+        self.assertIn(self.head()[:7], ctx)
+        self.assertIn("ll.py offer decline", ctx)
+
+    def test_quiet_amend_and_old_author_date_still_offer(self):
+        self.commit()
+        self.git("commit", "-q", "--amend", "--no-edit", "--date=2001-01-01T00:00:00")
+        self.assertTrue(self.hook("git commit -q --amend --no-edit"))
+
+    def test_commit_followed_by_other_git_commands_still_offers(self):
+        self.commit()
+        self.git("checkout", "-q", "-b", "side")
+        self.assertTrue(self.hook("git commit -q -m c && git checkout -q -b side"))
+
+    def test_quiet_commit_keeps_every_limit(self):
+        self.commit("docs/guide.md", 200)
+        self.assertEqual(self.hook(), "")                       # docs only
+        self.commit("worker.py", 5)
+        self.assertEqual(self.hook(), "")                       # too small
+        self.commit()
+        self.assertEqual(self.hook(agent="agent-1"), "")        # subagent
+        self.s.run("offer", "decline", "--rev", "x", CLAUDE_CODE_SESSION_ID="sess-A")
+        self.assertEqual(self.hook(), "")                       # declined this session
+        self.assertTrue(self.hook(session="other"))
+        self.commit()
+        self.assertEqual(self.hook(session="other"), "")        # once per session
+
+    def test_no_new_commit_means_no_offer(self):
+        self.aged_commit(3600)                                  # HEAD is an hour old
+        for cmd, out in (("git commit -q -m again", "nothing to commit, working tree clean\n"),
+                         ("git commit -q -m again; echo done", ""),
+                         ("echo 'run git commit later' && ls", ""),
+                         ("git log --oneline -1 # git commit", "abc c1\n")):
+            self.assertEqual(self.hook(cmd, stdout=out), "", cmd)
+
+    def test_dry_run_and_failed_commit_make_no_offer(self):
+        self.commit()
+        self.aged_commit(3600)
+        (self.repo / "new.py").write_text("".join(f"z{i} = 1\n" for i in range(30)))
+        self.git("add", "-A")
+        self.git("commit", "-q", "--dry-run", "-m", "x")
+        self.assertEqual(self.hook("git commit -q --dry-run -m x"), "")
+        self.assertEqual(self.git("commit", "-q", "-m", "").returncode, 1)   # rejected: empty message
+        self.assertEqual(self.hook("git commit -q -m ''"), "")
+
+    def test_old_commit_brought_back_by_checkout_or_reset_is_not_new(self):
+        old = self.aged_commit(3600)
+        self.aged_commit(3600)
+        self.git("reset", "-q", "--hard", old)
+        self.git("checkout", "-q", "--detach", old)
+        self.assertEqual(self.hook("git reset --hard x && git commit -q -m c"), "")
+
+    def test_commit_just_older_than_the_command_ran_is_not_new(self):
+        self.aged_commit(300)
+        self.assertEqual(self.hook(duration=1000), "")
+        self.assertTrue(self.hook(duration=400000))             # a long command, so it can be this one
+
+    def test_hook_is_silent_outside_a_repo_and_with_no_commits(self):
+        empty = self.s.dir / "empty"
+        empty.mkdir()
+        subprocess.run(["git", "-C", str(empty), "init", "-q"], check=True)
+        for cwd in (empty, self.s.dir / "nowhere", self.s.dir):
+            data = {"session_id": "s", "cwd": str(cwd), "tool_input": {"command": "git commit -q -m c"},
+                    "tool_response": {"stdout": ""}}
+            r = self.s.run("hook", "post-commit", stdin=json.dumps(data))
+            self.assertEqual((r.returncode, r.stdout, r.stderr), (0, "", ""))
+
+
+def load_ll():
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("ll_under_test", LL)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+class HintRung(unittest.TestCase):
+    """The first retry already follows a hint (SKILL.md rule 5), so the rung is never understated."""
+
+    def graded_rung(self, answers):
+        s = Store()
+        try:
+            q = s.seal()
+            s.run("pose", q)
+            for i in range(answers):
+                s.witness(str(i))
+                s.run("answer", q, "--from-witness")
+                if i == 0:
+                    s.run("reveal", q)
+            s.run("grade", q, "--verdict", "pass")
+            return [e for e in s.events() if e["type"] == "grade"][0]["hint_max"]
+        finally:
+            s.cleanup()
+
+    def test_one_hint_then_a_pass_is_rung_one(self):
+        self.assertEqual([self.graded_rung(n) for n in (1, 2, 3, 4, 5)], [0, 1, 2, 3, 4])
+
+    def attempt(self, ll, n_answers, stored=0):
+        ev = [{"type": "seal", "qid": "q1", "node": "n", "kind": "K2", "_i": 0},
+              {"type": "pose", "qid": "q1", "_i": 1}]
+        ev += [{"type": "answer", "qid": "q1", "id": f"a{i}", "_i": 2 + i} for i in range(n_answers)]
+        ev.append({"type": "grade", "qid": "q1", "verdict": "pass", "day": "2026-02-02", "hint_max": stored,
+                   "_i": 2 + n_answers})
+        return ll.build_attempts(ev)["q1"]
+
+    def test_old_records_are_re_derived_one_rung_higher_and_r3_cannot_qualify(self):
+        ll = load_ll()
+        # saved by the old formula: three retries logged as rung 1, then a pass
+        old = self.attempt(ll, 4, stored=1)
+        self.assertEqual(old.hint_max(), 3)
+        self.assertGreater(old.hint_max(), ll.DEFAULTS["hint_max_qualify"])
+        self.assertEqual(self.attempt(ll, 3, stored=0).hint_max(), 2)       # still qualifies
+        self.assertEqual(self.attempt(ll, 1).hint_max(), 0)                 # first try, no hint
+        self.assertEqual(self.attempt(ll, 0).hint_max(), 0)
 
 
 if __name__ == "__main__":

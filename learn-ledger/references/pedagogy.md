@@ -48,7 +48,7 @@ One rung per request or per wrong attempt, never two at once, starting from the 
 
 | Rung | Gives |
 |---|---|
-| R0 | nothing, just "not quite, try again" with the verdict stated plainly |
+| R0 | nothing, just "not quite" with the verdict stated plainly, said with the first hint, never a retry of its own |
 | R1 | where to look, "check the assumption behind your second step" |
 | R2 | which idea applies, without how |
 | R3 | a worked first step |

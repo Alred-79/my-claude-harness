@@ -255,11 +255,11 @@ class Attempt:
         return bool(a) and self.witness_state(a) in ("hook", "witnessed")
 
     def hint_max(self) -> int:
-        """Highest hint rung used, derived from the log. The first answer needs no hint, each retry follows one rung (R0 first)."""
+        """Highest hint rung used, derived from the log. The first answer needs no hint, each retry follows one rung, so the first retry is R1."""
         before = [x for x in self.answers if not self.grade or x["_i"] < self.grade["_i"]]
         if any(x.get("told") for x in before):
             return 5
-        return max(int((self.grade or {}).get("hint_max") or 0), len(before) - 2)
+        return max(int((self.grade or {}).get("hint_max") or 0), len(before) - 1)
 
     def non_passing(self) -> bool:
         return self.verdict != "pass" or self.dont_know()
@@ -1149,6 +1149,20 @@ def offer_blocked(evs, cfg, sess: str, repo: str, sha: str) -> str | None:
     return None
 
 
+def new_commit_from_reflog(cwd: str, window: float) -> str | None:
+    """Newest commit this repo's HEAD reflog records within `window` seconds, or None. Quiet commits print no sha.
+    Uses real time, not LL_NOW. Reflog time is the committer time, so an old author date still counts."""
+    cutoff = dt.datetime.now().timestamp() - window
+    for line in git(cwd, "reflog", "-n", "20", "--date=unix", "--format=%gd%x09%H%x09%gs", "HEAD").splitlines():
+        parts = line.split("\t")
+        m = re.fullmatch(r"HEAD@\{(\d+)\}", parts[0]) if len(parts) == 3 else None
+        if not m or int(m.group(1)) < cutoff:
+            return None
+        if parts[2].startswith("commit"):
+            return parts[1]
+    return None
+
+
 def hook_post_commit(data: dict) -> None:
     if data.get("agent_id"):
         return
@@ -1158,10 +1172,18 @@ def hook_post_commit(data: dict) -> None:
     resp = data.get("tool_response") or {}
     stdout = resp.get("stdout") if isinstance(resp, dict) else str(resp)
     m = re.search(r"^\[[^\]\s]+(?: \(root-commit\))? ([0-9a-f]{7,40})\]", stdout or "", re.M)
-    if not m:
-        return
-    sha = m.group(1)
     cwd = data.get("cwd") or os.getcwd()
+    if m:
+        sha = m.group(1)
+    elif "--dry-run" in cmd or re.search(r"nothing to commit|no changes added", stdout or ""):
+        return
+    else:  # `git commit -q` prints no "[branch sha]" line, so ask the repo what this command just committed
+        try:
+            sha = new_commit_from_reflog(cwd, 30 + float(data.get("duration_ms") or 0) / 1000)
+        except (LLError, OSError, subprocess.SubprocessError, ValueError):
+            return
+        if not sha:
+            return
     repo = repo_root(cwd)
     if not repo or not (home() / "config.json").exists():
         return
