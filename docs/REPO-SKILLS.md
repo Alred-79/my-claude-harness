@@ -84,29 +84,31 @@ explain-changes and adversarial-verify form one pipeline: the first briefs any c
 
 ### What the harness installs
 
-Eleven skills are written for this repo: ten with eval cases, plus `save`. Eight more are copied into [skills/third-party/](../skills/third-party/) with their licences. The rest are installed from their authors by the installer. Workers see a short menu and read a skill only when the task calls for it.
+Eleven skills are written for this repo: ten with eval cases, plus `save`. Eight more are copied into [skills/third-party/](../skills/third-party/) with their licences. The rest are installed from their authors by the installer. Each worker has a short card for every skill in its line of work and reads one only when a step calls for it.
 
-| Source | Skills | On a worker menu |
+| Source | Skills | Who gets a card |
 |---|---|---|
 | This repo | 11 | 10. `save` runs in the main chat |
-| [Matt Pocock](https://github.com/mattpocock/skills), copied here | 3 | `codebase-design`. `writing-for-agents` and `prototype` are named in a worker's brief |
-| [ECC](https://github.com/affaan-m/everything-claude-code), copied here | 1 | `database-migrations` (engineering) |
+| [Matt Pocock](https://github.com/mattpocock/skills), copied here | 3 | builders. `prototype` also frontend, `writing-for-agents` also data and writing |
+| [ECC](https://github.com/affaan-m/everything-claude-code), copied here | 1 | `database-migrations` (builders) |
 | [superpowers](https://github.com/obra/superpowers), four skills copied here | 4 | `brainstorming` (main chat), `test-driven-development`, `writing-plans`, `verification-before-completion` |
-| [Trail of Bits](https://github.com/trailofbits/skills) | 4 | `security-worker`: diff review, Semgrep. CodeQL and SARIF parsing on request |
+| [Trail of Bits](https://github.com/trailofbits/skills) | 4 | `security-worker`: diff review, Semgrep, CodeQL, SARIF parsing |
 | [Anthropic](https://github.com/anthropics/claude-plugins-official) | 1 | `frontend-design` |
 
 The Playwright and Context7 plugins are installed too. They add tools, not skills. Counts are as of December 2026 and can change when a source updates.
 
+"Builders" are engineering-worker, worker-sonnet and worker-opus. The orchestrator gets every card, since it names skills in its workers' briefs.
+
 | Skill in this repo | Workers |
 |---|---|
-| `fix-issue` | engineering, frontend, data, worker-sonnet, worker-opus |
+| `fix-issue` | builders, frontend, data |
 | `adversarial-verify` | review, research |
-| `better-tools` | engineering, research |
-| `explain-changes` | engineering, writing |
-| `productionize` | engineering, review |
-| `statistician` | data, review |
+| `better-tools` | builders, research |
+| `explain-changes` | builders, writing |
+| `productionize` | builders, review |
+| `statistician` | builders, data, review |
 | `3d-ui-optimizer`, `revamp-ui` | frontend |
-| `cost-optimizer` | engineering |
+| `cost-optimizer` | builders |
 | `skill-sourcer` | research |
 
 Every skill, when it is used and by whom: [docs/SKILLS.md](SKILLS.md).

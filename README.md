@@ -6,7 +6,7 @@ A Claude Code harness that includes skills from [superpowers](https://github.com
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/assets/flow-dark.svg">
-  <img src="docs/assets/flow-light.svg" width="100%" alt="One request moving through the harness. The main chat discusses it with you and sends the work to one worker, or, when it has several steps, to an orchestrator that plans the task and runs its own workers and reviews. Workers are the cheapest that fit (Haiku, Sonnet or Opus, each with its own skill menu and context cap). The result goes to review-worker, and at every turn end, even while work is still running, a Stop hook asks for one summary of every request. Underneath, a usage guard checks every tool call. Near the limit it blocks new workers, a handoff note is written, and after the reset the cq queue starts a new run from that note.">
+  <img src="docs/assets/flow-light.svg" width="100%" alt="One request moving through the harness. The main chat discusses it with you and sends the work to one worker, or, when it has several steps, to an orchestrator that plans the task and runs its own workers and reviews. Workers are the cheapest that fit (Haiku, Sonnet or Opus, each with its own skill cards and context cap). The result goes to review-worker, and at every turn end, even while work is still running, a Stop hook asks for one summary of every request. Underneath, a usage guard checks every tool call. Near the limit it blocks new workers, a handoff note is written, and after the reset the cq queue starts a new run from that note.">
 </picture>
 
 Which file does what, once installed:
@@ -15,12 +15,13 @@ Which file does what, once installed:
 ~/.claude/
 ├── CLAUDE.md                  marked block: rules for every agent  (from shared.md)
 ├── settings.json              hooks, status line, 400k session cap
-├── agents/*.md                one per worker: model, context cap, skill menu
+├── agents/*.md                one per worker: model, context cap, tools
 ├── skills/*/SKILL.md          opened only when a task calls for it
 └── harness/
     ├── rules/main.md          main chat: discuss, decide, commission, wrap up
     ├── rules/routing.md       main chat and orchestrator: who does what, briefs, scouting, when to verify
     ├── rules/subagent.md      workers and orchestrator: follow the brief, short returns, handoffs
+    ├── cards/*.md             one per worker: when to use each of its skills
     ├── guard/                 usage guard, router (spawn limits, main-chat tool limit), project-files hook, job queue (cq), wrap-up hook
     └── bin/cheap-agent        low-cost Haiku chat, about 3k tokens
 ```
@@ -74,11 +75,11 @@ Also installed:
 - **The main chat only discusses, decides and commissions.** One step goes to one worker; a task with several steps goes to one `orchestrator`, which plans it; independent features go to one orchestrator each. A hook limits the main chat to delegating, messaging agents, asking you, running skills and plan mode, and refuses its other tools with the worker to use. Start Claude Code with `CLAUDE_MAIN_TOOLS=all` to lift the limit. When something is settled, it saves it and tells you in a line.
 - **What you agreed survives compaction.** The main chat keeps your project's vision, decisions and features in `docs/PROJECT.md` and the work in hand in `docs/STATE.md`, and a hook adds both to every session. A reversed decision is replaced, so later plans do not see it; the old one goes to `docs/HISTORY.md`, which is never loaded. Each save is a local git commit of those files only, so a reversal saved on one branch applies to another once merged. The hook has not been tested in a live session, and a known Claude Code bug (#116941) may affect SessionStart context.
 - **Work goes to the cheapest worker that can do it.** There are 13 workers on Haiku, Sonnet or Opus, each scoped to one kind of job. A hook sends `general-purpose` calls to `worker-sonnet` and moves web lookups off Opus.
-- **Each worker sees a short skill menu.** The installer writes into each worker only the skills that fit its job and are actually installed. The worker opens a skill when the task calls for it.
+- **Each worker sees only the skills for its job.** The installer writes a short card for each one that is installed: when to use it and how it fits with the others. A hook hands each worker its own cards as it starts. The worker opens a skill when a step calls for it.
 
 ## Requirements and limits
 
-- Python 3 and the `claude` CLI on your PATH. Without the CLI, plugins are skipped and the menus shrink to match.
+- Python 3 and the `claude` CLI on your PATH. Without the CLI, plugins are skipped and their skills get no card.
 - Semgrep and CodeQL scans need those two programs, which you install separately.
 - The queue scheduler ships as a macOS launchd job and notifications use `osascript`. On other systems, use cron; notifications are skipped.
 - The guard and queue are built for plans with 5-hour and weekly limits. An account billed per token has no windows, so the guard never blocks and queued jobs start right away.

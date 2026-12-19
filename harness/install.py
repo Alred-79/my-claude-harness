@@ -8,8 +8,8 @@
 What it touches, all recorded in <config>/harness/manifest.json so uninstall can reverse it:
   agents/<name>.md            workers, the orchestrator, and agents nested in this repo's skills
   skills/<name>/              this repo's skills (without their evals) and the copies in skills/third-party/
-  harness/                    guard hooks, job queue, menu generator, cheap-agent launcher, scheduler template,
-                              and rules/: main.md, routing.md and subagent.md, which hooks add to sessions and workers
+  harness/                    guard hooks, job queue, skill-card generator, cheap-agent launcher, scheduler template,
+                              and rules/ and cards/, which hooks add to sessions and workers
   settings.json               hooks, status line, autoCompactWindow and skillOverrides merged in, after a backup
   CLAUDE.md                   one marked block: the working rules that sessions and workers both need
   plugins                     third-party plugins from harness/plugins.json, installed from their own sources;
@@ -31,8 +31,9 @@ MAIN_WINDOW = 400000
 MAIN_SKILLS = {'brainstorming', 'save'}
 GUARD_FILES = ['guard.py', 'route.py', 'context.py', 'project.py', 'wrapup.py', 'usage.py', 'statusline.py', 'cq', 'tests.py']
 RULE_FILES = ['shared.md', 'main.md', 'routing.md', 'subagent.md']
-# Left by earlier versions: one rules file, the main rules' old name, the orchestrator launcher.
-STALE_FILES = ['rules.md', 'rules/orchestrator.md', 'bin/claude-orchestrator']
+# Left by earlier versions: one rules file, the main rules' old name, the orchestrator launcher,
+# the skill cards as one file.
+STALE_FILES = ['rules.md', 'rules/orchestrator.md', 'bin/claude-orchestrator', 'skills-index.md']
 # What a hand install under <config>/guard/ ran before this harness (context.py and project.py are new here).
 HAND_SCRIPTS = ['guard.py', 'route.py', 'wrapup.py']
 
@@ -293,7 +294,7 @@ class Install:
         claude = shutil.which('claude')
         if self.skip_plugins or not claude:
             log('  plugins: skipped' + ('' if claude else ' (claude CLI not on PATH)') +
-                '; menus list only skills that are present')
+                '; workers get cards only for skills that are present')
             return
         env = dict(os.environ, CLAUDE_CONFIG_DIR=self.cfg)
         known = load_json(os.path.join(self.cfg, 'plugins', 'known_marketplaces.json'), {})
@@ -442,7 +443,7 @@ class Install:
         self.save()
         missing = menus.regenerate(self.cfg, self.m['agents'])
         if missing:
-            log('  menus: no installed skill by these names, left out: ' + ' '.join(sorted(missing)))
+            log('  skill cards: no installed skill by these names, left out: ' + ' '.join(sorted(missing)))
         self.save()
         log(f'Done. Backup of what was there before: {self.backup}')
         if sys.platform == 'darwin':

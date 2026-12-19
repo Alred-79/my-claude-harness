@@ -10,7 +10,7 @@ Send each step to the cheapest agent whose description fits. Where more than one
 
 Brief a worker like a peer: the goal, what the user most likely means, a done-check it can test, what is ruled out, which files it owns, and the files to read first (the spec, and `docs/PROJECT.md` when a decision bears on the step). Point at files rather than retyping them.
 
-Name the skills the worker should read; its own menu is only a fallback. Common picks: a bug or failing test, `fix-issue`; test-first code, `test-driven-development`; verifying a claim, plan or diff, `adversarial-verify`; production readiness, `productionize`; statistics, `statistician`; restyling a UI, `revamp-ui`; 3D or motion, `3d-ui-optimizer`; editing a prompt, skill or CLAUDE.md, `writing-for-agents`.
+Name the skills the worker should read. Its own cards cover only its kind of work, so when a step needs a skill from outside that, always name it. Common picks: a bug or failing test, `fix-issue`; test-first code, `test-driven-development`; verifying a claim, plan or diff, `adversarial-verify`; production readiness, `productionize`; statistics, `statistician`; restyling a UI, `revamp-ui`; 3D or motion, `3d-ui-optimizer`; editing a prompt, skill or CLAUDE.md, `writing-for-agents`.
 
 ## Scout before building
 

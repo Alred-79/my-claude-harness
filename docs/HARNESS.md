@@ -22,8 +22,9 @@ Everything is recorded in `<config>/harness/manifest.json`. On the first run, `s
 | `CLAUDE.md` | One marked block holding `harness/rules/shared.md`, the working style that sessions and workers both need. Text outside the block is untouched. |
 | Plugins | The plugins in `harness/plugins.json`, installed from their own marketplaces with `claude plugin install`. Failures are reported and skipped. A plugin an earlier run of this installer added that the list no longer names (such as superpowers) is uninstalled. |
 
-After installing, `menus.py` writes a skills menu into each worker, listing only the skills that are actually installed, and adds Playwright or Context7 tools to the workers that use them only when those plugins are present. An agent whose tool list names a missing MCP server can fail to launch, so that list is never written ahead of time.
-It also writes `<config>/harness/skills-index.md`: a two-sentence card for every installed skill a worker can use, saying when to use it and how it fits with the others. The SubagentStart hook gives the cards to every worker (about 1,000 tokens), because workers told only where the file was opened it in 1 of 8 runs. A worker opens a skill only when its card fits a step. A job that outgrows a worker goes back to the orchestrator or main chat, which sends a fresh worker.
+After installing, `menus.py` writes each worker's skill cards to `harness/cards/<worker>.md`, and a hook adds them when that worker starts: two sentences per installed skill, when to use it and how it fits with the others. One table, `SKILLS` in that file, holds the cards and says which workers get each; [SKILLS.md](SKILLS.md) is generated from it. Builders (engineering-worker, worker-sonnet, worker-opus) get the cards for planning, building, migrations, library choice, production and checking, specialists get only their own, and the orchestrator gets all of them (about 1,000 tokens with every plugin installed), because it names skills in its workers' briefs. `Explore`, `web-researcher`, `worker-haiku` and `adversarial-verifier` get none. Where the cards stand matters. On a task that needed a skill its brief did not name, workers opened it in 4 of 4 runs when the hook added the cards and in 1 of 4 when the same cards were in the agent file. A worker opens a skill only when its card fits a step. A job that outgrows a worker goes back to the orchestrator or main chat, which sends a fresh worker.
+Claude Code cuts a hook's text to a 2,000 character preview when it is over 10,000 characters, so a test keeps every agent's text under that.
+`menus.py` also adds Playwright or Context7 tools to the workers that use them, only when those plugins are present. An agent whose tool list names a missing MCP server can fail to launch, so that list is never written ahead of time.
 Run `python3 <config>/harness/menus.py` again after adding or removing skills.
 
 Rerunning `install.sh` updates the files, removes skills and agents this version no longer ships, and changes nothing else. Uninstall removes the skills, agents, hooks, status line, rules block and the plugins and marketplaces it added. If nothing else changed, it puts back the original `settings.json` and `CLAUDE.md` byte for byte. The backup folder is kept, and any queued jobs (with their logs and results) are moved into it.
@@ -38,7 +39,8 @@ Each rule is written in one place, the file that reaches exactly the agents that
 | `rules/main.md` | SessionStart hook | the main chat | understand, commission, steer, decide, save; its two skills; the wrap-up format, which `guard/wrapup.py` also reads from here |
 | `rules/routing.md` | SessionStart hook, and SubagentStart for `orchestrator` | the main chat, the `orchestrator`, and queued runs with `--edits` | who does what, briefs, scouting, when to verify, handoffs |
 | `rules/subagent.md` | SubagentStart hook | workers except `Explore` and `web-researcher`, and the `orchestrator` | reading the brief's files and skills, matching steps to the skill cards, handing back a job that outgrew them, not being able to ask, short returns, the HANDOFF block |
-| `agents/<name>.md` | Claude Code | that agent | only what makes it different, plus the menu `menus.py` writes |
+| `agents/<name>.md` | Claude Code | that agent | only what makes it different |
+| `cards/<name>.md` | SubagentStart hook | that agent | when to use each of its skills; written by `menus.py` |
 
 Limits that a hook enforces are explained in the hook's refusal and not in the rules.
 
@@ -109,7 +111,7 @@ Why these numbers: Anthropic's multi-agent research system runs 3-5 subagents in
 
 ## Requirements and limits
 
-- Python 3 and the `claude` CLI on PATH. Without the CLI, plugins are skipped and the menus shrink to match.
+- Python 3 and the `claude` CLI on PATH. Without the CLI, plugins are skipped and their skills get no card.
 - The static-analysis skills run Semgrep and CodeQL, which the plugin does not bring: install the `semgrep` and `codeql` command-line programs yourself. Without them `security-worker` still reviews by reading.
 - The job queue runs only while its scheduler is loaded. On macOS the installer prints the `launchctl` command; elsewhere, run `cq tick` from cron every 5 minutes. Queue notifications use `osascript` and are skipped where it is missing.
 - A queued run without `--edits` gets only Read, Grep, Glob, WebSearch and WebFetch, with no MCP servers, skills or subagents, so allow rules such as `Bash(*)` cannot let it write. With `--edits` it gets your normal tools and allow rules, and file edits in `--cwd` are accepted.
@@ -135,7 +137,7 @@ Why these numbers: Anthropic's multi-agent research system runs 3-5 subagents in
 - superpowers' `dispatching-parallel-agents`: the orchestrator does this job.
 - insecure-defaults, supply-chain-risk-auditor, sharp-edges and agentic-actions-auditor (Trail of Bits): three short checks in `agents/security-worker.md` ask about unsafe defaults, vulnerable dependencies and outside text reaching an agent in CI. No check replaces sharp-edges (APIs that are easy to misuse).
 - fp-check (Trail of Bits): its Stop and SubagentStop hooks run a model check on every stop of every session.
-- understand-anything, taste-skill, gsap-skills, claude-design-skillstack, ui-ux-pro-max, warp, ralph-loop, conductor: not needed by any menu row, or only useful in one terminal or workflow.
+- understand-anything, taste-skill, gsap-skills, claude-design-skillstack, ui-ux-pro-max, warp, ralph-loop, conductor: not needed by any worker, or only useful in one terminal or workflow.
 - Account-synced skills (deep-research, docx, pptx, xlsx, pdf, browser and computer use): they come with a claude.ai account, not from a public source.
 - Career and resume skills: not part of a coding harness.
 

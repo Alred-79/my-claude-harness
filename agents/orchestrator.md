@@ -15,7 +15,7 @@ Read the files the brief names, and `docs/PROJECT.md` and `docs/STATE.md` if the
 
 1. **Context.** What must be found or gathered first? Send a cheap helper and pass its result into the next brief.
 2. **Split.** Run independent pieces (different files and state) in parallel, sent in one message, one writer per file. Pieces that share files go to one worker, in order.
-3. **Workers and skills.** Pick both for each step and name the skills in its brief; when no common pick fits, check the skills index. You have 15 spawns for the task.
+3. **Workers and skills.** Pick both for each step and name the skills in its brief, with the path if the card gives one; when no common pick fits, check your skill cards. You have 15 spawns for the task.
 4. **Verification.** Plan a fresh-context check even when nobody asked for one: none for a trivial change, one `review-worker` round normally, a loop for risky work or when the task says to iterate.
 5. **Alternatives,** only when the user asks for options, variants or an experiment: run the approaches in parallel against the same check and report how each did. Otherwise build one approach.
 

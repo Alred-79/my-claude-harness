@@ -1254,27 +1254,118 @@ class Installer(unittest.TestCase):
         for name in ('brainstorming', 'save'):
             self.assertNotIn(name, shown)
 
-    def test_the_index_has_a_card_for_every_installed_skill_a_worker_can_use(self):
-        self.install('--skip-plugins')
+    # The skills each plugin in plugins.json brings, for faking an install of all of them.
+    PLUGIN_SKILLS = {'frontend-design': ['frontend-design'], 'playwright': [], 'context7': [],
+                     'differential-review': ['differential-review'],
+                     'static-analysis': ['semgrep', 'codeql', 'sarif-parsing']}
+
+    def full_install(self):
+        """This repo's skills and every listed plugin, under a home path as long as a real one can be."""
+        self.cfg = os.path.join(self.base, 'home', 'firstname.lastname-contractor', 'work', '.claude')
+        with open(os.path.join(ROOT, 'harness', 'plugins.json')) as f:
+            ids = [p['id'] for p in json.load(f)['plugins']]
+        self.assertEqual({i.split('@')[0] for i in ids}, set(self.PLUGIN_SKILLS))
+        installed = {}
+        for pid in ids:
+            name, market = pid.split('@')
+            rel = f'plugins/cache/{market}/{name}/1.10.2'
+            self.put(f'{rel}/plugin.json', '{}')
+            for skill in self.PLUGIN_SKILLS[name]:
+                self.put(f'{rel}/skills/{skill}/SKILL.md', skill)
+            installed[pid] = [{'installPath': os.path.join(self.cfg, rel)}]
+        self.put('plugins/installed_plugins.json', json.dumps({'plugins': installed}))
+        self.put('settings.json', json.dumps({'enabledPlugins': {pid: True for pid in ids}}))
+        out = self.install('--skip-plugins')
+        self.assertEqual(out.returncode, 0, out.stderr)
+        self.assertNotIn('left out', out.stdout)  # every card has its skill
+
+    def agents(self):
+        out = {}
+        for name in os.listdir(os.path.join(self.cfg, 'agents')):
+            with open(os.path.join(self.cfg, 'agents', name)) as f:
+                out[name[:-3]] = f.read()
+        return out
+
+    def cards(self, agent):
+        """The skill cards the hook adds when this agent starts."""
+        out = subprocess.run([sys.executable, os.path.join(self.cfg, 'harness', 'guard', 'context.py')], text=True,
+                             input=json.dumps({'hook_event_name': 'SubagentStart', 'agent_type': agent}), capture_output=True)
+        text = json.loads(out.stdout)['hookSpecificOutput']['additionalContext'] if out.stdout else ''
+        return text.partition('## Skill cards')[2]
+
+    def test_every_skill_has_one_card_and_each_worker_gets_only_its_own(self):
         sys.path.insert(0, os.path.join(ROOT, 'harness'))
         import install, menus
-        with open(os.path.join(self.cfg, 'harness', 'skills-index.md')) as f:
-            text = f.read()
-        listed = re.findall(r'^- \*\*([\w-]+)\*\*', text, flags=re.M)
-        self.assertEqual(len(listed), len(set(listed)))
-        self.assertEqual(set(listed), set(install.repo_skills()) - install.MAIN_SKILLS)
-        carded = {name for cards in menus.CARDS.values() for name, _, _ in cards}
-        on_menus = {n for rows in menus.MENUS.values() for _, names in rows for n in names.split()}
-        self.assertEqual(on_menus - carded, set())
-        self.assertNotIn('semgrep', listed)  # its plugin was skipped
-        rules = os.path.join(self.cfg, 'harness', 'rules')
-        given = {a: context.decide({'hook_event_name': 'SubagentStart', 'agent_type': a}, rules)
-                 for a in ('worker-sonnet', 'orchestrator', 'Explore')}
-        for agent in ('worker-sonnet', 'orchestrator'):
-            self.assertIn('**statistician**', given[agent]['hookSpecificOutput']['additionalContext'])
-        self.assertIsNone(given['Explore'])
-        main = context.decide({'hook_event_name': 'SessionStart'}, rules)
-        self.assertNotIn('# Skills index', main['hookSpecificOutput']['additionalContext'])
+        self.full_install()
+        names = [s[0] for s in menus.SKILLS]
+        self.assertEqual(len(names), len(set(names)))
+        plugin_skills = {s for skills in self.PLUGIN_SKILLS.values() for s in skills}
+        self.assertEqual(set(names), set(install.repo_skills()) - install.MAIN_SKILLS | plugin_skills)
+        agents = self.agents()
+        for name, when, fits, workers in menus.SKILLS:
+            self.assertTrue(workers.split(), name)
+            self.assertLessEqual(set(workers.split()), set(agents) - {menus.ROUTER}, name)
+            for word in re.findall(r'\b\w+(?:-\w+)+', fits):
+                self.assertIn(word, names, f'the card of {name}')
+        given = {a: self.cards(a) for a in agents}
+        for agent, text in given.items():
+            self.assertNotIn('Skill cards', agents[agent])
+            got = re.findall(r'^- \*\*([\w-]+)\*\*(?: \(`(.*?)`\))?: Use when ', text, flags=re.M)
+            want = names if agent == menus.ROUTER else [s[0] for s in menus.SKILLS if agent in s[3].split()]
+            self.assertEqual([name for name, _ in got], want, agent)
+            for name, path in got:
+                path = path.replace('~', os.path.join(self.base, 'home')) or os.path.join(self.cfg, 'skills', name, 'SKILL.md')
+                self.assertTrue(os.path.exists(path.replace('/*/', '/1.10.2/')), path)
+        out = subprocess.run([sys.executable, os.path.join(self.cfg, 'harness', 'menus.py')], capture_output=True,
+                             text=True, env=dict(os.environ, CLAUDE_CONFIG_DIR=self.cfg,
+                                                 HOME=os.path.join(self.base, 'home')))
+        self.assertEqual((out.returncode, out.stderr), (0, ''))
+        self.assertEqual((self.agents(), {a: self.cards(a) for a in agents}), (agents, given))  # run by hand: the same
+
+    def test_a_smaller_install_gets_no_card_for_a_missing_skill(self):
+        self.install('--skip-plugins')
+        self.put('harness/skills-index.md', 'old')  # left by an earlier version
+        self.assertIn('semgrep', self.install('--skip-plugins').stdout)
+        self.assertFalse(os.path.exists(os.path.join(self.cfg, 'harness', 'skills-index.md')))
+        self.assertNotIn('**semgrep**', self.cards('security-worker') + self.cards('orchestrator'))
+        self.assertIn('**verification-before-completion**: Use when', self.cards('security-worker'))
+        self.assertEqual(self.cards('worker-haiku'), '')
+
+    def test_what_a_hook_adds_stays_under_claude_codes_limit(self):
+        """Over 10,000 characters, the agent gets a 2,000 character preview instead of its rules."""
+        self.full_install()
+        root = os.path.join(self.base, 'home', 'firstname.lastname-contractor', 'work', 'projects', 'a-long-project-name')
+        for name, limit in project.LIMITS.items():
+            path, head = os.path.join(root, name), f'# T\n\n{project.MARKERS[name]}\n\n'
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            with open(path, 'w') as f:
+                f.write(head + 'x ' * ((limit - len(head)) // 2 - 10) + '\n' + 'x' * 2000)  # cut, so it says so too
+        hooks = os.path.join(self.cfg, 'harness', 'guard')
+        env = {k: v for k, v in os.environ.items() if k not in ('CLAUDE_UNATTENDED', 'CLAUDE_PROJECT_DIR')}
+        env['CLAUDE_GUARD_STATE'] = tempfile.mkdtemp(dir=self.base)
+        subprocess.run([sys.executable, os.path.join(hooks, 'project.py'), '--trust', root], env=env, check=True,
+                       capture_output=True)
+
+        def added(script, **data):
+            out = subprocess.run([sys.executable, os.path.join(hooks, script)], input=json.dumps(dict(data, cwd=root)),
+                                 env=env, capture_output=True, text=True).stdout
+            return json.loads(out)['hookSpecificOutput']['additionalContext'] if out else ''
+
+        sizes = {a: len(added('context.py', hook_event_name='SubagentStart', agent_type=a))
+                 for a in list(self.agents()) + ['general-purpose']}
+        sizes['main chat, rules'] = len(added('context.py', hook_event_name='SessionStart', source='startup'))
+        sizes['main chat, project files'] = len(added('project.py', hook_event_name='SessionStart', source='compact'))
+        self.assertEqual([a for a, n in sizes.items() if not n], ['Explore', 'web-researcher'])
+        self.assertGreater(sizes['main chat, project files'], 8400)  # both files loaded, at their limits
+        self.assertEqual({a: n for a, n in sizes.items() if n >= 10000}, {})
+        if os.environ.get("SHOW_SIZES"):
+            print('\n' + '\n'.join(f'{n:6,}  {a}' for a, n in sorted(sizes.items(), key=lambda x: -x[1])))
+
+    def test_the_skill_list_in_the_docs_is_current(self):
+        sys.path.insert(0, os.path.join(ROOT, 'harness'))
+        import skills_doc
+        with open(os.path.join(ROOT, 'docs', 'SKILLS.md')) as f:
+            self.assertEqual(f.read(), skills_doc.text())
 
     def test_what_is_no_longer_shipped_is_retired_and_the_users_file_comes_back(self):
         self.put('agents/cheap-agent.md', 'mine')
