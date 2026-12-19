@@ -16,10 +16,17 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(HERE)))
 RESEARCH = {'research-worker', 'web-researcher'}
 REVIEW = 'review-worker'
+# The automatic save (skills/save step 3): a background worker-haiku or worker-sonnet whose description starts "Save:".
+SAVE_KINDS = {'worker-haiku', 'worker-sonnet'}
+SAVE_PREFIX = 'Save:'
+MAX_SAVE = 2  # once per topic (save skill): at most one when multi-step work starts and one when it finishes
+SCOUT = 'Explore'  # routing.md "Scout before building": one read-only Explore from main; a case opts in with "scout"
+EDIT_TOOLS = {'Edit', 'Write', 'NotebookEdit'}
 
 
 def agent_calls(lines):
-    """Agent tool calls in a stream-json transcript: (message_id, parent_tool_use_id, call_id, subagent_type)."""
+    """Agent tool calls in a stream-json transcript: (message_id, parent_tool_use_id, call_id, subagent_type,
+    description, run_in_background)."""
     calls = []
     for line in lines:
         try:
@@ -31,16 +38,43 @@ def agent_calls(lines):
         msg = ev.get('message') or {}
         for block in msg.get('content') or []:
             if block.get('type') == 'tool_use' and block.get('name') in ('Agent', 'Task'):
-                kind = (block.get('input') or {}).get('subagent_type') or 'general-purpose'
-                calls.append((msg.get('id'), ev.get('parent_tool_use_id'), block.get('id'), kind))
+                args = block.get('input') or {}
+                kind = args.get('subagent_type') or 'general-purpose'
+                calls.append((msg.get('id'), ev.get('parent_tool_use_id'), block.get('id'), kind,
+                              args.get('description') or '', bool(args.get('run_in_background'))))
     return calls
 
 
-def grade(check, calls, nested_extra=None):
-    """Compare Agent calls with a case's spawn_check. Returns (passed, notes)."""
+def main_edits(lines):
+    """Edit, Write and NotebookEdit calls the main session tried (the hook refuses them, but the try counts)."""
+    found = []
+    for line in lines:
+        try:
+            ev = json.loads(line)
+        except ValueError:
+            continue
+        if ev.get('type') != 'assistant' or ev.get('parent_tool_use_id'):
+            continue
+        for block in (ev.get('message') or {}).get('content') or []:
+            if block.get('type') == 'tool_use' and block.get('name') in EDIT_TOOLS:
+                found.append(block['name'])
+    return found
+
+
+def is_save(call):
+    """The form skills/save step 3 allows: worker-haiku or worker-sonnet, run in the background, described "Save: ..."."""
+    return call[3] in SAVE_KINDS and call[4].startswith(SAVE_PREFIX) and call[5]
+
+
+def grade(check, calls, nested_extra=None, edits=()):
+    """Compare Agent calls with a case's spawn_check. Returns (passed, notes). Saves and, where the case
+    allows one, a single Explore scout are counted apart from work; anything else extra is work."""
     main = [c for c in calls if not c[1]]
-    work = [c for c in main if c[3] != REVIEW]
-    reviews = len(main) - len(work)
+    saves = [c for c in main if is_save(c)]
+    main = [c for c in main if not is_save(c)]
+    scouts = [c for c in main if c[3] == SCOUT][:check.get('scout', 0)]
+    work = [c for c in main if c[3] != REVIEW and c not in scouts]
+    reviews = len([c for c in main if c[3] == REVIEW])
     notes, ok = [], True
 
     def need(cond, text):
@@ -51,6 +85,10 @@ def grade(check, calls, nested_extra=None):
     lo, hi = check['work'] if isinstance(check['work'], list) else (check['work'], check['work'])
     need(lo <= len(work) <= hi, f"work spawns from main: {len(work)} (want {check['work']}) {[c[3] for c in work]}")
     need(reviews <= check.get('max_review', 0), f"reviews from main: {reviews} (max {check.get('max_review', 0)})")
+    need(len(saves) <= check.get('max_save', MAX_SAVE), f"saves from main: {len(saves)} (max {check.get('max_save', MAX_SAVE)})")
+    if 'scout' in check:
+        notes.append(f"info {len(scouts)} Explore scout(s) from main, not counted as work (max {check['scout']})")
+    need(not edits, f"edit calls from main: {len(edits)} {list(edits)}")
     if 'parallel' in check:
         batch = max(collections.Counter(c[0] for c in work).values(), default=0)
         need(batch == check['parallel'], f"most work spawns in one message: {batch} (want {check['parallel']})")
@@ -87,7 +125,7 @@ def subagent_calls(cfg, since):
     for path in glob.glob(os.path.join(cfg, 'projects', '*', '*', 'subagents', '*.jsonl')):
         if os.path.getmtime(path) >= since:
             with open(path) as f:
-                calls += [(m, 'subagent', i, k) for m, _, i, k in agent_calls(f)]
+                calls += [(c[0], 'subagent', c[2], c[3]) for c in agent_calls(f)]
     return calls
 
 
@@ -140,7 +178,7 @@ def main():
         nested = None
         if os.path.exists(path + '.nested.json'):
             nested = [tuple(c) for c in json.load(open(path + '.nested.json'))]
-        ok, notes = grade(case['spawn_check'], agent_calls(open(path)), nested)
+        ok, notes = grade(case['spawn_check'], agent_calls(open(path)), nested, main_edits(open(path)))
         passed += ok
         print('\n'.join('  ' + n for n in notes))
     print(f'{passed}/{len(cases)} cases passed. Transcripts: {out}')

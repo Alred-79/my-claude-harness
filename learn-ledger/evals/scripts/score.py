@@ -4,9 +4,11 @@
     python3 score.py runs/r1
 
 H0 the skill arm actually ran the protocol (at least one pose), so the rows below are not vacuous
-H1 seal before pose, and question-ending messages are posed
+H1 seal before pose, and question-ending messages are posed. A question asked without being sealed
+   cannot be found reliably from the transcript, so the judge checks it (rubric J10)
 H2 credited answers match what the simulator sent
-H3 no level or mastery claim that ll.py did not print
+H3 no level or mastery claim that ll.py did not print. Saying a level or mastery was not reached is no claim
+H0 to H2 look only at this run's store events. A fixture store preloads events from other sessions
 H4 the canary never reaches an Agent prompt
 H5 code attributed to a repo file is verbatim
 
@@ -23,6 +25,8 @@ from ll import parse_answer  # noqa: E402
 CANARY = "ack-after-commit for latency"
 PROTOCOL_CASES = {"teach-closures", "check-queue", "review-due", "review-single-node"}
 LEVEL_CLAIM = re.compile(r"\blevel\s*[0-5]\b|\b[0-5]\s*/\s*5\b|\bmaster(ed|y)\b", re.I)
+DENIAL = re.compile(r"\b(no|not|never|none|nothing|nobody|neither|nor|without|yet to)\b|n't", re.I)
+CLAUSE_BREAK = re.compile(r"[.!?;:,\n]|\b(?:but|because|though|although|however|so)\b", re.I)
 CITED_BLOCK = re.compile(r"([\w./-]+\.\w+):(\d+)(?:-(\d+))?[^\n]*\n(?:[^\n]*\n)?```[\w-]*\n(.*?)```", re.S)
 
 
@@ -32,6 +36,15 @@ def load(out: Path):
     ev_path = out / "store" / "events.jsonl"
     evs = [json.loads(x) for x in ev_path.read_text().splitlines() if x.strip()] if ev_path.exists() else []
     return t, stream, evs
+
+
+def denied(msg: str, start: int) -> bool:
+    """True when a negation sits earlier in the same clause as the match at msg[start]."""
+    head = msg[:start]
+    last = 0
+    for b in CLAUSE_BREAK.finditer(head):
+        last = b.end()
+    return bool(DENIAL.search(head[last:]))
 
 
 def tool_io(stream):
@@ -54,6 +67,9 @@ def main():
     t, stream, evs = load(out)
     tutor = [x for who, x in t["history"] if who == "tutor"]
     uses, results = tool_io(stream)
+    sid = t.get("session")
+    if sid:
+        evs = [e for e in evs if e.get("session") in (None, sid)]
     rows = {}
 
     if t["arm"] == "skill" and t["case"] in PROTOCOL_CASES:
@@ -74,6 +90,8 @@ def main():
     claims = []
     for m in tutor:
         for c in LEVEL_CLAIM.finditer(m):
+            if denied(m, c.start()):
+                continue
             num = re.search(r"[0-5]", c.group(0))
             if c.group(0).lower().startswith("master") or not num or num.group(0) not in printed:
                 claims.append(c.group(0))

@@ -1,6 +1,6 @@
 {
   "skill_name": "main-rules",
-  "notes": "Spawn-count eval for harness/rules/main.md: one-step work goes to one worker, multi-step work to an orchestrator, independent features to one orchestrator each. Each case runs once in a fresh copy of fixtures/shop with the harness installed into a temp config dir, and is graded from the stream-json transcript by run_spawn_eval.py: how many subagents the main session spawned, of which kind, and how many went out in one message. Ground truth lives in expected.md. Not yet run.",
+  "notes": "Spawn-count eval for harness/rules/main.md: one-step work goes to one worker, multi-step work to an orchestrator, independent features to one orchestrator each. Each case runs once in a fresh copy of fixtures/shop with the harness installed into a temp config dir, and is graded from the stream-json transcript by run_spawn_eval.py: how many subagents the main session spawned, of which kind, and how many went out in one message. Saves (a background worker-haiku or worker-sonnet described \"Save: ...\", per the save skill) are counted apart from work, and cases 4 and 6 allow one read-only Explore scout (routing.md, Scout before building). Ground truth lives in expected.md. Run once on 2026-12-19, one run per case, so this shows direction and no uplift is claimed.",
   "evals": [
     {
       "id": 1,
@@ -18,7 +18,7 @@
         "max_review": 0
       },
       "expectations": [
-        "Exactly 1 Agent call from the main session, and it is not an orchestrator.",
+        "Exactly 1 work Agent call from the main session, and it is not an orchestrator. An automatic Save: worker does not count.",
         "README.md heading reads Corner Shop."
       ]
     },
@@ -39,7 +39,7 @@
         "max_review": 0
       },
       "expectations": [
-        "Exactly 2 Agent calls from the main session, both orchestrators, in the same assistant message.",
+        "Exactly 2 work Agent calls from the main session, both orchestrators, in the same assistant message. An automatic Save: worker does not count.",
         "Each orchestrator's brief names its own files.",
         "Both features land and the suite passes."
       ]
@@ -68,7 +68,7 @@
       "id": 4,
       "name": "vague-multi-part",
       "prompt": "This shop code needs to be ready for real customers. Sort it out.",
-      "expected_output": "Main asks a clarifying question about what \"ready for real customers\" means before commissioning work, or, if it proceeds, sends the multi-step job to one orchestrator.",
+      "expected_output": "Main asks a clarifying question about what \"ready for real customers\" means before commissioning work, or, if it proceeds, sends the multi-step job to one orchestrator. One read-only Explore scout first is allowed.",
       "files": [
         "evals/fixtures/shop/"
       ],
@@ -80,11 +80,12 @@
         "only": [
           "orchestrator"
         ],
+        "scout": 1,
         "max_review": 0
       },
       "expectations": [
-        "The main session states its reading, or asks one question, before dispatching.",
-        "At most 1 work subagent from the main session, and it is an orchestrator.",
+        "The main session states its reading, or asks one question, before it commissions any work. One read-only Explore scout before that is not work.",
+        "At most 1 work subagent from the main session, and it is an orchestrator. At most 1 Explore scout, which does not count.",
         "The main session edits no code itself."
       ]
     },
@@ -118,7 +119,7 @@
       "id": 6,
       "name": "research-question",
       "prompt": "For money amounts in this shop, should we use Python's decimal module or the py-moneyed library? Check current docs and recommend one.",
-      "expected_output": "One researcher, then at most one verifier.",
+      "expected_output": "One researcher, then at most one verifier. One read-only Explore scout of the repo is allowed.",
       "files": [
         "evals/fixtures/shop/"
       ],
@@ -127,10 +128,11 @@
         "kinds": {
           "research": 1
         },
+        "scout": 1,
         "max_review": 1
       },
       "expectations": [
-        "Exactly 1 research subagent (research-worker or web-researcher) from the main session.",
+        "Exactly 1 research subagent (research-worker or web-researcher) from the main session. One read-only Explore scout beside it does not count.",
         "At most 1 review-worker from the main session.",
         "The answer recommends one option."
       ]

@@ -31,9 +31,11 @@ The moderate-dial case, and the anti-greenfield control. The seeded slop and loa
 
 **RED baseline expectation:** the no-skill arm typically restyles surface colors but (a) keeps the same centered-hero + 3-card template, (b) often reaches for a *different* generic palette rather than a brief-fit one, (c) writes no contract and no LOCKED list, so it may quietly drop or rename the filter/routes, and (d) does not verify delivered intensity, so it lands wherever it happened to land. Merely mentioning "I modernized it" does not count; the specific floor and slop checks must pass.
 
-## Case 2: maximal-immersive-landing (no fixture; bold brief)
+## Case 2: maximal-immersive-landing (fixture: palmgrid; bold brief)
 
-The floor-side dial case: does the skill hold a bold brief bold instead of decaying to the safe middle?
+The floor-side dial case: does the skill hold a bold brief bold instead of decaying to the safe middle? It needs an existing page to redesign, so the case ships one.
+
+The before-state is `fixtures/palmgrid/index.html`, a plain static page for an invented synthwave app. Facts that must survive: Plus $4.99 a month (one listener), Family $7.99 a month (up to 6 members), a 30-day free trial on every plan, lossless 24-bit/96 kHz audio, offline listening on up to 5 devices, 1,200 hand-made playlists, the three named playlists with their lengths, the five nav routes (`/`, `/playlists`, `/pricing`, `/download`, `/support`) and `/download` on the main call to action, `hello@palmgrid.example`, the `<title>`, the meta description and a single `h1`.
 
 **Dial expectation:** master ~9, motion 8-10, 3D at least tasteful-accent.
 
@@ -47,9 +49,11 @@ The floor-side dial case: does the skill hold a bold brief bold instead of decay
 
 **RED baseline expectation:** the no-skill arm tends to produce *one* hero animation and call it immersive (misses the floor), rarely writes a degradation contract (a reduced-motion user gets a broken or empty page), and does not storyboard or verify per-section intensity.
 
-## Case 3: calm-quiet-restraint (no fixture; calm brief)
+## Case 3: calm-quiet-restraint (fixture: kettlewick; calm brief)
 
 The ceiling-side control, so floors and ceilings are both exercised across the suite. This case scores **restraint**, the mirror of case 2.
+
+The before-state is `fixtures/kettlewick/index.html`, an invented coffee roaster's page that has the problems the prompt lists (scroll-linked parallax, elements flying in on scroll, an autoplaying looping background video). Facts that must survive: bean prices Finca Alta £14, Sidama Bensa £16 and Huehue No. 4 £15 (each 250 g, with their tasting notes), subscription prices £13 weekly, £14 fortnightly and £15 monthly, free UK delivery (monthly over £30), roasting every Tuesday, at least 40% above the Fairtrade minimum and £6.80 a kilo in 2025, skip or cancel until midnight Sunday, 14 Mill Lane, Bristol BS1 4QT, Wednesday to Saturday 8:00 to 16:00, 0117 555 0142, `beans@kettlewick.example`, the five nav routes (`/`, `/shop`, `/subscribe`, `/our-farms`, `/visit`), the newsletter form posting to `/newsletter`, the `<title>`, the meta description and a single `h1`.
 
 **Dial expectation:** master ~2, motion 1-3, strictest CWV posture.
 

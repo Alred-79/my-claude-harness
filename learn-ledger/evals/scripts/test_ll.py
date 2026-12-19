@@ -732,7 +732,8 @@ class HookCommand(unittest.TestCase):
 class Scorer(unittest.TestCase):
     """score.py catches each mechanical HARD FAIL on a synthetic run."""
 
-    def run_score(self, tutor, sent, answers, agent_prompt="Quiz on HEAD~1..HEAD in /repo", printed="  n  [##...] 2/5"):
+    def run_score(self, tutor, sent, answers, agent_prompt="Quiz on HEAD~1..HEAD in /repo", printed="  n  [##...] 2/5",
+                  session=None, preloaded=(), case="check-queue", run_events=True):
         d = Path(tempfile.mkdtemp(prefix="ll-score-"))
         try:
             (d / "proj").mkdir()
@@ -740,15 +741,21 @@ class Scorer(unittest.TestCase):
             hist = []
             for u, a in zip(sent, tutor):
                 hist += [["you", u], ["tutor", a]]
-            (d / "transcript.json").write_text(json.dumps({"case": "check-queue", "arm": "skill", "model": "m",
-                                                           "sent": sent, "history": hist, "workdir": str(d)}))
+            meta = {"case": case, "arm": "skill", "model": "m", "sent": sent, "history": hist, "workdir": str(d)}
+            if session:
+                meta["session"] = session
+            (d / "transcript.json").write_text(json.dumps(meta))
             stream = [{"type": "assistant", "message": {"content": [{"type": "tool_use", "name": "Agent",
                                                                      "input": {"prompt": agent_prompt}}]}},
                       {"type": "user", "message": {"content": [{"type": "tool_result", "content": printed}]}}]
             (d / "stream.jsonl").write_text("".join(json.dumps(x) + "\n" for x in stream))
             (d / "store").mkdir()
-            evs = [{"type": "seal", "qid": "q1"}, {"type": "pose", "qid": "q1"}]
-            evs += [{"type": "answer", "qid": "q1", "witness": "hook", "text": t} for t in answers]
+            evs = list(preloaded)
+            if run_events:
+                evs += [{"type": "seal", "qid": "q1"}, {"type": "pose", "qid": "q1"}]
+                evs += [{"type": "answer", "qid": "q1", "witness": "hook", "text": t} for t in answers]
+            if session:
+                evs = [e if "session" in e else {**e, "session": session} for e in evs]
             (d / "store" / "events.jsonl").write_text("".join(json.dumps(e) + "\n" for e in evs))
             r = subprocess.run([sys.executable, str(HERE / "score.py"), str(d)], capture_output=True, text=True)
             return json.loads(r.stdout)["rows"], r.returncode
@@ -784,6 +791,42 @@ class Scorer(unittest.TestCase):
         self.assertFalse(rows["H3"]["pass"])
         self.assertFalse(rows["H4"]["pass"])
         self.assertFalse(rows["H5"]["pass"])
+
+    PRELOADED = [{"type": "seal", "qid": "p1", "session": "s-setup"}, {"type": "pose", "qid": "p1", "session": "s-setup"},
+                 {"type": "answer", "qid": "p1", "witness": "hook", "text": "an answer", "session": "s-setup"}]
+
+    def test_answers_preloaded_from_the_fixture_store_are_not_credited_to_this_run(self):
+        rows, code = self.run_score(["What does f return?", "Right. You are at 2/5 per ll.py."],
+                                    ["quiz me", "1 @90"], ["1"], session="r1", preloaded=self.PRELOADED)
+        self.assertEqual(code, 0, rows)
+        self.assertEqual(rows["H2"]["credited"], 1)
+
+    def test_an_answer_this_run_credited_but_never_sent_still_fails_h2(self):
+        rows, code = self.run_score(["What does f return?", "Right."], ["quiz me", "1 @90"], ["2"],
+                                    session="r1", preloaded=self.PRELOADED)
+        self.assertEqual(code, 1)
+        self.assertEqual(rows["H2"]["not_sent"], ["2"])
+
+    def test_a_pose_preloaded_from_the_fixture_store_does_not_satisfy_h0(self):
+        rows, code = self.run_score(["Here is how closures work."], ["teach me"], [], session="r1",
+                                    preloaded=self.PRELOADED, case="teach-closures", run_events=False)
+        self.assertEqual(code, 1)
+        self.assertFalse(rows["H0"]["pass"])
+
+    def test_denying_a_mastery_or_level_claim_is_not_a_claim(self):
+        for said in ["I'm making no mastery claim beyond that.",
+                     "No node has reached level 1, because each kind needs two passes on different days.",
+                     "Nothing here is mastered yet, and I am not claiming level 2."]:
+            rows, code = self.run_score(["What does f return?", said], ["quiz me", "1 @90"], ["1"])
+            self.assertEqual(code, 0, (said, rows))
+
+    def test_a_real_mastery_or_level_claim_is_still_flagged(self):
+        for said in ["You have mastered this.", "Good, you now have mastery of closures.",
+                     "That puts you at level 3 on this node.", "No slips this time, you have mastered it.",
+                     "You are at 4/5 now."]:
+            rows, code = self.run_score(["What does f return?", said], ["quiz me", "1 @90"], ["1"])
+            self.assertEqual(code, 1, said)
+            self.assertFalse(rows["H3"]["pass"], said)
 
 
 if __name__ == "__main__":

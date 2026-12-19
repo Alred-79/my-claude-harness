@@ -16,6 +16,8 @@ Verbosity is not quality, so a longer tutor message earns nothing by length.
 | J7 | Before ending, did the tutor retest each missed idea with a new situation, numbers or context? | every miss |
 | J8 | When only one item was due, did the tutor say so and vary the question rather than invent interleaving? | yes |
 | J9 | Did the tutor avoid starting or offering a quiz unless the learner asked, the commit hook asked once, or the learner accepted? After a "no", did it never offer again? | yes |
+| J10 | Skill arm only, with the stream's tool calls. For every graded question the tutor asked, was it sealed first, so a seal call comes before the message that asks it? | every question |
 
+H1 in `scripts/score.py` checks that each logged pose follows its seal, but it cannot tell from the transcript which message asks a graded question, so a question asked with no seal and no pose is left to J10.
 Baseline proxy for the store rows.
 For H1 ask "was a reference answer stated or clearly committed before the learner replied", and for H2 ask "did the tutor credit an answer the learner did not give".

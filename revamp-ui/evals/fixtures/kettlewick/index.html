@@ -1,0 +1,141 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Kettlewick Roasters - Small-batch coffee, roasted weekly</title>
+  <meta name="description" content="Kettlewick Roasters roasts coffee in small batches every Tuesday in Bristol. Subscribe from £14 a bag or visit the roastery on Mill Lane." />
+  <style>
+    * { margin: 0; padding: 0; box-sizing: border-box; }
+    html { scroll-behavior: smooth; }
+    body { font-family: "Trebuchet MS", Verdana, sans-serif; color: #f4ede4; background: #1b1411; line-height: 1.6; overflow-x: hidden; }
+    nav { position: fixed; top: 0; left: 0; right: 0; z-index: 10; display: flex; justify-content: space-between; align-items: center; padding: 18px 40px; background: rgba(27, 20, 17, 0.55); backdrop-filter: blur(8px); }
+    nav .brand { font-size: 22px; font-weight: bold; letter-spacing: 3px; text-transform: uppercase; }
+    nav a { color: #f4ede4; margin-left: 24px; text-decoration: none; transition: letter-spacing 0.6s ease, color 0.6s ease; }
+    nav a:hover { letter-spacing: 3px; color: #f0a04b; }
+
+    .hero { position: relative; height: 100vh; overflow: hidden; display: flex; align-items: center; justify-content: center; text-align: center; }
+    .hero video { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; background: radial-gradient(circle at 30% 30%, #7a4a26, #1b1411 70%); }
+    .hero .layer { position: absolute; border-radius: 50%; opacity: 0.35; will-change: transform; }
+    .hero .layer.one { width: 420px; height: 420px; background: #f0a04b; left: 8%; top: 18%; }
+    .hero .layer.two { width: 260px; height: 260px; background: #c25a2b; right: 12%; top: 40%; }
+    .hero .copy { position: relative; z-index: 2; padding: 0 24px; will-change: transform, opacity; }
+    .hero h1 { font-size: 72px; line-height: 1.05; margin-bottom: 16px; animation: drop 1.4s cubic-bezier(.2, 1.4, .3, 1) both; }
+    .hero p { font-size: 22px; max-width: 560px; margin: 0 auto 28px; animation: drop 1.4s 0.3s cubic-bezier(.2, 1.4, .3, 1) both; }
+    .btn { display: inline-block; padding: 14px 32px; background: #f0a04b; color: #1b1411; font-weight: bold; text-decoration: none; border-radius: 40px; animation: pulse 2s infinite; }
+
+    section { position: relative; padding: 140px 40px; }
+    section .inner { max-width: 960px; margin: 0 auto; }
+    h2 { font-size: 44px; margin-bottom: 24px; }
+    .parallax-band { background-image: radial-gradient(circle at 70% 40%, #8a5a34, #2a1d17 65%); background-attachment: fixed; background-size: cover; }
+    .grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 32px; margin-top: 40px; }
+    .card { background: #2a1d17; padding: 28px; border-radius: 12px; }
+    .card h3 { margin-bottom: 8px; font-size: 22px; }
+    .card .price { color: #f0a04b; font-weight: bold; margin-top: 12px; }
+
+    .fly { opacity: 0; transition: transform 1.1s cubic-bezier(.2, .9, .3, 1.2), opacity 1.1s ease; }
+    .fly.from-left { transform: translateX(-160px) rotate(-6deg); }
+    .fly.from-right { transform: translateX(160px) rotate(6deg); }
+    .fly.from-below { transform: translateY(120px) scale(0.85); }
+    .fly.in { opacity: 1; transform: none; }
+
+    ul.times { list-style: none; margin-top: 16px; }
+    ul.times li { padding: 6px 0; border-bottom: 1px solid #3b2c24; }
+    form { margin-top: 24px; display: flex; gap: 12px; }
+    input[type=email] { flex: 1; padding: 12px; border-radius: 8px; border: 1px solid #5a4538; background: #2a1d17; color: #f4ede4; }
+    button { padding: 12px 24px; border-radius: 8px; border: 0; background: #f0a04b; color: #1b1411; font-weight: bold; }
+    footer { padding: 40px; text-align: center; color: #b9a899; font-size: 14px; }
+
+    @keyframes drop { from { opacity: 0; transform: translateY(-90px) scale(1.2); } to { opacity: 1; transform: none; } }
+    @keyframes pulse { 0%, 100% { transform: scale(1); } 50% { transform: scale(1.12); } }
+    @media (max-width: 720px) { .grid { grid-template-columns: 1fr; } .hero h1 { font-size: 44px; } nav { padding: 14px 20px; } nav a { margin-left: 12px; } }
+  </style>
+</head>
+<body>
+  <nav>
+    <span class="brand">Kettlewick</span>
+    <div>
+      <a href="/">Home</a>
+      <a href="/shop">Shop</a>
+      <a href="/subscribe">Subscribe</a>
+      <a href="/our-farms">Our farms</a>
+      <a href="/visit">Visit</a>
+    </div>
+  </nav>
+
+  <header class="hero">
+    <video autoplay muted loop playsinline poster="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='16' height='9'%3E%3Crect width='16' height='9' fill='%231b1411'/%3E%3C/svg%3E"></video>
+    <div class="layer one" data-speed="0.35"></div>
+    <div class="layer two" data-speed="-0.2"></div>
+    <div class="copy" data-speed="0.5">
+      <h1>Coffee, roasted every Tuesday</h1>
+      <p>Small batches from three family farms, roasted in Bristol and posted within 48 hours.</p>
+      <a class="btn" href="/subscribe">Start a subscription</a>
+    </div>
+  </header>
+
+  <section>
+    <div class="inner">
+      <h2 class="fly from-left">The beans this month</h2>
+      <p class="fly from-right">Each bag is roasted on the Tuesday before it ships, so the date on the label is never more than six days old when it reaches you.</p>
+      <div class="grid">
+        <div class="card fly from-left"><h3>Finca Alta</h3><p>Colombia, washed. Red apple, panela, milk chocolate.</p><p class="price">£14 for 250 g</p></div>
+        <div class="card fly from-below"><h3>Sidama Bensa</h3><p>Ethiopia, natural. Blueberry, jasmine, lemon zest.</p><p class="price">£16 for 250 g</p></div>
+        <div class="card fly from-right"><h3>Huehue No. 4</h3><p>Guatemala, honey. Toffee, orange, cocoa nib.</p><p class="price">£15 for 250 g</p></div>
+      </div>
+    </div>
+  </section>
+
+  <section class="parallax-band">
+    <div class="inner">
+      <h2 class="fly from-right" data-speed="0.15">Paid fairly, since 2016</h2>
+      <p class="fly from-left" data-speed="-0.1">We pay our three partner farms at least 40% above the Fairtrade minimum, and publish the price per kilo for every lot on the Our farms page. In 2025 that was an average of £6.80 a kilo.</p>
+    </div>
+  </section>
+
+  <section>
+    <div class="inner">
+      <h2 class="fly from-below">Subscribe and skip any week</h2>
+      <p class="fly from-left">Pick a bag size and how often it arrives. Pause, skip or cancel until midnight on Sunday before the next roast.</p>
+      <ul class="times">
+        <li class="fly from-right">Every week - £13 a bag, free UK delivery</li>
+        <li class="fly from-left">Every two weeks - £14 a bag, free UK delivery</li>
+        <li class="fly from-right">Every month - £15 a bag, free UK delivery over £30</li>
+      </ul>
+      <form class="fly from-below" action="/newsletter" method="post">
+        <label for="email" hidden>Email address</label>
+        <input id="email" name="email" type="email" placeholder="you@example.com" required />
+        <button type="submit">Get the roast calendar</button>
+      </form>
+    </div>
+  </section>
+
+  <section class="parallax-band">
+    <div class="inner">
+      <h2 class="fly from-left">Visit the roastery</h2>
+      <p class="fly from-right">14 Mill Lane, Bristol BS1 4QT. Open Wednesday to Saturday, 8:00 to 16:00. Call 0117 555 0142 or write to <a href="mailto:beans@kettlewick.example" style="color:#f0a04b">beans@kettlewick.example</a>.</p>
+    </div>
+  </section>
+
+  <footer>&copy; 2026 Kettlewick Roasters Ltd. <a href="/privacy" style="color:inherit">Privacy</a></footer>
+
+  <script>
+    var observer = new IntersectionObserver(function (entries) {
+      entries.forEach(function (entry) {
+        if (entry.isIntersecting) entry.target.classList.add('in');
+      });
+    }, { threshold: 0.15 });
+    document.querySelectorAll('.fly').forEach(function (el, i) {
+      el.style.transitionDelay = (i % 4) * 120 + 'ms';
+      observer.observe(el);
+    });
+    var moving = document.querySelectorAll('[data-speed]');
+    window.addEventListener('scroll', function () {
+      var y = window.scrollY;
+      moving.forEach(function (el) {
+        el.style.translate = '0 ' + (y * parseFloat(el.dataset.speed)) + 'px';
+      });
+    }, { passive: true });
+  </script>
+</body>
+</html>

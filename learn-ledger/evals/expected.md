@@ -7,7 +7,7 @@ These evals measure protocol fidelity against simulated learners, not human lear
 
 ## Status
 
-The script tests run and pass, `python3 evals/scripts/test_ll.py`, 67 tests, deterministic, no model.
+The script tests run and pass, `python3 evals/scripts/test_ll.py`, 72 tests, deterministic, no model.
 The driver was smoke-run on single reps to prove the plumbing, which is not a benchmark. The run outputs are not committed.
 
 | Run | Result |
@@ -41,7 +41,7 @@ The benchmark itself, every case at 3 reps on 2 tiers in both arms, has not been
 | `ledger` never shows an unrevealed key, `status` never shows the open question's key | live cycle |
 | The frontmatter hook command finds `ll.py` without `${CLAUDE_SKILL_DIR}` and exits 0 when it cannot | fake home |
 | Security, ids are validated and export never writes outside its folder, front matter values cannot add keys, `snippet` refuses absolute, escaping, symlinked and store paths, and the transcript fallback needs a whole-message match that is not part of the question | forged store lines, live calls |
-| `score.py` passes a clean run, catches each HARD FAIL, and fails a skill arm that never ran the protocol | synthetic runs |
+| `score.py` passes a clean run, catches each HARD FAIL, and fails a skill arm that never ran the protocol. It ignores store events preloaded from other sessions, does not flag a denied level or mastery ("no mastery claim"), and still flags a real one | synthetic runs |
 
 ## teach-closures
 
