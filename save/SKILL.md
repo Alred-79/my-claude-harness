@@ -30,6 +30,7 @@ The user thinking aloud is an open question, not a decision.
 - Later already has 7 ideas: ask which one to drop.
 - the worker returns a file as `over`: ask what to drop or merge, and put the answer in the next brief.
 - the worker returns a file as `foreign`: someone else wrote it, or it came with a clone. Ask whether the notes are theirs, and put a yes in the next brief.
+- the worker returns an entry as `clash`: the notes changed, perhaps from another chat. Ask which one holds, and send the answer in the next save, as a reversal if the new one wins.
 
 Save everything else without asking.
 
@@ -43,6 +44,12 @@ Use `worker-haiku`, or `worker-sonnet` when there is a reversal, a spec or an AD
 
 ## 4. Report
 
-Tell the user in one line what was saved, and why if it was not committed. If a plan comes back still holding a reversed choice, SendMessage the correction to its orchestrator, or stop it. After a big save (a feature, a reversal, a new vision), add a line to paste, since only the user can compact:
+When the worker returns, tell the user how it went, one line for each that applies:
+
+- `Saved: <what>.` Add `Not committed: <why>.` if it was not.
+- `Clash, not saved: <the new entry>. The notes say: <the line>. Which one holds?`
+- `Not saved: <what>, <why>.`
+
+If a plan comes back still holding a reversed choice, SendMessage the correction to its orchestrator, or stop it. After a big save (a feature, a reversal, a new vision), add a line to paste, since only the user can compact:
 
 `/compact Keep only: <the task in progress and its next step>, <what is still open>. What was agreed is in docs/PROJECT.md and docs/STATE.md.`
