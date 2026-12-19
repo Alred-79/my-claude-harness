@@ -49,7 +49,7 @@ deterministic apply.
 ## Files
 
 ```
-better-tools/
+skills/better-tools/
   SKILL.md                    # inventory → candidate generation → guardrail gauntlet → ranked proposal
   references/guardrails.md    # the 6 gates + the live source each grounds on
   references/registries.md    # per-language existence + health API endpoints (npm/PyPI/crates/pkg.go.dev/Maven; deps.dev, OpenSSF Scorecard, ecosyste.ms, Socket)

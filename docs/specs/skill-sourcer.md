@@ -72,7 +72,7 @@ honesty, and the verification chain are the point.
 ## Files
 
 ```
-skill-sourcer/
+skills/skill-sourcer/
   SKILL.md                  # understand -> discover -> prefilter -> gate -> rank -> [trial] -> install
   references/sources.md     # each source + how to query it + the GitHub rate budget + dedupe
   references/safety-gate.md  # the static pattern catalog (shell/exfil/fs + prose-injection),

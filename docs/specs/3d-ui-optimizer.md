@@ -17,7 +17,7 @@ It combines eleven sources into three mechanisms instead of concatenating them, 
 ## Files
 
 ```
-3d-ui-optimizer/
+skills/3d-ui-optimizer/
   SKILL.md                 # procedure, invariants, routing, ledger
   references/3d-craft.md   # Three.js and R3F art direction, budgets, frame loop, assets, R3F seek pattern
   references/effects.md    # liquid metal, folded gradient, liquid glass, particles, grain, hardening

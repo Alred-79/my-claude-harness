@@ -19,7 +19,7 @@ verifier fix loop.**
 ## Files
 
 ```
-adversarial-verify/
+skills/adversarial-verify/
   SKILL.md                        # orchestration procedure
   agents/adversarial-verifier.md  # verifier agent definition; copy to ~/.claude/agents/ or .claude/agents/ to register it
   evals/                          # colocated evals (layout per evidence-protocol.md):

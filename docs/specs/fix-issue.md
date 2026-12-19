@@ -21,7 +21,7 @@ itself).
 ## Files
 
 ```
-fix-issue/
+skills/fix-issue/
   SKILL.md                          # triage → route → investigate → fix → verify
   hypothesis-ledger.md              # ledger template (evidence-protocol format)
   agents/hypothesis-investigator.md # investigator prompt brief, pasted into each Agent call (not an auto-discovered agent)

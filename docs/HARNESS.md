@@ -16,7 +16,7 @@ Everything is recorded in `<config>/harness/manifest.json`. On the first run, `s
 | Where | What |
 |---|---|
 | `agents/` | 13 workers, the orchestrator and, from skill folders, agents with frontmatter (adversarial-verifier). A file of yours with the same name is moved to the backup and put back on uninstall. |
-| `skills/` | The 11 skills in this repo (10 with `evals/` folders, which are left out, and `save`), plus the 8 in `third-party/`. |
+| `skills/` | The 11 skills in this repo (10 with `evals/` folders, which are left out, and `save`), plus the 8 in `skills/third-party/`. |
 | `harness/` | Usage guard, routing and rules hooks (router, rules, project files), `rules/`, the `cq` job queue, `menus.py`, `bin/cheap-agent` (low-cost chat, about 3k tokens) with its `cheap-agent-prompt.md`, and a launchd plist for the queue (written, never loaded). |
 | `settings.json` | PreToolUse and PostToolUse hooks for the guard and router (the router sees every tool call, to limit the main chat's tools), SessionStart hooks that add the rules and the project files, a PreCompact hook that asks the summary to list what is not saved yet, a SubagentStart hook that adds the worker rules, SubagentStart and SubagentStop hooks that let the router count running subagents, a Stop hook that asks, once per turn end, for a cumulative wrap-up after a long run (even while work is still running; a save on its own does not count), a status line showing model and usage (only if you have none), `autoCompactWindow: 400000`, and `skillOverrides` that list every skill by name only except the ones the main chat loads itself, `brainstorming` and `save` (a setting you already made wins). Your other keys and hooks are kept. |
 | `CLAUDE.md` | One marked block holding `harness/rules/shared.md`, the working style that sessions and workers both need. Text outside the block is untouched. |
@@ -69,7 +69,7 @@ Everything kept about a project lives in its `docs/` folder. A file is created o
 
 The first two files are an index: one line per item, with a link when there is more to say. Each decision line gives the choice, why, what was rejected, the date, and whether you said it, agreed to it, or it was assumed.
 
-**Saving.** The main chat runs [save](../save/SKILL.md) by itself when something is settled, reversed, parked or ruled out and when multi-step work starts or finishes. It sends the exact entries to one cheap worker, which follows [save/writing.md](../save/writing.md), and then tells you the result: saved, not saved and why, or a clash. A clash is an entry that contradicts what the notes already say, for example because a forked chat changed them; it is left out until you say which one holds. It asks first when a change no longer fits the vision or it cannot tell whether you agreed. Compacting stays yours: after a big save you get a `/compact` line to paste.
+**Saving.** The main chat runs [save](../skills/save/SKILL.md) by itself when something is settled, reversed, parked or ruled out and when multi-step work starts or finishes. It sends the exact entries to one cheap worker, which follows [writing.md](../skills/save/writing.md), and then tells you the result: saved, not saved and why, or a clash. A clash is an entry that contradicts what the notes already say, for example because a forked chat changed them; it is left out until you say which one holds. It asks first when a change no longer fits the vision or it cannot tell whether you agreed. Compacting stays yours: after a big save you get a `/compact` line to paste.
 
 **Reversing.** The new decision replaces the old line, the old one moves to `docs/HISTORY.md`, and the specs, state and ideas that assumed it are corrected in the same save. The notes live in git, so a reversal saved on one branch applies to another only once merged. A plan in `docs/plans/` that still holds the old choice is not edited: it goes back to the main chat, which corrects or stops its orchestrator.
 
@@ -121,9 +121,9 @@ Why these numbers: Anthropic's multi-agent research system runs 3-5 subagents in
 | Piece | Source | Licence |
 |---|---|---|
 | The 11 skills, agents, harness scripts | This repo | MIT |
-| `codebase-design`, `prototype`, `writing-for-agents` | Copied into `third-party/` from mattpocock/skills | MIT |
-| `database-migrations` | Copied into `third-party/` from affaan-m/everything-claude-code | MIT |
-| `brainstorming`, `test-driven-development`, `verification-before-completion`, `writing-plans` | Copied into `third-party/` from obra/superpowers (commit and edits in `third-party/README.md`), with its LICENSE | MIT |
+| `codebase-design`, `prototype`, `writing-for-agents` | Copied into `skills/third-party/` from mattpocock/skills | MIT |
+| `database-migrations` | Copied into `skills/third-party/` from affaan-m/everything-claude-code | MIT |
+| `brainstorming`, `test-driven-development`, `verification-before-completion`, `writing-plans` | Copied into `skills/third-party/` from obra/superpowers (commit and edits in `skills/third-party/README.md`), with its LICENSE | MIT |
 | frontend-design, playwright, context7 | anthropics/claude-plugins-official | Apache-2.0 (marketplace); see each plugin |
 | differential-review, insecure-defaults, supply-chain-risk-auditor, static-analysis (semgrep, codeql, sarif-parsing), sharp-edges, agentic-actions-auditor | trailofbits/skills | CC-BY-SA-4.0 |
 

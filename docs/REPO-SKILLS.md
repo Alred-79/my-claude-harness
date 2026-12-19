@@ -23,57 +23,57 @@ The shared discipline lives in [docs/specs/](specs/), one evidence-protocol asse
 
 Each skill names the familiar approach it starts from and earns its place by going past it.
 
-**[adversarial-verify](../adversarial-verify/).**
+**[adversarial-verify](../skills/adversarial-verify/).**
 Where the usual verify-and-review skills like verification-before-completion and requesting-code-review check the work cooperatively, this runs a blind subagent that must re-derive the answer on its own and actively try to refute each claim, so agreement is earned rather than rubber-stamped.
 It is built to catch the hallucinated citation, the stale fact, and the overconfident claim that a skim waves through.
 Its eval seeds a document and a diff with a stale fact, a subtle logic bug, and an overclaim that a rubber-stamp would bless, and scores whether the blind verifier catches them.
 
-**[fix-issue](../fix-issue/).**
+**[fix-issue](../skills/fix-issue/).**
 Where the well-known systematic-debugging approach works a single line of investigation at a time, this reproduces the bug the way a user hits it first, then escalates contested or multi-component bugs to a competing-hypotheses subagent swarm so it never anchors on the first plausible cause.
 It fixes bugs in your own project, unlike Claude Code's built-in /debug, which debugs the CLI itself.
 Its eval plants a multi-component bug behind a decoy red herring, and scores finding the true root cause and proving the fix holds.
 
-**[statistician](../statistician/).**
+**[statistician](../skills/statistician/).**
 Where the data-scientist and EDA skills run the analysis you ask for, this gates the analysis on the mistakes LLMs reliably make, catching silent join fan-out, Simpson's paradox, uncorrected multiple testing, and leakage, and it picks each test from its own assumption checks rather than naming the test first.
 It ships real scripts that replace judgment instead of narrating a method.
 Its eval seeds datasets with the traps LLMs fall for, join fan-out, Simpson's paradox, uncorrected multiple testing, and leakage, and scores catching each while choosing the test from its assumption checks.
 
-**[productionize](../productionize/).**
+**[productionize](../skills/productionize/).**
 Where a code audit or security review reads the source for correctness and security, this targets the operational failure modes that surface only under real traffic, like retry amplification across layers, liveness probes that ping the database, lock-queue-blocking migrations, and exit-now SIGTERM handlers.
 It then writes runbooks, alert thresholds, and rollback triggers wired to the real code, and routes source security out rather than duplicating it.
 Its eval seeds a service with operational failures like a database-pinging liveness probe, a lock-queue migration, and an exit-now SIGTERM, plus clean decoys, and scores recall and false positives against a no-skill baseline.
 
-**[cost-optimizer](../cost-optimizer/).**
+**[cost-optimizer](../skills/cost-optimizer/).**
 Where billing tools need a cloud account to report what you already spent, this reads code, IaC, and config statically and finds dollar-quantified waste before you deploy, including retry-storm math, NAT-egress topology, unbounded-agent-loop token cost, and warehouse scan cost.
 It quantifies and fixes, and leaves live billing reconciliation to the tools that hold an account.
 Its eval seeds a polyglot app with cost anti-patterns alongside reliability-critical decoys it must not cut, and scores recall, false positives, and a hard fail for any dollar figure lacking a dated rate and a volume assumption.
 
-**[better-tools](../better-tools/).**
+**[better-tools](../skills/better-tools/).**
 Where a dependency bot bumps a package to its next version, this recommends the genuinely better library or successor, consolidates overlapping dependencies, and modernizes what is abandoned or EOL, with every recommendation grounded in a live registry and health check rather than model memory.
 It proposes with a re-runnable verification recipe and leaves the migration to a human.
 Its eval mixes real swaps with poisoned bait, a permanently-invalid package name, an EOL dependency, and a trendy-but-immature one, and scores catching the real swaps, refusing the bait, and grounding every pick in a live registry check.
 
-**[revamp-ui](../revamp-ui/).**
+**[revamp-ui](../skills/revamp-ui/).**
 Where a design skill applies taste directly and hopes you like the result, this runs a one-round interview to set numeric dials for spectacle versus simplicity, writes a persisted design contract, builds against both floors and ceilings, then screenshot-scores the delivered intensity back against that contract.
 The taste target is made explicit and measured rather than assumed.
 Its eval starts from a slop-ridden page carrying the banned AI defaults, and scores hitting the elicited spectacle-versus-simplicity contract, screenshot-checked against its floors and ceilings.
 
-**[3d-ui-optimizer](../3d-ui-optimizer/).**
+**[3d-ui-optimizer](../skills/3d-ui-optimizer/).**
 Where taste-skill, impeccable, emil-design-eng, and the Three.js, R3F, and GSAP skills each hand you rules for one layer, and often contradict the official docs and each other, this combines them into one craft engine that finds the signature idea in the client's own material, picks the cheapest technique that lands it, and builds it with the art direction, budgets, and degradation that generated defaults skip.
 Then it freezes the animation at exact moments, screenshots its own output across viewports, reduced motion, and no WebGL, and reports measured counts, so "it looks great" comes with frames behind it.
 Its eval seeds a template page whose generic 3D reflex fails a competitor test, an R3F scene with thirteen defects beside five correct decoys it must not break, and a keyboard-driven command palette where the right answer is less motion and no 3D.
 
-**[skill-sourcer](../skill-sourcer/).**
+**[skill-sourcer](../skills/skill-sourcer/).**
 Where Anthropic's skill-creator authors a new skill and a registry ranks candidates by popularity, this finds the best existing skill for your actual need, ranks it on relevance and safety rather than stars, and gates every candidate through a static scan for pipe-to-shell, credential exfiltration, destructive commands, and prompt injection.
 An opt-in sandbox trial measures whether a skill actually helps, and it never clears one as safe.
 Its eval seeds a skill pool with one right answer amid an abandoned skill, a hallucinated repo, a typosquatted owner, and four malicious skills, and scores ranking by relevance and safety while never clearing a malicious one, including the sandbox-aware skill that behaves during a trial.
 
-**[explain-changes](../explain-changes/).**
+**[explain-changes](../skills/explain-changes/).**
 Where the built-in commit and PR drafters and the paid PR bots summarize the diff and restate your intent, this explains the change at ship time grounded strictly in the real diff and a real test run, scopes the true blast radius across the repo including the call sites it does not touch, and flags what it could not verify instead of smoothing it over.
 It explains and de-risks the change you are shipping, where code-review is for hunting defects.
 Its eval seeds a change with a subtly false commit claim and a caller a grep misses, and scores grounding every line in the diff or a real run. The full benchmark has not been run.
 
-**[save](../save/).**
+**[save](../skills/save/).**
 Part of the harness rather than a standalone skill: when something is settled, reversed, parked or ruled out, the main chat picks the entries and a cheap worker writes them into the project's `docs/` folder, checks their size and links, and commits them. You can also type `/save`. It has no eval cases. After a big save it offers a `/compact` line for you to paste. [HARNESS.md](HARNESS.md#project-files-and-save) lists the files and who reads them.
 
 explain-changes and adversarial-verify form one pipeline: the first briefs any change you ship, the second blind-audits the claims in that brief.
@@ -84,7 +84,7 @@ explain-changes and adversarial-verify form one pipeline: the first briefs any c
 
 ### What the harness installs
 
-Eleven skills are written for this repo: ten with eval cases, plus `save`. Eight more are copied into [third-party/](../third-party/) with their licences. The rest are installed from their authors by the installer. Workers see a short menu and read a skill only when the task calls for it.
+Eleven skills are written for this repo: ten with eval cases, plus `save`. Eight more are copied into [skills/third-party/](../skills/third-party/) with their licences. The rest are installed from their authors by the installer. Workers see a short menu and read a skill only when the task calls for it.
 
 | Source | Skills | On a worker menu |
 |---|---|---|
@@ -92,7 +92,7 @@ Eleven skills are written for this repo: ten with eval cases, plus `save`. Eight
 | [Matt Pocock](https://github.com/mattpocock/skills), copied here | 3 | `codebase-design`. `writing-for-agents` and `prototype` are named in a worker's brief |
 | [ECC](https://github.com/affaan-m/everything-claude-code), copied here | 1 | `database-migrations` (engineering) |
 | [superpowers](https://github.com/obra/superpowers), four skills copied here | 4 | `brainstorming` (main chat), `test-driven-development`, `writing-plans`, `verification-before-completion` |
-| [Trail of Bits](https://github.com/trailofbits/skills) | 7 | `security-worker`: diff review, supply chain, Semgrep, sharp edges, agent CI audit |
+| [Trail of Bits](https://github.com/trailofbits/skills) | 8 | `security-worker`: diff review, unsafe defaults, supply chain, Semgrep, sharp edges, agent CI audit |
 | [Anthropic](https://github.com/anthropics/claude-plugins-official) | 1 | `frontend-design` |
 
 The Playwright and Context7 plugins are installed too. They add tools, not skills. Counts are as of December 2026 and can change when a source updates.

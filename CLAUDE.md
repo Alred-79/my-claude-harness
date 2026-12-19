@@ -7,7 +7,7 @@ The rules the installed harness adds live in `harness/rules/`; edit them there, 
 
 - Never add your agent name or a Co-Authored-By line to a commit or PR.
 - The repo is public. Never commit an email address, a `/Users/<name>` or `/home/<name>` path, tokens, memory files, or personal or employer content. Grep the whole diff for these before each commit.
-- Third-party plugins are installed from their own sources by `harness/plugins.json`. A single third-party skill may be copied into `third-party/<name>/` only if its licence allows it; keep its LICENSE, and record the source commit in `third-party/README.md`. Edit it only where it would not work in this harness, and list each edit there.
+- Third-party plugins are installed from their own sources by `harness/plugins.json`. A single third-party skill may be copied into `skills/third-party/<name>/` only if its licence allows it; keep its LICENSE, and record the source commit in `skills/third-party/README.md`. Edit it only where it would not work in this harness, and list each edit there.
 - A claim in a README, spec or SKILL.md must match what the repo backs. Do not state results that were not measured. Log fixes in `docs/ACCURACY.md`.
 - Editing a skill or agent prompt gets one adversarial review round. Fix only what would make it take a wrong action.
 - Keep skills lean. Before adding a skill or a menu row, check that no existing one does the job; one skill per job.
@@ -16,7 +16,7 @@ The rules the installed harness adds live in `harness/rules/`; edit them there, 
 
 ## Layout
 
-- `<skill>/SKILL.md` plus its references and `evals/`. The installer copies skills without `evals/`.
+- `skills/<name>/SKILL.md` plus its references and `evals/`, for the skills written here. `skills/third-party/<name>/` holds the copied ones. The installer puts both in `<config>/skills/<name>/`, without `evals/`.
 - `agents/` holds the workers and orchestrator. Agents in a skill's `agents/` folder that have frontmatter are installed too; files without frontmatter are briefs the skill reads by path.
 - `harness/` holds the installer, menu generator, `rules/`, plugin list, usage guard and job queue.
-- `docs/specs/` holds design specs; `docs/specs/evidence-protocol.md` is the master copy of the ledger format each ledger-emitting skill carries.
+- `docs/specs/` holds design specs; `docs/specs/evidence-protocol.md` is the master copy of the ledger format each ledger-emitting skill carries; after editing it, copy it over each `skills/*/evidence-protocol.md`.

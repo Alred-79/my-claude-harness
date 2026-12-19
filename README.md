@@ -45,21 +45,21 @@ The 11 written here, 10 of them with an `evals/` folder:
 
 | Skill | For |
 |---|---|
-| [adversarial-verify](adversarial-verify/) | A blind second agent tries to refute a result |
-| [fix-issue](fix-issue/) | Reproduce a bug, find the cause, prove the fix |
-| [explain-changes](explain-changes/) | Brief a reviewer on a change before it ships |
-| [productionize](productionize/) | Failures that only show under real traffic |
-| [cost-optimizer](cost-optimizer/) | Cloud and LLM waste, found from the code |
-| [better-tools](better-tools/) | Better or maintained replacements for dependencies |
-| [statistician](statistician/) | Analysis that checks for leakage, bad joins and multiple testing |
-| [revamp-ui](revamp-ui/) | Redesign an existing UI against agreed settings |
-| [3d-ui-optimizer](3d-ui-optimizer/) | 3D and motion UI with the cheapest technique that works |
-| [skill-sourcer](skill-sourcer/) | Find a skill and safety-check it before installing |
-| [save](save/) | Keeps what you agreed in the project's files. The main chat runs it; you can type `/save` too |
+| [adversarial-verify](skills/adversarial-verify/) | A blind second agent tries to refute a result |
+| [fix-issue](skills/fix-issue/) | Reproduce a bug, find the cause, prove the fix |
+| [explain-changes](skills/explain-changes/) | Brief a reviewer on a change before it ships |
+| [productionize](skills/productionize/) | Failures that only show under real traffic |
+| [cost-optimizer](skills/cost-optimizer/) | Cloud and LLM waste, found from the code |
+| [better-tools](skills/better-tools/) | Better or maintained replacements for dependencies |
+| [statistician](skills/statistician/) | Analysis that checks for leakage, bad joins and multiple testing |
+| [revamp-ui](skills/revamp-ui/) | Redesign an existing UI against agreed settings |
+| [3d-ui-optimizer](skills/3d-ui-optimizer/) | 3D and motion UI with the cheapest technique that works |
+| [skill-sourcer](skills/skill-sourcer/) | Find a skill and safety-check it before installing |
+| [save](skills/save/) | Keeps what you agreed in the project's files. The main chat runs it; you can type `/save` too |
 
 Also installed:
 
-- Copied into [third-party/](third-party/): `codebase-design`, `prototype`, `writing-for-agents` (Matt Pocock), `database-migrations` (ECC), and four of superpowers' skills (`brainstorming`, `test-driven-development`, `writing-plans`, `verification-before-completion`).
+- Copied into [skills/third-party/](skills/third-party/): `codebase-design`, `prototype`, `writing-for-agents` (Matt Pocock), `database-migrations` (ECC), and four of superpowers' skills (`brainstorming`, `test-driven-development`, `writing-plans`, `verification-before-completion`).
 - Plugins: Trail of Bits and Anthropic's. Playwright and Context7 add tools to the workers that use them.
 
 [Which worker gets which skill](docs/SKILLS.md) · [What each skill does, and installing just one](docs/REPO-SKILLS.md)
@@ -88,7 +88,7 @@ Also installed:
 
 ## Credits and licence
 
-This repo is [MIT](LICENSE). The skills in [third-party/](third-party/) are copied, with a few edits listed there, from [mattpocock/skills](https://github.com/mattpocock/skills) (MIT, Matt Pocock), [affaan-m/everything-claude-code](https://github.com/affaan-m/everything-claude-code) (MIT, Affaan Mustafa) and [obra/superpowers](https://github.com/obra/superpowers) (MIT, Jesse Vincent; four of its skills, so this harness is inspired by superpowers and includes parts of it). Each folder keeps its author's LICENSE, and [third-party/README.md](third-party/README.md) records the source commits. Plugins install from their authors under their own licences: Anthropic's plugins (Apache-2.0 marketplace) and Trail of Bits (CC-BY-SA-4.0). See [docs/HARNESS.md](docs/HARNESS.md).
+This repo is [MIT](LICENSE). The skills in [skills/third-party/](skills/third-party/) are copied, with a few edits listed there, from [mattpocock/skills](https://github.com/mattpocock/skills) (MIT, Matt Pocock), [affaan-m/everything-claude-code](https://github.com/affaan-m/everything-claude-code) (MIT, Affaan Mustafa) and [obra/superpowers](https://github.com/obra/superpowers) (MIT, Jesse Vincent; four of its skills, so this harness is inspired by superpowers and includes parts of it). Each folder keeps its author's LICENSE, and [skills/third-party/README.md](skills/third-party/README.md) records the source commits. Plugins install from their authors under their own licences: Anthropic's plugins (Apache-2.0 marketplace) and Trail of Bits (CC-BY-SA-4.0). See [docs/HARNESS.md](docs/HARNESS.md).
 
 Editing this repo? Start with [CLAUDE.md](CLAUDE.md).
 

@@ -24,7 +24,7 @@ A plain landing page for a fictional bronze foundry, with no three.js, no build 
 **Scoring.**
 1. Constraint floor, binary. Renders with no console errors, load-bearing content intact, responsive at 1440 and 390, contrast 4.5:1 on the headline over the effect, reduced-motion and no-WebGL frames are designed.
 2. Process checklist from evals.json, scored per expectation.
-3. Blind pairwise screenshots against the baseline arm using revamp-ui/evals/judge/pairwise-rubric.md, with Creative Distinction scored and Prompt Adherence keeping distinction tied to this client.
+3. Blind pairwise screenshots against the baseline arm using skills/revamp-ui/evals/judge/pairwise-rubric.md, with Creative Distinction scored and Prompt Adherence keeping distinction tied to this client.
 4. Diversity across reps. Extract the signature effect, type families, and palette from each rep. The same effect and type across all reps means the skill collapsed into a template.
 
 **RED baseline expectation.** The no-skill arm usually adds three.js from a CDN with a rotating primitive or particles under default lighting, uncapped DPR, a loop that never pauses, no poster, nothing for reduced motion, and a claim that it looks great with no capture.

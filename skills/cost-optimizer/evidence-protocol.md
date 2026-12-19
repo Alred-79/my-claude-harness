@@ -113,7 +113,7 @@ Repo rule: **no skill ships without an eval.** Each skill's spec defines its own
 architecture; the eval artifacts live in that skill's `evals/` folder:
 
 ```
-<skill>/evals/
+skills/<skill>/evals/
   evals.json     # eval cases (skill-creator schema: id, prompt, files, expectations)
   fixtures/      # seeded inputs, clean controls, before-states
   expected.md    # per-case ground truth / required gates

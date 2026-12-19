@@ -7,7 +7,7 @@
 
 What it touches, all recorded in <config>/harness/manifest.json so uninstall can reverse it:
   agents/<name>.md            workers, the orchestrator, and agents nested in this repo's skills
-  skills/<name>/              this repo's skills (without their evals) and the copies in third-party/
+  skills/<name>/              this repo's skills (without their evals) and the copies in skills/third-party/
   harness/                    guard hooks, job queue, menu generator, cheap-agent launcher, scheduler template,
                               and rules/: main.md, routing.md and subagent.md, which hooks add to sessions and workers
   settings.json               hooks, status line, autoCompactWindow and skillOverrides merged in, after a backup
@@ -100,9 +100,10 @@ def is_hand_installed(command, cfg):
 
 
 def repo_skills():
-    """Skill name -> source folder: this repo's own skills, then the copies in third-party/."""
+    """Skill name -> source folder: this repo's own skills, then the copies in skills/third-party/."""
     out = {}
-    for root in (REPO, os.path.join(REPO, 'third-party')):
+    own = os.path.join(REPO, 'skills')
+    for root in (own, os.path.join(own, 'third-party')):
         for d in sorted(os.listdir(root)):
             if os.path.isfile(os.path.join(root, d, 'SKILL.md')):
                 out.setdefault(d, os.path.join(root, d))

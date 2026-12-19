@@ -59,7 +59,7 @@ Data-source routing (resolved in Phase 0):
 ## Files
 
 ```
-statistician/
+skills/statistician/
   SKILL.md              # flow skeleton + tier matrix + hard invariants ONLY
   gates/phase-0.md ... phase-5.md   # per-phase gate tables, loaded per phase
   references/           # on-demand: bayesian-condensed.md, leakage-info-sheet.md,

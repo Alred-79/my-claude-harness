@@ -26,7 +26,7 @@ A worker's menu below is its fallback when its brief names no skill.
 | `skill-sourcer` | Find an existing agent skill for a need | research-worker |
 | `statistician` | Statistics, tests, intervals, joins, leakage checks; An analysis or its statistics | data-worker, review-worker |
 
-### From superpowers (four of its skills, in third-party/)
+### From superpowers (four of its skills, in skills/third-party/)
 
 | Skill | When | Workers |
 |---|---|---|
@@ -54,7 +54,7 @@ A worker's menu below is its fallback when its brief names no skill.
 |---|---|---|
 | `frontend-design` | New page, component or app | frontend-worker |
 
-### From Matt Pocock (in third-party/)
+### From Matt Pocock (in skills/third-party/)
 
 | Skill | When | Workers |
 |---|---|---|
@@ -62,7 +62,7 @@ A worker's menu below is its fallback when its brief names no skill.
 | `prototype` | Named in a worker's brief for a throwaway build that answers a design question. | none |
 | `writing-for-agents` | Named in a worker's brief when editing CLAUDE.md, a skill or an agent prompt. | none |
 
-### From ECC (in third-party/)
+### From ECC (in skills/third-party/)
 
 | Skill | When | Workers |
 |---|---|---|

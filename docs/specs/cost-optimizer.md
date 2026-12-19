@@ -37,7 +37,7 @@ code-audit / query-validation skills for correctness; owns the cost dimension.
 ## Files
 
 ```
-cost-optimizer/
+skills/cost-optimizer/
   SKILL.md                 # tier elicitation → cost audit → fix → estimate report
   references/cost-checks.md # the evidence-backed catalog (below), loaded per surface
   references/pricing-notes.md # list-vs-effective, region/egress rates, model prices - CITED, dated

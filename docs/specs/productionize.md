@@ -36,7 +36,7 @@ duplicating.
 ## Files
 
 ```
-productionize/
+skills/productionize/
   SKILL.md                 # tier elicitation → blindspot audit → fix → artifacts → prove
   references/blindspots.md # the evidence-backed check catalog (below), loaded per phase
   references/artifacts.md  # runbook / alert / rollback-trigger templates

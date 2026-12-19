@@ -967,7 +967,7 @@ class Wrapup(unittest.TestCase):
 
 ROOT = os.path.dirname(os.path.dirname(HERE))
 
-@unittest.skipUnless(os.path.isdir(os.path.join(ROOT, 'third-party')), 'needs the repo, not an installed copy')
+@unittest.skipUnless(os.path.isdir(os.path.join(ROOT, 'skills', 'third-party')), 'needs the repo, not an installed copy')
 class Installer(unittest.TestCase):
     def setUp(self):
         self.base = tempfile.mkdtemp(dir=TMP)
@@ -1346,7 +1346,7 @@ class Installer(unittest.TestCase):
 
 
 
-@unittest.skipUnless(os.path.isdir(os.path.join(ROOT, 'third-party')), 'needs the repo, not an installed copy')
+@unittest.skipUnless(os.path.isdir(os.path.join(ROOT, 'skills', 'third-party')), 'needs the repo, not an installed copy')
 class SpawnEvalGrader(unittest.TestCase):
     """The spawn-count eval's grader, on made-up transcripts (the eval itself costs usage and is not run here)."""
 

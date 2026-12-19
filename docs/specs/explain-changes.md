@@ -43,7 +43,7 @@ Changed 2026-12-19: the deep tier this skill used to escalate to, a separate pla
 ## Files
 
 ```
-explain-changes/
+skills/explain-changes/
   SKILL.md          # scope -> capture -> blast radius -> ground -> brief -> self-check
   evals/            # colocated evals (layout per evidence-protocol.md)
 ```

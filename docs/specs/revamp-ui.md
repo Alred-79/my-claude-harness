@@ -17,7 +17,7 @@ knob values).
 ## Files
 
 ```
-revamp-ui/
+skills/revamp-ui/
   SKILL.md              # inventory → interview → contract → variants → build → verify
   gates.md              # dial-value → floors/ceilings/allowlists (loaded at build and verify time)
   contract-template.md  # DESIGN-CONTRACT.md template

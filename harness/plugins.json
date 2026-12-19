@@ -1,5 +1,5 @@
 {
-  "_comment": "Third-party plugins the workers use. The installer fetches each from its own marketplace; nothing here is copied into this repo. Licences as declared by each source on 2026-12-12. The superpowers skills the workers use are copied into third-party/ instead (see third-party/README.md).",
+  "_comment": "Third-party plugins the workers use. The installer fetches each from its own marketplace; nothing here is copied into this repo. Licences as declared by each source on 2026-12-12. The superpowers skills the workers use are copied into skills/third-party/ instead (see skills/third-party/README.md).",
   "marketplaces": {
     "claude-plugins-official": "anthropics/claude-plugins-official",
     "trailofbits": "trailofbits/skills"
