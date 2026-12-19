@@ -184,9 +184,7 @@ catches roughly 87% of malicious skills in the wild and misses the rest, because
 that does not fire on this task, or that detects the sandbox and stays benign, or that uses
 prompt-injection to divert the agent's path, reads as clean. A single run cannot cover all
 adversarially-gated behavior. This is why the trial is reject-only and why it is not the
-security boundary. (Contrast microworld, which explicitly disclaims its sandbox as "not the
-security boundary" and requires human review - skill-sourcer follows that stance rather
-than leaning on the sandbox as a gate.)
+security boundary. (A sandbox that contains a trial is not proof of safety, and human review is still required.)
 
 Default mode skips all of this and relies on the static + reputation + human path.
 

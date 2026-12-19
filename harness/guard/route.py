@@ -6,8 +6,8 @@
 3. The two web agents always run on Sonnet, whatever model the caller passed.
 4. Agent calls are capped: subagents running at once per parent (RUNNING), spawns per orchestrator task
    (ORCHESTRATOR_SPAWNS), no orchestrator inside an orchestrator, and no second copy of a brief that is still running.
-5. The main conversation discusses and commissions: it may use only MAIN_TOOLS, plus reading a skill's files and
-   running a skill's scripts, and reading and writing plan-mode plans. Any other tool is refused with the worker to send it to. At the usage guard's soft limit,
+5. The main conversation discusses and commissions: it may use only MAIN_TOOLS, plus reading a skill's files
+   and reading and writing plan-mode plans. Any other tool is refused with the worker to send it to. At the usage guard's soft limit,
    where no subagent may start, the limit is lifted so main can write its handoff note and queue the rest. CLAUDE_MAIN_TOOLS=all lifts this (rule 2 still applies); queue runs (CLAUDE_UNATTENDED) are exempt.
 
 Running children are tracked per session. An allowed Agent call is recorded; SubagentStart binds it to the
@@ -16,7 +16,7 @@ SubagentStop marks it done. A call that never starts stops counting after START_
 SubagentStop never arrives stops counting after RUN_TTL. Nesting depth is left to Claude Code: three layers
 below the main conversation by default (CLAUDE_CODE_MAX_SUBAGENT_SPAWN_DEPTH changes it).
 """
-import json, os, re, shlex, sys, time
+import json, os, re, sys, time
 
 RUNNING = {'main': 4, 'orchestrator': 4, 'other': 2}  # subagents running at once per parent (Anthropic: 3-5 in parallel)
 ORCHESTRATOR_SPAWNS = 15  # spawns per orchestrator task: helpers, builders, up to 4 review rounds and their fixes
@@ -172,60 +172,11 @@ def skill_read(args):
             or inside(path, os.environ.get('CLAUDE_SKILL_DIR', '')))
 
 
-INTERPRETER = re.compile(r'(python[\d.]*|bash|sh|zsh)$')
-CHAINING = (';', '&', '|', '`', '$(', '>', '<', '\n', '\r')
-
-
-def skill_script(path):
-    """Whether realpath(path) is a file in <config>/skills/<skill>/scripts/ or CLAUDE_SKILL_DIR/scripts/."""
-    if not path:
-        return False
-    skill_dir = os.environ.get('CLAUDE_SKILL_DIR', '')
-    if skill_dir and inside(path, os.path.join(skill_dir, 'scripts')):
-        return True
-    root = real(os.path.join(config_dir(), 'skills'))
-    target = real(path)
-    if not inside(target, root):
-        return False
-    parts = os.path.relpath(target, root).split(os.sep)
-    return len(parts) >= 3 and parts[1] == 'scripts'
-
-
-def skill_command(command):
-    """Whether a Bash command is one simple command that runs a skill's script (directly or via an interpreter)."""
-    command = str(command)
-    if any(c in command for c in CHAINING):
-        return False
-    skill_dir = os.environ.get('CLAUDE_SKILL_DIR', '')
-    try:
-        words = shlex.split(command)
-    except ValueError:
-        return False
-    for i, w in enumerate(words[:2]):  # only the executable can use the skill-dir variable; expand it by hand
-        for var in ('${CLAUDE_SKILL_DIR}', '$CLAUDE_SKILL_DIR'):
-            if var in w:
-                if not skill_dir:
-                    return False
-                words[i] = w.replace(var, skill_dir)
-    if not words:
-        return False
-    if INTERPRETER.match(os.path.basename(words[0])):
-        words = words[1:]
-        if not words or words[0].startswith('-'):
-            return False
-    return skill_script(words[0])
-
-
 def skill_use(tool, args):
-    """Whether main is only reading a skill's own files, running a skill's script (learn-ledger tutors in main),
-    or reading and writing its plan-mode plan."""
+    """Whether main is only reading a skill's own files, or reading and writing its plan-mode plan."""
     if tool in ('Read', 'Write', 'Edit') and plan_file(args):
         return True
-    if tool == 'Read':
-        return skill_read(args)
-    if tool == 'Bash':
-        return skill_command(args.get('command', ''))
-    return False
+    return tool == 'Read' and skill_read(args)
 
 
 def reserve_reached():

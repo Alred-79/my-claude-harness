@@ -166,8 +166,8 @@ skill demonstrates it: kill the DB connection in a test and show degradation; se
 SIGTERM and show the drain sequence; run the migration against a copy with an induced
 long-running query. Demonstrations required per the tier matrix; where the environment
 can't support one (no container runtime, cloud-managed DB), it is skipped and listed
-as unverified surface - never faked. **Production-safety boundary (from microworld,
-verbatim in SKILL.md): never point demonstrations at production credentials or
+as unverified surface - never faked. **Production-safety boundary (verbatim
+in SKILL.md): never point demonstrations at production credentials or
 systems.** Demonstrations run only against ephemeral/containerized targets; connection
 strings matching production-shaped patterns (non-localhost hosts, cloud DB endpoints)
 are refused with an explanation. Closer: `REQUIRED (if available): adversarial-verify`

@@ -28,7 +28,7 @@ ABSENT = '__absent__'
 MAIN_WINDOW = 400000
 # The only skills the main chat loads itself (rules/main.md), so the only ones whose description it needs. The rest are
 # listed by name only: it names them in a brief and the worker reads them by path. /<name> still runs any of them.
-MAIN_SKILLS = {'brainstorming', 'learn-ledger', 'save'}
+MAIN_SKILLS = {'brainstorming', 'save'}
 GUARD_FILES = ['guard.py', 'route.py', 'context.py', 'project.py', 'wrapup.py', 'usage.py', 'statusline.py', 'cq', 'tests.py']
 RULE_FILES = ['shared.md', 'main.md', 'routing.md', 'subagent.md']
 # Left by earlier versions: one rules file, the main rules' old name, the orchestrator launcher.
@@ -364,11 +364,15 @@ class Install:
             s['statusLine']['command'] = self.hook_cmd('statusline.py')
         else:
             log('  status line: kept yours (the usage guard does not need it)')
-        overrides = s.setdefault('skillOverrides', {})
+        overrides, added = s.setdefault('skillOverrides', {}), self.m.setdefault('overrides_added', [])
+        for name in [n for n in added if n not in repo_skills()]:  # set by an earlier version for a skill now gone
+            if overrides.get(name) == 'name-only':
+                del overrides[name]
+            added.remove(name)
         for name in sorted(set(repo_skills()) - MAIN_SKILLS):
             if name not in overrides:  # a choice the user already made wins
                 overrides[name] = 'name-only'
-                self.m.setdefault('overrides_added', []).append(name)
+                added.append(name)
         hooks = s.setdefault('hooks', {})
         strip_our_hooks(hooks, self.h)
         self.set_aside_copies(hooks)

@@ -24,8 +24,7 @@ MENUS = {
         ('Take working code to production', 'productionize'),
         ('Cost of a cloud or LLM setup', 'cost-optimizer'),
         ('Replace or upgrade a dependency', 'better-tools'),
-        ('Explain a change you are shipping (escalate to microworld to watch a Python path run)',
-         'explain-changes microworld'),
+        ('Explain a change you are shipping', 'explain-changes'),
         ('Design a module or interface, or decide where a seam goes', 'codebase-design'),
         ('Write a schema or data migration', 'database-migrations'),
         ('Write or edit an agent skill', 'skill-creator'),
@@ -75,7 +74,7 @@ MENUS = {
 }
 
 # The cards every worker gets (guard/context.py adds them): for each skill, when to use it and how it fits with the
-# others, so it opens only the ones a step needs. Main-chat skills (save, brainstorming, learn-ledger) are left out: they need the user.
+# others, so it opens only the ones a step needs. Main-chat skills (save, brainstorming) are left out: they need the user.
 CARDS = {
     'Plan and design': [
         ('writing-plans', 'a multi-step change has a clear spec and no plan yet',
@@ -151,9 +150,7 @@ CARDS = {
         ('finishing-a-development-branch', 'the work is done, tests pass and the branch must be merged or closed',
          'Comes after the review.'),
         ('explain-changes', 'a reviewer must understand a change before it merges',
-         'Explains one change. To watch code run, use microworld.'),
-        ('microworld', 'a person wants to learn how one Python path behaves by playing with it',
-         'A large build. For a short explanation, use explain-changes.'),
+         'Explains one change; adversarial-verify can then audit its claims.'),
     ],
 }
 

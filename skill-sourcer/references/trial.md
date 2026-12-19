@@ -84,10 +84,10 @@ State this at parity with the static-scan ceiling, every trial run. Runtime deto
 - **Prompt-injection can divert the agent** down a path the collector was not watching.
 - **A single run cannot cover adversarially-gated behavior.** One execution is one sample of a program that may behave differently on the next input, the next day, or the next environment.
 
-This is why the trial is reject-only and why it is **not the security boundary**. It is the same stance microworld takes when it disclaims its sandbox as "not the security boundary" and requires human review. A skill that behaves perfectly through an entire trial has earned exactly no safety clearance from it - it still requires the static scan, the reputation and provenance check, and the human confirm, precisely as if no trial had run.
+This is why the trial is reject-only and why it is **not the security boundary**. A skill that behaves perfectly through an entire trial has earned exactly no safety clearance from it - it still requires the static scan, the reputation and provenance check, and the human confirm, precisely as if no trial had run.
 
 ---
 
 ## Honesty about what ships
 
-Default mode works today with no external tooling. `--trial` does not: it depends on a real microVM-or-gVisor sandbox and a real syscall/eBPF collector, which are dependencies the user provides in their environment, not a runtime this skill bundles. Without them verified present, the trial fails closed and does not run. Do not claim the trial as an available capability when its substrate is absent - name the missing dependency and fall back to default mode, exactly as microworld records `isolation: NONE` rather than claiming a sandbox it did not establish.
+Default mode works today with no external tooling. `--trial` does not: it depends on a real microVM-or-gVisor sandbox and a real syscall/eBPF collector, which are dependencies the user provides in their environment, not a runtime this skill bundles. Without them verified present, the trial fails closed and does not run. Do not claim the trial as an available capability when its substrate is absent - name the missing dependency and fall back to default mode.

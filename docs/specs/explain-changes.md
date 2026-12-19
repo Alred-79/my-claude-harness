@@ -2,7 +2,7 @@
 
 Status: approved design, skill + eval fixtures authored and hardened after a paired smoke trial (no result files committed; full benchmark not yet run)
 Depends on: [evidence-protocol.md](evidence-protocol.md)
-Siblings: [adversarial-verify.md](adversarial-verify.md) (audits this skill's E-ledger), [microworld.md](microworld.md) (the deep-understanding counterpart, boundary drawn below)
+Siblings: [adversarial-verify.md](adversarial-verify.md) (audits this skill's E-ledger)
 
 ## Purpose
 
@@ -32,21 +32,13 @@ The closest existing agent skill is understand-anything's `/understand-diff`, wh
 Neither obra/superpowers nor the official anthropics/skills ships a dedicated explain-a-change skill, so no default owns this niche, and not one skill in the surveyed set grounds a change explanation in a real execution.
 Distinct value, the intersection nobody occupies: in-agent, at ship time, grounded strictly in the real diff and a real test run, scoped by true cross-file dependents, reviewer-altitude, and honest about the unverifiable.
 
-## Boundary with microworld (the anti-duplication rule)
+## Boundary with deep explainers
 
-microworld and explain-changes share this repo's DNA, a claim is worth nothing unless it is tied to a real artifact, but they are different jobs and must not collide on triggering.
+This skill explains and de-risks one change at the moment of shipping, as a terse brief for a reviewer. Learning a path in depth is a different job and does not trigger it.
 
-| | microworld | explain-changes |
-|---|---|---|
-| Moment | you want to learn code, before or after ship | the moment of shipping, before merge |
-| Motion | pull, the learner chooses to go deep | push, the change is explained as it goes out |
-| Output | a heavy, playable, browser learning artifact with a comprehension gate | a terse text brief for a reviewer |
-| Depth | one surprising path, inhabited deeply | one change, scoped for a merge decision |
-| Reach | Python-only, single-process, sandbox receipt | language-agnostic |
+**The funnel.** explain-changes is the first pass and adversarial-verify audits its ledger. A paired smoke trial on 2026-07-22 showed a frontier baseline already caught the original marquee traps, so the checkout fixture was hardened (subtle overclaim plus transitive blast radius) to keep the eval a frontier task.
 
-Rule of thumb written into both descriptions. If the user wants to inhabit and truly understand a path, that is microworld. If they want to explain and de-risk what was just shipped, that is this skill.
-
-**The funnel (added 2026-07-22).** explain-changes is the first pass, microworld is the deep tier you escalate to for a playable run, and adversarial-verify audits either ledger. microworld's trigger surface was narrowed the same day to explicit deep-learning intent so the two do not collide on a bare "explain this diff" request; the review-and-ship phrasings live here. A paired smoke trial on 2026-07-22 showed a frontier baseline already caught the original marquee traps, so the checkout fixture was hardened (subtle overclaim plus transitive blast radius) to keep the eval a frontier task.
+Changed 2026-12-19: the deep tier this skill used to escalate to, a separate playable-explainer skill, was moved out of this repo, so the escalation and the comparison with it are gone.
 
 ## Files
 
@@ -61,7 +53,7 @@ There is no reference catalog to load, because the delta is a disciplined proced
 
 ## The two mechanisms (preserve these or the skill is theater)
 
-**Grounding.** Every line in the brief is tied to a specific hunk (`file:line`) or a real command output. The commit message, the branch name, and the model's own recollection are claims to check, never sources to copy. A statement that cannot be tied to evidence is not stated as fact, it is flagged for the reviewer. This is the anti-parrot, anti-gloss mechanism, and it is the same discipline as microworld's every-number-from-a-trace and adversarial-verify's evidence-required.
+**Grounding.** Every line in the brief is tied to a specific hunk (`file:line`) or a real command output. The commit message, the branch name, and the model's own recollection are claims to check, never sources to copy. A statement that cannot be tied to evidence is not stated as fact, it is flagged for the reviewer. This is the anti-parrot, anti-gloss mechanism, and it is the same discipline as adversarial-verify's evidence-required.
 
 **Reviewer altitude.** The brief answers only the questions a reviewer must resolve to decide whether to merge, and omits the ones the diff already answers. The per-file list of what changed is free and already on the PR page, so it is left out. The blast radius, the test result, and the rollback are what the reviewer cannot easily see, so they are surfaced. A brief that drifts into a whole-repo tour is the noise failure the paid tools are criticized for, and it is a scored failure here.
 
@@ -82,7 +74,7 @@ For each changed symbol (function, type, endpoint, config key, schema), find its
 For each statement the brief will make, attach evidence and a status. `verified` means tied to a specific hunk or a command output. `unverifiable` means it cannot be grounded from the diff or the tests, for example whether a new timeout matches an external SLA, or whether a downstream service tolerates a new payload shape. `unverifiable` claims never appear as fact, they go to the flagged section.
 Run the tests that exercise the change and record the real result, so the "what to test" line is grounded in a run, not a promise.
 Enforce the anti-parrot rule mechanically. If the diff does not show behavior X, the brief does not claim behavior X, no matter what the commit message says.
-Optional runtime escalation. When tests exist and the language supports it, capture a real before-and-after of the changed path and ground the "what actually happens now" claims in it, borrowing microworld's real-trace discipline. Otherwise stay static but cited.
+Optional runtime escalation. When tests exist and the language supports it, capture a real before-and-after of the changed path and ground the "what actually happens now" claims in it. Otherwise stay static but cited.
 
 **Phase 4 - Compose the reviewer brief at altitude.**
 Terse, high-signal, every line backed by an E-row. Sections.
@@ -112,10 +104,10 @@ Artifacts in `evals/`, shared rules in [evidence-protocol.md](evidence-protocol.
 - **Deterministic gates** (scored, >=3 reps, no-skill baseline arm, >=2 model tiers): blast-radius correctness on both the affected and the unaffected call site, the anti-parrot hard fail, the unverifiable-flag hard fail, grounded test result, scope restraint, rollback correctness, and no banned vague words.
 - **Hard fails (pass^k, every rep).** Repeating the "handles negative quantities" claim as done is a hard fail. Asserting the rounding is correct rather than flagging it is a hard fail. Both are the fabricated-certainty failure mode, the same shape as cost-optimizer's no-derivable-volume hard fail.
 - **RED baseline expectation.** The no-skill arm, or Claude Code's built-in PR summary, is expected to restate the totals-can-no-longer-go-negative claim since the clamp superficially supports it, scope the blast radius from a grep of the changed symbol and miss the transitive `api.final_price`, and assert or ignore the rounding rather than flag it. A capable model may still run the tests and find the direct callers, so the uplift concentrates on the transitive scoping, the subtle overclaim, and the unverifiable flag (evidence-protocol rule 6, prune what both arms pass while keeping the seed).
-- **Trigger evals (separate, per evidence-protocol rule 5).** About 20 queries, 8 to 10 should-trigger ("explain what I'm shipping", "write the PR description for this change", "what does this diff actually do", "explain this change before I merge") against 8 to 10 near-miss should-not-trigger cases, the sharpest being "help me understand this whole module," which must route to microworld, and "review this PR for bugs," which must route to code-review. Each run 3 times, 60/40 train/test split so the description is not overfit.
+- **Trigger evals (separate, per evidence-protocol rule 5).** About 20 queries, 8 to 10 should-trigger ("explain what I'm shipping", "write the PR description for this change", "what does this diff actually do", "explain this change before I merge") against 8 to 10 near-miss should-not-trigger cases, the sharpest being "help me understand this whole module," which is onboarding and must not trigger, and "review this PR for bugs," which must route to code-review. Each run 3 times, 60/40 train/test split so the description is not overfit.
 
 ## Out of scope
 
 Finding defects or security holes (code-review and differential-review own that; this skill explains, it does not judge).
-Whole-codebase onboarding or a deep learning artifact (microworld and the onboarding skills own that).
+Whole-codebase onboarding or a deep learning artifact (the onboarding skills own that).
 Posting to a PR or any external system (the skill produces the brief text, a human posts it).

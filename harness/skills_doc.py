@@ -12,7 +12,7 @@ import menus
 
 SOURCE = {
     'this repo': '3d-ui-optimizer adversarial-verify better-tools cost-optimizer explain-changes fix-issue '
-                 'learn-ledger microworld productionize revamp-ui save skill-sourcer statistician',
+                 'productionize revamp-ui save skill-sourcer statistician',
     'superpowers (nine of its skills, in third-party/)': 'brainstorming executing-plans '
                    'finishing-a-development-branch receiving-code-review requesting-code-review '
                    'test-driven-development using-git-worktrees verification-before-completion writing-plans',
@@ -26,7 +26,6 @@ OFF_MENU = {
     'prototype': 'Named in a worker\'s brief for a throwaway build that answers a design question.',
     'writing-for-agents': 'Named in a worker\'s brief when editing CLAUDE.md, a skill or an agent prompt.',
     'brainstorming': 'Main chat, before designing something new. It needs your answers.',
-    'learn-ledger': 'Main chat, when you want to be taught. It needs your typed answers.',
     'save': 'Main chat, when something is settled, reversed, parked or ruled out, or when you type /save.',
     'codeql': 'On request. `semgrep` is the default scan.',
     'sarif-parsing': 'On request, for scan result files.',

@@ -12,7 +12,7 @@ Every skill encodes only the delta a frontier model will not produce on its own,
 
 The gap this pack fills is not a longer prompt, it is what you can rely on afterward.
 
-- **Findings come with their evidence.** The ledger-emitting skills ask the model for an evidence ledger where each claim is tied to a real artifact, a code hunk, a command's output, a registry lookup, or an execution trace. You read a cited finding, not the model's recollection.
+- **Findings come with their evidence.** The ledger-emitting skills ask the model for an evidence ledger where each claim is tied to a real artifact, a code hunk, a command's output, or a registry lookup. You read a cited finding, not the model's recollection.
 - **The skills check each other.** The ledger-emitting skills share one assertion format, so adversarial-verify can audit their output directly. Verification is the ground the whole pack stands on, not a feature bolted onto one skill.
 - **A skill is only as good as its evals.** So every skill ships its own, the seeded fixtures and the gates and a no-skill baseline to score against, in its evals/ folder. The rule is that a skill must beat that baseline to earn its place and should be retired the day the base model closes the gap (no baseline runs are committed yet), and the evals reward real capability without punishing creative divergence. Each skill below names what its eval seeds and scores.
 - **They point at what they could not verify.** An unchecked claim is surfaced as a finding, never smoothed into a confident sentence. What the model cannot confirm is where your risk lives, so the skills put it in front of you.
@@ -70,24 +70,13 @@ Its eval seeds a skill pool with one right answer amid an abandoned skill, a hal
 
 **[explain-changes](../explain-changes/).**
 Where the built-in commit and PR drafters and the paid PR bots summarize the diff and restate your intent, this explains the change at ship time grounded strictly in the real diff and a real test run, scopes the true blast radius across the repo including the call sites it does not touch, and flags what it could not verify instead of smoothing it over.
-It explains and de-risks the change you are shipping, where microworld is for deeply inhabiting a path and code-review is for hunting defects.
+It explains and de-risks the change you are shipping, where code-review is for hunting defects.
 Its eval seeds a change with a subtly false commit claim and a caller a grep misses, and scores grounding every line in the diff or a real run. The full benchmark has not been run.
-
-**[microworld](../microworld/).**
-This one has no close famous ancestor.
-Where an explainer narrates what code does or simulates it, this gives the protocol for turning a real Python path or commit into a prediction-first playable artifact built from real execution traces (the skill ships no runtime of its own), where you predict before you see and every displayed number comes from a real trace rather than a simulation, closed by a comprehension gate.
-It is the deep tier you escalate to from explain-changes when a brief is not enough and you want to watch the code run, grounded in what actually executed rather than what the tests claim.
-Its eval seeds a Python repo with a surprising behavior next to a nondeterministic decoy that must fail capture, and scores grounding every value in a real deterministic trace and rejecting what it cannot capture.
-
-**[learn-ledger](../learn-ledger/).**
-Where Jane Street's socratic-tutor judges your level in its own context and learning-opportunities offers an exercise after a commit and keeps no record, this seals every answer key before it asks, captures what you actually typed through a hook, and lets only a script turn those graded answers into levels and a spaced review schedule, so the tutor can never declare you've mastered something.
-It covers learning while coding with AI too, with an examiner subagent that quizzes you on a commit having seen only the diff, never the chat, plus a rate-limited offer after real commits and an Obsidian view generated from the log.
-Its eval seeds a learner with one exact misconception, a commit whose chat history carries a canary sentence that must never reach the examiner, and a review store with a hand-computed due queue, and it scores sealed-before-asked, credit only for answers the learner really sent, and no mastery claim the script did not print.
 
 **[save](../save/).**
 Part of the harness rather than a standalone skill: when something is settled, reversed, parked or ruled out, the main chat picks the entries and a cheap worker writes them into the project's `docs/` folder, checks their size and links, and commits them. You can also type `/save`. It has no eval cases. After a big save it offers a `/compact` line for you to paste. [HARNESS.md](HARNESS.md#project-files-and-save) lists the files and who reads them.
 
-explain-changes, microworld, and adversarial-verify form one pipeline. explain-changes briefs any change you ship, microworld lets you inhabit the ones worth a closer look, and adversarial-verify blind-audits the claims of either, so the deeper you go the harder the check. learn-ledger then tests you on what they explained, so the understanding stays with you rather than with the agent.
+explain-changes and adversarial-verify form one pipeline: the first briefs any change you ship, the second blind-audits the claims in that brief.
 
 ## Install
 
@@ -95,11 +84,11 @@ explain-changes, microworld, and adversarial-verify form one pipeline. explain-c
 
 ### What the harness installs
 
-Thirteen skills are written for this repo: twelve described above, plus `save`. Fourteen more are copied into [third-party/](../third-party/) with their licences. The rest are installed from their authors by the installer. Workers see a short menu and read a skill only when the task calls for it.
+Eleven skills are written for this repo: ten with eval cases, plus `save`. Fourteen more are copied into [third-party/](../third-party/) with their licences. The rest are installed from their authors by the installer. Workers see a short menu and read a skill only when the task calls for it.
 
 | Source | Skills | On a worker menu |
 |---|---|---|
-| This repo | 13 | 11. `learn-ledger` needs you at the keyboard and `save` is run only by you, so both run in the main chat |
+| This repo | 11 | 10. `save` runs in the main chat |
 | [Matt Pocock](https://github.com/mattpocock/skills), copied here | 3 | `codebase-design`. `writing-for-agents` and `prototype` are named in a worker's brief |
 | [ECC](https://github.com/affaan-m/everything-claude-code), copied here | 2 | `database-migrations` (engineering), `browser-qa` (browser) |
 | [superpowers](https://github.com/obra/superpowers), nine skills copied here | 9 | `brainstorming` (main chat), `test-driven-development`, `writing-plans`, `executing-plans`, `verification-before-completion`, `using-git-worktrees`, `finishing-a-development-branch`, `requesting-code-review`, `receiving-code-review` |
@@ -117,7 +106,7 @@ The Playwright and Context7 plugins are installed too. They add tools, not skill
 | `productionize` | engineering, review |
 | `statistician` | data, review |
 | `3d-ui-optimizer`, `revamp-ui` | frontend |
-| `cost-optimizer`, `microworld` | engineering |
+| `cost-optimizer` | engineering |
 | `skill-sourcer` | research |
 
 Every skill, when it is used and by whom: [docs/SKILLS.md](SKILLS.md).
@@ -125,4 +114,4 @@ Every skill, when it is used and by whom: [docs/SKILLS.md](SKILLS.md).
 ### Installing one skill
 
 **One skill**: drop its folder into `~/.claude/skills/` (personal) or `.claude/skills/` (project). Claude loads a skill by its `SKILL.md` and triggers it from the description.
-Extra setup for single-skill installs: copy any agent files in a skill's `agents/` folder that have frontmatter into `~/.claude/agents/` (adversarial-verify, learn-ledger), and merge learn-ledger's hooks with `python3 learn-ledger/scripts/ll.py hook install --print`. Some skills use optional companions or script dependencies named in their SKILL.md.
+Extra setup for single-skill installs: copy any agent files in a skill's `agents/` folder that have frontmatter into `~/.claude/agents/` (adversarial-verify). Some skills use optional companions or script dependencies named in their SKILL.md.

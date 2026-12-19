@@ -1,6 +1,6 @@
 # mySkillsPublic
 
-A Claude Code harness that includes skills from [superpowers](https://github.com/obra/superpowers), [Matt Pocock](https://github.com/mattpocock/skills), [Everything Claude Code](https://github.com/affaan-m/everything-claude-code) (ECC) and [Trail of Bits](https://github.com/trailofbits/skills), with working rules inspired by [guidelines distilled from Andrej Karpathy's posts](https://github.com/multica-ai/andrej-karpathy-skills). It adds 14 specialized workers, an orchestrator that plans multi-step tasks, and 13 skills of its own. Twelve of those ship eval cases, run once so far, which is too few to claim a gain.
+A Claude Code harness that includes skills from [superpowers](https://github.com/obra/superpowers), [Matt Pocock](https://github.com/mattpocock/skills), [Everything Claude Code](https://github.com/affaan-m/everything-claude-code) (ECC) and [Trail of Bits](https://github.com/trailofbits/skills), with working rules inspired by [guidelines distilled from Andrej Karpathy's posts](https://github.com/multica-ai/andrej-karpathy-skills). It adds 14 specialized workers, an orchestrator that plans multi-step tasks, and 11 skills of its own. Ten of those ship eval cases, run once so far, which is too few to claim a gain.
 
 ## How the pieces fit
 
@@ -41,7 +41,7 @@ Every file the installer touches, and why it is not a plugin: [docs/HARNESS.md](
 
 ## Skills
 
-The 13 written here, 12 of them with an `evals/` folder:
+The 11 written here, 10 of them with an `evals/` folder:
 
 | Skill | For |
 |---|---|
@@ -55,8 +55,6 @@ The 13 written here, 12 of them with an `evals/` folder:
 | [revamp-ui](revamp-ui/) | Redesign an existing UI against agreed settings |
 | [3d-ui-optimizer](3d-ui-optimizer/) | 3D and motion UI with the cheapest technique that works |
 | [skill-sourcer](skill-sourcer/) | Find a skill and safety-check it before installing |
-| [microworld](microworld/) | A playable explainer built from real execution traces |
-| [learn-ledger](learn-ledger/) | Tutoring scored from what you actually answered |
 | [save](save/) | Keeps what you agreed in the project's files. The main chat runs it; you can type `/save` too |
 
 Also installed:
@@ -85,7 +83,7 @@ Also installed:
 - The guard and queue are built for plans with 5-hour and weekly limits. An account billed per token has no windows, so the guard never blocks and queued jobs start right away.
 - The 400k main-session cap needs a model whose context window is larger than 400k.
 - The installer's tests do not cover signing in, the scheduler running jobs, or live agents and hooks inside a real session.
-- Each skill ships eval cases, but none have been run, so no skill has a measured result. Claims that were corrected are logged in [docs/ACCURACY.md](docs/ACCURACY.md).
+- Every skill written here except `save` ships eval cases, each run once and without a benchmark, so no skill has a measured gain. Claims that were corrected are logged in [docs/ACCURACY.md](docs/ACCURACY.md).
 - Plugins install from their authors' sources and can change when those update.
 
 ## Credits and licence

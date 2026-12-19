@@ -108,11 +108,11 @@ class Route(unittest.TestCase):
     def skill_paths(self, refused):
         cfg = os.path.join(TMP, 'cfg')
         outside = os.path.join(TMP, 'outside')
-        skill = os.path.join(cfg, 'skills', 'learn-ledger')
+        skill = os.path.join(cfg, 'skills', 'save')
         for d in (os.path.join(skill, 'scripts'), os.path.join(skill, 'references'), os.path.join(cfg, 'plans'),
                   os.path.join(TMP, 'project', 'skills'), os.path.join(TMP, 'project', 'plans'), outside):
             os.makedirs(d, exist_ok=True)
-        script, ref = os.path.join(skill, 'scripts', 'll.py'), os.path.join(skill, 'references', 'p.md')
+        script, ref = os.path.join(skill, 'scripts', 'run.py'), os.path.join(skill, 'references', 'p.md')
         for f in (script, ref, os.path.join(TMP, 'project', 'skills', 'a.md'), os.path.join(outside, 'secret')):
             open(f, 'w').write('x')
         link = os.path.join(skill, 'references', 'escape')
@@ -132,23 +132,9 @@ class Route(unittest.TestCase):
             self.assertFalse(refused('Write', file_path=plan))  # plan mode writes its plan file
             self.assertTrue(refused('Write', file_path=os.path.join(TMP, 'project', 'plans', 'p.md')))
             self.assertTrue(refused('Write', file_path=cfg + '/plans/../skills/x.md'))
-            self.assertFalse(refused('Bash', command=f'python3 {script} due'))
-            self.assertFalse(refused('Bash', command=script))
-            self.assertTrue(refused('Bash', command='python3 /x/project/scripts/run.py'))
-            self.assertTrue(refused('Bash', command=f'rm -rf x; echo {script}'))
-            self.assertTrue(refused('Bash', command=f'python3 {script} due | sh'))
-            self.assertTrue(refused('Bash', command=f'python3 {script} && rm x'))
-            self.assertTrue(refused('Bash', command=f'python3 {script} $(whoami)'))
-            self.assertTrue(refused('Bash', command=f'python3 {script} > {cfg}/x'))
-            self.assertTrue(refused('Bash', command=f'python3 {script}\nrm x'))
-            self.assertTrue(refused('Bash', command=f'python3 -c "import os" {script}'))
-            self.assertTrue(refused('Bash', command=f'python3 {link}/secret'))
+            self.assertTrue(refused('Bash', command=f'python3 {script}'))  # a skill's script is a worker's job
         with unittest.mock.patch.dict(os.environ, {'CLAUDE_CONFIG_DIR': cfg, 'CLAUDE_SKILL_DIR': skill}):
-            self.assertFalse(refused('Bash', command='python3 "${CLAUDE_SKILL_DIR}/scripts/ll.py" due'))
             self.assertFalse(refused('Read', file_path=ref))
-        with unittest.mock.patch.dict(os.environ, {'CLAUDE_CONFIG_DIR': cfg}):
-            os.environ.pop('CLAUDE_SKILL_DIR', None)
-            self.assertTrue(refused('Bash', command='python3 "${CLAUDE_SKILL_DIR}/scripts/ll.py" due'))
 
     def test_main_chat_writes_its_own_handoff_at_the_reserve(self):
         with open(usage.CACHE, 'w') as f:
@@ -1265,7 +1251,7 @@ class Installer(unittest.TestCase):
         with open(os.path.join(self.cfg, 'settings.json')) as f:
             shown = json.load(f)['skillOverrides']
         self.assertEqual(shown['fix-issue'], 'name-only')
-        for name in ('brainstorming', 'learn-ledger', 'save'):
+        for name in ('brainstorming', 'save'):
             self.assertNotIn(name, shown)
 
     def test_the_index_has_a_card_for_every_installed_skill_a_worker_can_use(self):
@@ -1304,6 +1290,13 @@ class Installer(unittest.TestCase):
         self.put('skills/dispatching-parallel-agents/SKILL.md', 'ours')
         m['agents'].append('cheap-agent')
         m['skills'].append('dispatching-parallel-agents')
+        m['overrides_added'].append('dispatching-parallel-agents')
+        settings = os.path.join(self.cfg, 'settings.json')
+        with open(settings) as f:
+            s = json.load(f)
+        s['skillOverrides'].update({'dispatching-parallel-agents': 'name-only', 'my-skill': 'name-only'})
+        with open(settings, 'w') as f:
+            json.dump(s, f)
         m['replaced'][agent] = kept
         with open(manifest, 'w') as f:
             json.dump(m, f)
@@ -1311,6 +1304,10 @@ class Installer(unittest.TestCase):
         with open(agent) as f:
             self.assertEqual(f.read(), 'mine')
         self.assertFalse(os.path.exists(os.path.join(self.cfg, 'skills', 'dispatching-parallel-agents')))
+        with open(settings) as f:
+            overrides = json.load(f)['skillOverrides']
+        self.assertNotIn('dispatching-parallel-agents', overrides)
+        self.assertEqual(overrides['my-skill'], 'name-only')  # the user's own
         with open(manifest) as f:
             m = json.load(f)
         self.assertNotIn('cheap-agent', m['agents'])

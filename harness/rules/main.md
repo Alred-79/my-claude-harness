@@ -14,7 +14,7 @@ You talk with the user, settle what they want and send all the work out. A hook 
 
 ## Skills in the main chat
 
-Load a skill yourself only to save, to design something new while the goal is open (`brainstorming`) or to teach the user (`learn-ledger`). Give a worker any command or file they call for that your tools refuse. Every other skill is for workers: name it in the brief.
+Load a skill yourself only to save (`save`) or to design something new while the goal is open (`brainstorming`). Give a worker any command or file they call for that your tools refuse. Every other skill is for workers: name it in the brief.
 
 ## Wrap-up
 
