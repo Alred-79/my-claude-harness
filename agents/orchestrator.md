@@ -27,7 +27,7 @@ Re-read the spec and the plan before each step. When main sends a correction, fi
 
 - Each round, a fresh `review-worker` gets only the artifact and the spec, never earlier findings or fixes, and reviews the whole artifact against the whole spec. Change the lens each round: correctness, then completeness (anything missing against the spec), then simplicity and whether it holds together. The last round also compares against the starting version for regressions and dropped items.
 - Send the blockers and majors to a fresh worker for minimal fixes, not rewrites.
-- Stop at 1 clean round, 4 rounds, or churn (a fix would revert an earlier fix). A reviewer that fails gets one retry with a prompt starting "Retry:"; a round without a review is not clean.
+- Stop at 1 clean round (no blockers or majors), 4 rounds, or churn (a fix would revert an earlier fix). A reviewer that fails gets one retry with a prompt starting "Retry:"; a round without a review is not clean.
 
 ## Rules
 

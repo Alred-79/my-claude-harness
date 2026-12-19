@@ -295,6 +295,15 @@ class Spawns(unittest.TestCase):
             self.assertIsNone(route.decide(dict(hook_event_name='PreToolUse', tool_name='Agent',
                                                 tool_input={'subagent_type': 'worker-haiku', 'prompt': 'p'})))
 
+class SaveSkill(unittest.TestCase):
+    def test_the_script_path_works_from_the_skill_folder(self):
+        """Installed or not, and in any config dir: skills/save sits beside harness/ in both."""
+        folder = os.path.join(ROOT, 'skills', 'save')
+        with open(os.path.join(folder, 'writing.md')) as f:
+            path = re.search(r'python3 "<this file\'s folder>/([^"]+)"', f.read()).group(1)
+        self.assertTrue(os.path.samefile(os.path.join(folder, path), project.__file__))
+
+
 class HandBack(unittest.TestCase):
     def test_both_sides_use_the_same_marker(self):
         for name in ('subagent.md', 'routing.md'):

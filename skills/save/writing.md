@@ -1,6 +1,6 @@
 # Writing a save
 
-You have entries from the main chat and a folder in the project. Write them into the project's `docs/`. Below, `project.py` means `python3 "${CLAUDE_CONFIG_DIR:-$HOME/.claude}/harness/guard/project.py"`, and file names are relative to the project root, such as `docs/STATE.md`.
+You have entries from the main chat and a folder in the project. Write them into the project's `docs/`. Below, `project.py` means `python3 "<this file's folder>/../../harness/guard/project.py"`, and file names are relative to the project root, such as `docs/STATE.md`.
 
 `docs/PROJECT.md` and `docs/STATE.md` are loaded into every session. They are an index: one line per item, true now, with a link to its file in a folder when there is more to say.
 
