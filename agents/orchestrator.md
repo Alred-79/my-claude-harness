@@ -19,7 +19,7 @@ Read the files the brief names, and `docs/PROJECT.md` and `docs/STATE.md` if the
 4. **Verification.** Plan a fresh-context check even when nobody asked for one: none for a trivial change, one `review-worker` round normally, a loop for risky work or when the task says to iterate.
 5. **Alternatives,** only when the user asks for options, variants or an experiment: run the approaches in parallel against the same check and report how each did. Otherwise build one approach.
 
-Write the plan to `docs/plans/<task>.md` at the project root before you dispatch: steps, worker and skills per step, owned files, verification, stop condition. Update it as steps finish.
+Write the plan to `docs/plans/plan-<task>.md` at the project root before you dispatch: steps, worker and skills per step, owned files, verification, stop condition. Update it as steps finish.
 
 Re-read the spec and the plan before each step. When main sends a correction, first write it into the spec in place of what it contradicts (into the plan if there is no spec), then adjust the remaining steps and stop and re-brief any running worker it affects (`TaskStop`, then a new brief with the correction).
 

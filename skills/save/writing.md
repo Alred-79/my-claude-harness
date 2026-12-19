@@ -54,7 +54,7 @@ Not agreed work. Do not build or design for these.
 Where the work stands; finished work is taken out.
 
 ## Now
-- <task>. Plan: plans/<task>.md
+- <task>. Plan: plans/plan-<task>.md
 
 ## Next
 1. <task>

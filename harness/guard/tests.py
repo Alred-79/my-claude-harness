@@ -281,6 +281,13 @@ class Spawns(unittest.TestCase):
             self.assertIsNone(route.decide(dict(hook_event_name='PreToolUse', tool_name='Agent',
                                                 tool_input={'subagent_type': 'worker-haiku', 'prompt': 'p'})))
 
+class HandBack(unittest.TestCase):
+    def test_both_sides_use_the_same_marker(self):
+        for name in ('subagent.md', 'routing.md'):
+            with open(os.path.join(os.path.dirname(HERE), 'rules', name)) as f:
+                self.assertIn('`HANDED BACK:`', f.read(), name)
+
+
 class Queue(unittest.TestCase):
     """Runs the real cq against a fake `claude`."""
     def setUp(self):
@@ -295,7 +302,8 @@ if sys.argv[2] == '/usage':
     usual = 'Current session: %s%% used\\nCurrent week (all models): 10%% used' % pct
     print(json.dumps({{'result': os.environ.get('FAKE_USAGE', usual)}}))
 else:
-    open(os.environ['FAKE_LOG'], 'a').write(json.dumps([sys.argv[1:], os.environ.get('CLAUDE_UNATTENDED')]) + '\\n')
+    open(os.environ['FAKE_LOG'], 'a').write(json.dumps([sys.argv[1:], os.environ.get('CLAUDE_UNATTENDED'),
+        os.environ.get('CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS')]) + '\\n')
     fail = os.environ.get('FAKE_FAIL')
     if os.environ.get('FAKE_PCT_AFTER'):
         open(pct_file, 'w').write(os.environ['FAKE_PCT_AFTER'])
@@ -328,8 +336,9 @@ else:
         time.sleep(2.5)
         self.cq('tick')
         self.assertEqual(self.status('train'), 'done')
-        argv, unattended = self.calls()[0]
+        argv, unattended, wait_ceiling = self.calls()[0]
         self.assertIn('exit code 3', argv[1])
+        self.assertEqual(wait_ceiling, '0')  # no 10-minute cut for background agents
         self.assertEqual((unattended, argv[argv.index('--model') + 1]), ('read-only', 'sonnet'))
 
     def test_only_a_run_that_may_edit_gets_the_routing_rules(self):

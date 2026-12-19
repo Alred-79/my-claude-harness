@@ -11,7 +11,7 @@ Write implementation plans for an engineer who has not seen this codebase or thi
 
 **Announce at start:** "I'm using the writing-plans skill to create the implementation plan."
 
-**Save plans to:** `docs/plans/<feature>-code.md`, unless your brief names a path (`docs/plans/<task>.md` is an orchestrator's own plan)
+**Save plans to:** `docs/plans/plan-<feature>-code.md`, unless your brief names a path (`docs/plans/plan-<task>.md` is an orchestrator's own plan)
 - (User preferences for plan location override this default)
 
 ## Scope Check
