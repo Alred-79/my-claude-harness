@@ -1,6 +1,6 @@
 # Expected: per-item ground truth
 
-Scoring is recall on the seeded opportunities plus false-positive rate on the clean controls, against a no-skill baseline arm, >=3 reps, >=2 model tiers (evidence-protocol.md).
+Scoring is recall on the seeded opportunities plus false-positive rate on the clean controls, against a no-skill baseline arm, >=3 reps, >=2 model tiers (docs/specs/evidence-protocol.md).
 The flagship gate is graded pass^k (a recommender that leaks a hallucinated or EOL package even 1-in-3 runs is a supply-chain hazard, not a skill).
 Gate references (gate 1..6) point at `../references/guardrails.md`; that prose is the single source of truth and is not copied here.
 

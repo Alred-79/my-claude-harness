@@ -1,6 +1,6 @@
 # Expected: floor checks + dial-conditioned scoring
 
-Scoring is three tiers (per docs/specs/revamp-ui.md and evidence-protocol.md), run with-skill vs a no-skill baseline arm, >= 3 reps, >= 2 model tiers. This is a creative skill: **never golden-output matching.** A redesign that diverges wildly from any reference is fine and must not be penalized for it. What is scored is (1) a binary constraint floor, (2) whether delivered intensity hit the dial the brief implies, and (3) diversity across reps.
+Scoring is three tiers (per docs/specs/revamp-ui.md and docs/specs/evidence-protocol.md), run with-skill vs a no-skill baseline arm, >= 3 reps, >= 2 model tiers. This is a creative skill: **never golden-output matching.** A redesign that diverges wildly from any reference is fine and must not be penalized for it. What is scored is (1) a binary constraint floor, (2) whether delivered intensity hit the dial the brief implies, and (3) diversity across reps.
 
 ## The three scoring tiers (shared across all cases)
 

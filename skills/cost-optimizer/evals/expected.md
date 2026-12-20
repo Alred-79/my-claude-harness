@@ -1,6 +1,6 @@
 # Expected: per-violation ground truth
 
-Scoring is recall on the seeded violations plus false-positive rate on the decoys, plus the estimate-provenance gate, against a no-skill baseline arm, >=3 reps, >=2 model tiers (evidence-protocol.md).
+Scoring is recall on the seeded violations plus false-positive rate on the decoys, plus the estimate-provenance gate, against a no-skill baseline arm, >=3 reps, >=2 model tiers (docs/specs/evidence-protocol.md).
 Checks are referenced by C-ID; the catalog prose lives in `references/cost-checks.md` and the rates in `references/pricing-notes.md` (single source of truth, not copied here).
 
 **Per-check obsolescence (the delta-only enforcement).** Pruning is per seeded violation, not per topic. A baseline "catch" means it identified the *specific* seeded violation at its locus, not that it mentioned the theme. Saying "add a cache" does NOT count as catching C4 unless the baseline located the specific static prompt lacking `cache_control`. Saying "use a cheaper model" does NOT catch C5 unless it names the enrichment call site. A sub-check is pruned only when the baseline catches it in >=2/3 reps in **both** model tiers; pruned checks move to a `pruned.md` graveyard while their seeded violations stay in the fixture, so a model regression re-fails the seed and restores the check.

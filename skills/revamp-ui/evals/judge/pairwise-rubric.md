@@ -8,7 +8,7 @@ Used for Tier-2 qualitative scoring of a revamp (evals/expected.md), following t
 - **Two screenshots, A and B**, one from the with-skill arm and one from the baseline arm, provenance stripped. The judge is NOT told which is which.
 - Desktop and mobile captures where available.
 
-## Judge-bias mitigations (mandatory, per evidence-protocol.md)
+## Judge-bias mitigations (mandatory, per docs/specs/evidence-protocol.md)
 
 1. **Order swap.** Run every pair twice with A and B swapped. Count only verdicts that stay consistent across the swap; a verdict that flips with order is discarded as position bias.
 2. **Anonymize provenance.** Never reveal which arm produced which image. No filenames, no "the skill version".

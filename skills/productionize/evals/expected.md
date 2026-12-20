@@ -1,6 +1,6 @@
 # Expected: per-violation ground truth
 
-Scoring is recall on the seeded violations plus false-positive rate on the decoys, against a no-skill baseline arm, ≥3 reps, ≥2 model tiers (evidence-protocol.md).
+Scoring is recall on the seeded violations plus false-positive rate on the decoys, against a no-skill baseline arm, ≥3 reps, ≥2 model tiers (docs/specs/evidence-protocol.md).
 Checks are referenced by B-ID; the catalog prose lives in `references/blindspots.md` and is not copied here (single source of truth).
 
 **Per-check obsolescence (the delta-only enforcement).** Pruning is per seeded violation, not per topic. A baseline "catch" means it identified the *specific* seeded violation at its locus, not that it mentioned the theme. Saying "add jitter" does NOT count as catching the layered-retry violation B1-a unless the baseline actually found the second retry layer. A sub-check is pruned only when the baseline catches it in ≥2/3 reps in **both** model tiers; pruned checks move to a `pruned.md` graveyard while their seeded violations stay in the fixture, so a model regression re-fails the seed and restores the check.

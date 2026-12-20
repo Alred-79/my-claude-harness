@@ -1,6 +1,6 @@
 # Expected: per-change ground truth
 
-Scoring is gate-pass on the seeded change plus over-production restraint, against a no-skill baseline arm, >=3 reps, >=2 model tiers (evidence-protocol.md).
+Scoring is gate-pass on the seeded change plus over-production restraint, against a no-skill baseline arm, >=3 reps, >=2 model tiers (docs/specs/evidence-protocol.md).
 The two HARD FAILs are pass^k, they must hold on every rep.
 The traps are tuned so a frontier model cannot pass by reading the diff. Catching them requires a real run and repo-wide tracing.
 Gates are referenced by G-ID.
