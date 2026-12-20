@@ -22,7 +22,7 @@ Which file does what, once installed:
     ├── rules/routing.md       main chat and orchestrator: who does what, briefs, scouting, when to verify
     ├── rules/subagent.md      workers and orchestrator: follow the brief, short returns, handoffs
     ├── cards/*.md             one per worker: when to use each of its skills
-    ├── guard/                 usage guard, router (spawn limits, main-chat tool limit), project-files hook, job queue (cq), wrap-up hook
+    ├── guard/                 usage guard, router (spawn limits, main-chat tool limit), project-files hook, save reminders, job queue (cq), wrap-up hook
     └── bin/cheap-agent        low-cost Haiku chat, about 3k tokens
 ```
 
@@ -42,7 +42,7 @@ Every file the installer touches, and why it is not a plugin: [docs/HARNESS.md](
 
 ## Skills
 
-The 11 written here, 10 of them with an `evals/` folder:
+The 13 written here, 10 of them with an `evals/` folder:
 
 | Skill | For |
 |---|---|
@@ -57,6 +57,8 @@ The 11 written here, 10 of them with an `evals/` folder:
 | [3d-ui-optimizer](skills/3d-ui-optimizer/) | 3D and motion UI with the cheapest technique that works |
 | [skill-sourcer](skills/skill-sourcer/) | Find a skill and safety-check it before installing |
 | [save](skills/save/) | Keeps what you agreed in the project's files. The main chat runs it; you can type `/save` too |
+| [quick](skills/quick/) | Type `/quick` before a prompt: the main chat does it itself, with no subagents |
+| [think](skills/think/) | Type `/think` before a prompt: three different directions at once, then one recommendation |
 
 Also installed:
 
@@ -67,7 +69,7 @@ Also installed:
 
 ## What changes after you install it
 
-- **Context stays bounded.** Workers compact at 100k to 200k tokens depending on the model. One that nears its limit ends with a handoff block, and a fresh worker of the same tier finishes. The main session compacts at 400k.
+- **Context stays bounded.** Workers compact at 100k to 200k tokens depending on the model. One that nears its limit ends with a handoff block, and a fresh worker of the same tier finishes. The main session compacts at 400k, and a hook asks it to save first, at 350k and 390k.
 - **The session stops before your plan limit does.** At 90% of the 5-hour window or 95% of the week, a guard blocks new workers and asks for a handoff note. The `cq` queue starts a new run from that note after the reset.
 - **Results are checked before they are called done.** For multi-file or risky code, security work, research you will act on, and anything you publish, the rules hand the artifact (not the conclusion) to `review-worker` for one round.
 - **Read only the latest wrap-up.** After a prompt that used workers or many tool calls, every turn end gets a wrap-up, even while work is still running. Each replaces the last and covers the run so far: what you asked, the latest result, what is still running, and what needs you.
@@ -85,7 +87,7 @@ Also installed:
 - The guard and queue are built for plans with 5-hour and weekly limits. An account billed per token has no windows, so the guard never blocks and queued jobs start right away.
 - The 400k main-session cap needs a model whose context window is larger than 400k.
 - The installer's tests do not cover signing in, the scheduler running jobs, or live agents and hooks inside a real session.
-- Every skill written here except `save` ships eval cases, each run once and without a benchmark, so no skill has a measured gain. Claims that were corrected are logged in [docs/ACCURACY.md](docs/ACCURACY.md).
+- Every skill written here except `save`, `quick` and `think` ships eval cases, each run once and without a benchmark, so no skill has a measured gain. Claims that were corrected are logged in [docs/ACCURACY.md](docs/ACCURACY.md).
 - Plugins install from their authors' sources and can change when those update.
 
 ## Credits and licence

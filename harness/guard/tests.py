@@ -8,7 +8,7 @@ os.environ['CLAUDE_GUARD_STATE'] = os.path.join(TMP, 'state')
 os.environ['CLAUDE_GUARD_QUEUE'] = os.path.join(TMP, 'queue')
 os.makedirs(os.environ['CLAUDE_GUARD_STATE'])
 sys.path.insert(0, HERE)
-import usage, guard, route, context, project, wrapup
+import usage, guard, route, context, project, wrapup, autosave
 
 def data(session, week=10, resets=None):
     r = resets or time.time() + 3600
@@ -63,7 +63,73 @@ class Guard(unittest.TestCase):
         out = guard.decide(pre('Workflow', 'w'), data(5, week=96), False)
         self.assertEqual(out['hookSpecificOutput']['permissionDecision'], 'deny')
 
+class Autosave(unittest.TestCase):
+    def setUp(self):
+        self.path = os.path.join(tempfile.mkdtemp(dir=TMP), 't.jsonl')
+        self.sid = os.path.basename(os.path.dirname(self.path))
+        self.add(type='user', message={'content': 'use SQLite, not Postgres'})
+
+    def add(self, **entry):
+        with open(self.path, 'a') as f:
+            f.write(json.dumps(entry) + '\n')
+
+    def reply(self, tokens, *blocks):
+        self.add(type='assistant', message={'model': 'claude-x', 'content': list(blocks),
+                                            'usage': {'input_tokens': 5, 'cache_read_input_tokens': tokens - 5}})
+
+    def save(self, tokens):
+        self.reply(tokens, {'type': 'tool_use', 'id': 'toolu_1', 'name': 'Agent', 'input': {'description': 'Save: SQLite'}})
+
+    def asks(self, event='PostToolUse', env=None, **more):
+        hook = dict(hook_event_name=event, session_id=self.sid, transcript_path=self.path, **more)
+        return bool(autosave.decide(hook, env or {}))
+
+    def test_nothing_happens_below_the_first_threshold(self):
+        self.reply(349_000)
+        self.assertEqual([self.asks(), self.asks('Stop')], [False] * 2)
+
+    def test_it_asks_once_at_each_threshold(self):
+        self.reply(351_000)
+        self.assertEqual([self.asks(), self.asks(), self.asks('Stop')], [True, False, False])
+        self.reply(391_000)
+        self.assertEqual([self.asks('Stop'), self.asks()], [True, False])
+
+    def test_the_reminder_needs_something_new(self):
+        self.reply(351_000), self.asks(), self.save(352_000), self.reply(391_000)
+        self.assertFalse(self.asks())
+        self.add(type='user', message={'content': 'drop the CSV export'})
+        self.reply(392_000)
+        self.assertEqual([self.asks(), self.asks()], [True, False])
+
+    def test_a_compaction_starts_it_over(self):
+        self.reply(391_000), self.asks(), self.add(type='system', subtype='compact_boundary')
+        self.assertFalse(self.asks())
+        self.reply(351_000)
+        self.assertTrue(self.asks())
+
+    def test_it_leaves_workers_and_queued_runs_alone(self):
+        self.reply(395_000)
+        self.assertFalse(self.asks(agent_id='w1'))
+        self.assertFalse(self.asks(env={'CLAUDE_UNATTENDED': '1'}))
+
+
 class Route(unittest.TestCase):
+    def test_quick_lifts_the_limit_for_one_prompt(self):
+        opus = self.transcript('claude-opus-5-5')
+        def prompt(text):
+            route.decide({'hook_event_name': 'UserPromptSubmit', 'session_id': 'quick', 'prompt': text})
+        def refused(tool, **args):
+            return bool(route.decide(pre(tool, 'quick', tool_input=args, transcript_path=opus)))
+        self.assertTrue(refused('Bash'))
+        prompt('/quick what is in README.md?')
+        self.assertEqual([refused(t) for t in ('Bash', 'Read', 'Edit', 'WebSearch')], [False] * 4)
+        self.assertTrue(refused('Agent', subagent_type='worker-haiku', prompt='x', description='Look'))
+        self.assertFalse(refused('Agent', subagent_type='worker-haiku', prompt='y', description='Save: x'))
+        prompt('<task-notification>a worker is back</task-notification>')
+        self.assertFalse(refused('Bash'))
+        prompt('/quickly, please')
+        self.assertTrue(refused('Bash'))
+
     def transcript(self, model):
         p = os.path.join(TMP, model + '.jsonl')
         open(p, 'w').write('{"message":{"model":"%s"}}\n' % model)
@@ -1537,13 +1603,15 @@ class Installer(unittest.TestCase):
             hooks = json.load(f)['hooks']
         for event in ('SubagentStart', 'SubagentStop'):
             self.assertIn('route.py', json.dumps(hooks[event]), event)
-        self.assertNotIn('UserPromptSubmit', hooks)
+        self.assertIn('route.py', json.dumps(hooks['UserPromptSubmit']))  # /quick
+        for event in ('PostToolUse', 'Stop'):
+            self.assertIn('autosave.py', json.dumps(hooks[event]), event)
 
     def test_main_session_window_is_400k_and_documented(self):
         out = self.install('--skip-plugins')
-        self.assertIn('autoCompactWindow 400000', out.stdout)
+        self.assertIn('autoCompactWindow 433000', out.stdout)  # it compacts about 33,000 below
         with open(os.path.join(self.cfg, 'settings.json')) as f:
-            self.assertEqual(json.load(f)['autoCompactWindow'], 400000)
+            self.assertEqual(json.load(f)['autoCompactWindow'], 433000)
         with open(os.path.join(ROOT, 'docs', 'HARNESS.md')) as f:
             doc = f.read()
         self.assertIn('main session compacts at 400k', doc)

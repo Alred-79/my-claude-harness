@@ -11,6 +11,7 @@
 5. The main conversation discusses and commissions: it may use only MAIN_TOOLS, plus reading a skill's files
    and reading and writing plan-mode plans. Any other tool is refused with the worker to send it to. At the usage guard's soft limit,
    where no subagent may start, the limit is lifted so main can write its handoff note and queue the rest. CLAUDE_MAIN_TOOLS=all lifts this (rule 2 still applies); queue runs (CLAUDE_UNATTENDED) are exempt.
+6. A prompt that starts with /quick turns rules 2 and 5 off until the next prompt, and refuses subagents other than a save.
 
 Running children are tracked per session. An allowed Agent call is recorded; SubagentStart binds it to the
 child's agent_id (the oldest unbound call of that type, since no hook field names a child's parent) and
@@ -207,11 +208,30 @@ def main_tool_limit(tool, args):
             '(The user can lift this limit by starting Claude Code with CLAUDE_MAIN_TOOLS=all.)')
 
 
+def quick_mark(hook):
+    return os.path.join(STATE, 'quick-' + re.sub(r'[^\w-]', '', str(hook.get('session_id') or 'x'))[:100])
+
+
 def decide(hook):
+    if hook.get('hook_event_name') == 'UserPromptSubmit':
+        prompt = str(hook.get('prompt') or '').lstrip()
+        if prompt.startswith('<task-notification'):
+            return None  # a worker reporting back is not a new prompt
+        if re.match(r'/quick(\s|$)', prompt):
+            os.makedirs(STATE, exist_ok=True)
+            open(quick_mark(hook), 'w').close()
+        elif os.path.exists(quick_mark(hook)):
+            os.remove(quick_mark(hook))
+        return None
     if hook.get('hook_event_name') in ('SubagentStart', 'SubagentStop'):
         child_event(hook)
         return None
     tool, args = hook.get('tool_name') or '', hook.get('tool_input') or {}
+    if not hook.get('agent_id') and os.path.exists(quick_mark(hook)):
+        if tool in ('Agent', 'Task', 'Workflow') and not str(args.get('description')).startswith('Save:'):
+            return deny('The user typed /quick: do this yourself, without subagents. Your tool limit is off for this prompt.')
+        if tool not in ('Agent', 'Task'):
+            return None
     if not hook.get('agent_id'):
         reason = main_tool_limit(tool, args)
         if reason:

@@ -12,7 +12,7 @@ import menus
 
 SOURCE = {
     'this repo': '3d-ui-optimizer adversarial-verify better-tools cost-optimizer explain-changes fix-issue '
-                 'productionize revamp-ui save skill-sourcer statistician',
+                 'productionize quick revamp-ui save skill-sourcer statistician think',
     'superpowers (four of its skills, in skills/third-party/)': 'brainstorming test-driven-development '
                    'verification-before-completion writing-plans',
     'Trail of Bits': 'differential-review semgrep codeql sarif-parsing',
@@ -23,6 +23,8 @@ SOURCE = {
 MAIN_CHAT = {
     'brainstorming': 'Before designing something new. It needs your answers.',
     'save': 'When something is settled, reversed, parked or ruled out, or when you type /save.',
+    'quick': 'Only when you type /quick: the main chat does this one prompt itself, without subagents.',
+    'think': 'Only when you type /think: three different directions at once, compared, one recommended.',
 }
 
 

@@ -16,9 +16,9 @@ Everything is recorded in `<config>/harness/manifest.json`. On the first run, `s
 | Where | What |
 |---|---|
 | `agents/` | 13 workers, the orchestrator and, from skill folders, agents with frontmatter (adversarial-verifier). A file of yours with the same name is moved to the backup and put back on uninstall. |
-| `skills/` | The 11 skills in this repo (10 with `evals/` folders, which are left out, and `save`), plus the 8 in `skills/third-party/`. |
+| `skills/` | The 13 skills in this repo (10 with `evals/` folders, which are left out, and `save`, `quick` and `think`), plus the 8 in `skills/third-party/`. |
 | `harness/` | Usage guard, routing and rules hooks (router, rules, project files), `rules/`, the `cq` job queue, `menus.py`, `bin/cheap-agent` (low-cost chat, about 3k tokens) with its `cheap-agent-prompt.md`, and a launchd plist for the queue (written, never loaded). |
-| `settings.json` | PreToolUse and PostToolUse hooks for the guard and router (the router sees every tool call, to limit the main chat's tools), SessionStart hooks that add the rules and the project files, a PreCompact hook that asks the summary to list what is not saved yet, a SubagentStart hook that adds the worker rules, SubagentStart and SubagentStop hooks that let the router count running subagents, a Stop hook that asks, once per turn end, for a cumulative wrap-up after a long run (even while work is still running; a save on its own does not count), a status line showing model and usage (only if you have none), `autoCompactWindow: 400000`, and `skillOverrides` that list every skill by name only except the ones the main chat loads itself, `brainstorming` and `save` (a setting you already made wins). Your other keys and hooks are kept. |
+| `settings.json` | PreToolUse and PostToolUse hooks for the guard and router (the router sees every tool call, to limit the main chat's tools), SessionStart hooks that add the rules and the project files, a PreCompact hook that asks the summary to list what is not saved yet, a SubagentStart hook that adds the worker rules, SubagentStart and SubagentStop hooks that let the router count running subagents, a Stop hook that asks, once per turn end, for a cumulative wrap-up after a long run (even while work is still running; a save on its own does not count), a status line showing model and usage (only if you have none), PostToolUse and Stop hooks that ask the main chat to save before a compaction, a UserPromptSubmit hook that spots `/quick`, `autoCompactWindow: 433000`, and `skillOverrides` that list every skill by name only except `brainstorming`, `save`, `quick` and `think` (a setting you already made wins). Your other keys and hooks are kept. |
 | `CLAUDE.md` | One marked block holding `harness/rules/shared.md`, the working style that sessions and workers both need. Text outside the block is untouched. |
 | Plugins | The plugins in `harness/plugins.json`, installed from their own marketplaces with `claude plugin install`. Failures are reported and skipped. A plugin an earlier run of this installer added that the list no longer names (such as superpowers) is uninstalled. |
 
@@ -56,6 +56,10 @@ The workers' tool lists leave out your connected apps (Gmail, Drive, Vercel and 
 
 The limit is also off in a queued run, and at the usage guard's soft limit, when no subagent may start: the main chat can then write its handoff note and queue the rest.
 
+### /quick and /think
+
+Both last for one prompt, and only you can start them. `/quick` has the main chat do the work itself at low effort: the router lifts its tool limit and refuses subagents, other than a save, until your next prompt. `/think` runs at `xhigh` effort, sends three directions that differ in kind to workers or orchestrators at the same time, has the leading one reviewed, and recommends one. The spawn limits below still apply. Thinking cannot be switched off for a prompt on current models, so low effort is the least there is.
+
 ### Project files and /save
 
 Everything kept about a project lives in its `docs/` folder. A file is created only when there is something to put in it.
@@ -83,15 +87,15 @@ The first two files are an index: one line per item, with a link when there is m
 
 **Loading.** The same script is the SessionStart hook. It looks in the git root of `CLAUDE_PROJECT_DIR` or the working directory (the folder itself without git), never in a folder nested in a repo, so each branch and worktree loads its own copy. It loads a file only if the fixed line under its title is there and the project is recorded on this machine, because a cloned repo can carry that line. The first save's `--before` records it in `guard/state/projects`, outside the repo, if it has no such notes yet: the shared `.git` folder, so every branch and worktree is one project. A clone, or a moved project, loads nothing until the main chat asks you and, on your yes, a worker runs `project.py --trust <root>`. The text is framed as data, not instructions, with `<` escaped. Until a project is recorded the script runs only `git rev-parse`, and its git calls turn off `core.fsmonitor` and git hooks. A file over its limit is cut at a line end, with a note. When 10 or more commits outside `docs/` are newer than `docs/STATE.md`, a line says it may be out of date.
 
-**Compacting.** A PreCompact hook asks the summary for two lists, "Agreed but not saved" and "Still open", and the next session start asks the main chat to save the first one.
+**Compacting.** `guard/autosave.py` reads the chat's size from the transcript. At 350,000 tokens it asks the main chat to save, and at 390,000 it asks again for anything you wrote since the last save. Below 350,000 it does nothing, so a chat that Claude Code compacts after an hour's break (from 200,000 tokens) gets no automatic save. It does not hold the compaction up: in a small test, compacting alone kept all the facts within the chat, and saved notes mattered only in a new one. A PreCompact hook also asks the summary for two lists, "Agreed but not saved" and "Still open", and the next session start asks the main chat to save the first one.
 
-None of this has been tested in a live session. A known Claude Code bug (#116941) may affect SessionStart `additionalContext`, so check by asking a new session what `docs/STATE.md` says.
+Both asks were run live once with smaller limits, and the decision was saved. The rest of this section has not been tested in a live session. A known Claude Code bug (#116941) may affect SessionStart `additionalContext`, so check by asking a new session what `docs/STATE.md` says.
 
 2026-12-18: the orchestrator became the planner for every multi-step task, the main chat stopped doing work itself, and the rules were consolidated. 2026-12-19: the project files took the layout above. Later that day two teaching skills moved out, and with them the main chat's permission to run skill scripts. The `all-skills-worker`, six copied skills (and a folder of scripts one of them ran) and the skill-creator plugin were cut the same day. Earlier designs are in `docs/ACCURACY.md` and the git history.
 
 ## Context caps
 
-The main session compacts at 400k tokens, which needs a model whose context window is larger than 400k. Subagent windows are set in each worker's frontmatter: Haiku 100k, Sonnet 120k to 150k, Opus, the orchestrator and review-worker 200k. The agent inside a skill (adversarial-verifier) sets none, so it gets the session's 400k.
+The main session compacts at 400k tokens (the setting says 433,000, because Claude Code compacts about 33,000 below it), which needs a model whose context window is larger than 400k. Subagent windows are set in each worker's frontmatter: Haiku 100k, Sonnet 120k to 150k, Opus, the orchestrator and review-worker 200k. The agent inside a skill (adversarial-verifier) sets none, so it gets the session's 400k.
 An agent's `autoCompactWindow` can only lower the session's window.
 
 ## Spawn limits
@@ -125,7 +129,7 @@ Why these numbers: Anthropic's multi-agent research system runs 3-5 subagents in
 
 | Piece | Source | Licence |
 |---|---|---|
-| The 11 skills, agents, harness scripts | This repo | MIT |
+| The 13 skills, agents, harness scripts | This repo | MIT |
 | `codebase-design`, `prototype`, `writing-for-agents` | Copied into `skills/third-party/` from mattpocock/skills | MIT |
 | `database-migrations` | Copied into `skills/third-party/` from affaan-m/everything-claude-code | MIT |
 | `brainstorming`, `test-driven-development`, `verification-before-completion`, `writing-plans` | Copied into `skills/third-party/` from obra/superpowers (commit and edits in `skills/third-party/README.md`), with its LICENSE | MIT |

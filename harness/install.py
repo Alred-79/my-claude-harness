@@ -25,11 +25,12 @@ import menus  # noqa: E402
 BEGIN = '<!-- coding-harness:begin (managed by mySkillsPublic install.py; edits inside are replaced) -->'
 END = '<!-- coding-harness:end -->'
 ABSENT = '__absent__'
-MAIN_WINDOW = 400000
+MAIN_WINDOW = 433000  # Claude Code compacts about 33,000 below this, so at about 400,000
 # The only skills the main chat loads itself (rules/main.md), so the only ones whose description it needs. The rest are
 # listed by name only: it names them in a brief and the worker reads them by path. /<name> still runs any of them.
-MAIN_SKILLS = {'brainstorming', 'save'}
-GUARD_FILES = ['guard.py', 'route.py', 'context.py', 'project.py', 'wrapup.py', 'usage.py', 'statusline.py', 'cq', 'tests.py']
+# /quick and /think are only ever typed by the user, so they need no card.
+MAIN_SKILLS = {'brainstorming', 'save', 'quick', 'think'}
+GUARD_FILES = ['guard.py', 'route.py', 'context.py', 'project.py', 'wrapup.py', 'autosave.py', 'usage.py', 'statusline.py', 'cq', 'tests.py']
 RULE_FILES = ['shared.md', 'main.md', 'routing.md', 'subagent.md']
 # Left by earlier versions: one rules file, the main rules' old name, the orchestrator launcher,
 # the skill cards as one file.
@@ -182,14 +183,16 @@ class Install:
         context = {'type': 'command', 'command': self.hook_cmd('context.py'), 'timeout': 15}
         project = {'type': 'command', 'command': self.hook_cmd('project.py'), 'timeout': 15}
         wrapup = {'type': 'command', 'command': self.hook_cmd('wrapup.py'), 'timeout': 15}
+        autosave = {'type': 'command', 'command': self.hook_cmd('autosave.py'), 'timeout': 15}
         return {'PreToolUse': [{'matcher': '*', 'hooks': [guard]},
                                {'matcher': '*', 'hooks': [route]}],  # every tool: route.py limits the main chat's tools
-                'PostToolUse': [{'matcher': '*', 'hooks': [guard]}],
+                'PostToolUse': [{'matcher': '*', 'hooks': [guard, autosave]}],
+                'UserPromptSubmit': [{'hooks': [route]}],
                 'SessionStart': [{'hooks': [context]}, {'hooks': [project]}],
                 'PreCompact': [{'hooks': [project]}],
                 'SubagentStart': [{'hooks': [context, route]}],
                 'SubagentStop': [{'hooks': [route]}],
-                'Stop': [{'hooks': [wrapup]}]}
+                'Stop': [{'hooks': [autosave, wrapup]}]}
 
     # ---- steps
     def files(self):
