@@ -3439,6 +3439,53 @@ class Wrapup(unittest.TestCase):
         self.assertIsNotNone(self.stop(built + [agent('Save: typed entry'), agent('Build more')]))
         self.assertIsNotNone(self.stop(built + [self.calls('Bash')]))
 
+    def test_a_save_turn_ends_on_the_saves_own_output_even_in_a_run_that_needs_a_wrapup(self):
+        def agent(what):
+            return {'type': 'assistant', 'message': {'content': [
+                {'type': 'tool_use', 'name': 'Agent', 'input': {'description': what}}]}}
+        say = lambda text: {'type': 'assistant', 'message': {'content': [{'type': 'text', 'text': text}]}}
+        typed = lambda text: dict(self.PROMPT, message={'content': text})
+        done = lambda what: {'type': 'user', 'origin': {'kind': 'task-notification'}, 'message': {
+            'content': f'<task-notification>\n<summary>Agent "{what}" finished</summary>'}}
+        listed = 'Saving needs your yes.\n\nDecided\n1. Postgres. Why: joins. You said: "use Postgres"\n\nAnswer yes.'
+        running = [{'type': 'local_agent', 'status': 'running'}]
+        build = [dict(self.PROMPT, uuid='a'), agent('Build it')]  # still running, so every turn below is in its run
+        self.assertEqual(self.stop(build, session_id='w1', background_tasks=running)['decision'], 'block')
+        turns = {
+            'typed /save': [typed('<command-message>save</command-message>\n<command-name>/save</command-name>'),
+                            self.calls('Skill'), say('Nothing new to save.')],
+            'answered the list': [say(listed), typed('explain 1'), say('Postgres because the reports join tables.')],
+            'edited the list': [say(listed), typed('2 yes, make 1 say MySQL'), self.calls('Skill'), agent('Save: revise')],
+            'said yes to the list': [say(listed), typed('yes'), agent('Save: apply')],
+            'typed /compact yes': [typed('<command-name>/compact</command-name>\n<command-args>yes</command-args>')],
+            'a save worker returned in the turn': [typed('save the database choice'), self.calls('Skill'),
+                                                   agent('Save: apply'), say('Saved: database choice (abc1234)')],
+            'a save worker returned': [agent('Save: apply'), done('Save: apply'), say('Saved: database choice (abc1234)')],
+            'a save list shown': [typed('what would a save hold now?'), self.calls('Skill'), agent('Save: prepare'),
+                                  self.REPORT, say(listed)],
+        }
+        for case, turn in turns.items():
+            self.assertIsNone(self.stop(build + turn, session_id='w1', background_tasks=running,
+                                        last_assistant_message=self.load(build + turn)), case)
+        not_saves = {
+            'other workers': [typed('now build the login page'), agent('Build login')],
+            'a save beside other work': [typed('<command-name>/save</command-name>'), agent('Save: x'), agent('Build login')],
+            'list answered with more work': [say(listed), typed('yes, and fix 2 bugs'), agent('Save: apply'), agent('Fix bugs')],
+            'a reply after the list': [say(listed), typed('what is next on the plan?'), say('The login page.')],
+            'another worker returned': [done('Build it'), say('Built it.')],
+        }
+        for case, turn in not_saves.items():
+            self.assertIsNotNone(self.stop(build + turn, session_id='w1', background_tasks=running,
+                                           last_assistant_message=self.load(build + turn)), case)
+        self.assertIsNone(self.stop(build + turns['edited the list'], session_id='w1'))  # nothing running: the run ends
+        self.assertFalse([f for f in os.listdir(wrapup.STATE) if f.startswith('wrapup-w1')])
+
+    @staticmethod
+    def load(entries):
+        """The last text the main chat wrote, as the Stop hook is given it."""
+        texts = [b['text'] for e in entries if e['type'] == 'assistant' for b in e['message']['content'] if b['type'] == 'text']
+        return texts[-1] if texts and entries[-1]['type'] == 'assistant' and entries[-1]['message']['content'][-1]['type'] == 'text' else ''
+
     def test_silent_in_a_queued_run_so_it_ends_on_its_status_line(self):
         run = [self.PROMPT, self.calls('Agent')]
         self.assertIsNotNone(self.stop(run))

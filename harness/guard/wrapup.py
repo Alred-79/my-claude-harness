@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""Stop hook: after a run with subagents or many steps, every turn end gets a wrap-up, even while work is still running.
+"""Stop hook: after a run with subagents or many steps, every turn end but a save's gets a wrap-up, even while work is
+still running.
 
 Each wrap-up is cumulative and replaces the one before: it covers the run from its first request to now. The run
 starts at the user's last prompt, or at an earlier prompt whose work was still going when the later one was sent;
@@ -70,6 +71,52 @@ def typed_meanwhile(entry):
 def is_save(block):
     """The worker the `save` skill sends. A save on its own needs no wrap-up."""
     return str((block.get('input') or {}).get('description', '')).startswith('Save:')
+
+
+# A list the save worker returned: a group of the list, then its first numbered item.
+SAVE_LIST = re.compile(r'(?m)^[\s#*_>]*(Needs your call|Decided|Specs|Dropped|For later)[*_:]*\s*\n[\s*_>]*\d+[.)] ')
+ANSWER = re.compile(r'(?i)^\W*(yes|no|ok|okay|sure|approve|deny|drop|explain)\b|\b\d{1,2}\b')
+
+
+def is_save_turn(transcript, last_message):
+    """Whether this turn is a save's, which ends on the save's own output instead of a wrap-up: the user typed /save or
+    /compact yes, or answered a save list shown just before, or a save worker returned, or the turn shows a save list.
+    A turn that also started another worker or made many tool calls is not one."""
+    with open(transcript, errors='replace') as f:
+        lines = f.readlines()
+    calls, last_call, start, before = 0, None, None, ''
+    for line in reversed(lines):  # from the end back to what started this turn, then the turn before for its list
+        try:
+            entry = json.loads(line)
+        except ValueError:
+            continue
+        content = (entry.get('message') or {}).get('content')
+        if entry.get('isSidechain'):
+            continue
+        if entry.get('type') == 'assistant':
+            for block in reversed(content if isinstance(content, list) else []):
+                if not isinstance(block, dict):
+                    continue
+                if start is None and block.get('type') == 'tool_use':
+                    last_call, calls = last_call or block, calls + 1
+                    if block.get('name') in ('Agent', 'Task') and not is_save(block) or calls >= MANY_CALLS:
+                        return False
+                elif start is not None and block.get('type') == 'text':
+                    before = (block.get('text') or '') + '\n' + before
+        elif entry.get('type') == 'user' and (is_prompt(entry) or text_of(content).startswith('<task-notification')):
+            if start is not None:
+                break
+            start = entry
+            if not is_prompt(entry) or not ANSWER.search(text_of(content)):
+                break
+    if start is None:
+        return False
+    said = text_of(start['message'].get('content'))
+    command = ' '.join(re.sub('<[^>]*>', ' ', said).split())  # `<command-name>/save</command-name>` and the like
+    return bool(re.match(r'(?i)(save )?/save\b', command) or re.fullmatch(r'(?i)(compact )?/compact( compact)? yes ?[.!]?', command)
+                or said.startswith('<task-notification') and 'Agent "Save:' in said
+                or last_call and is_save(last_call)
+                or SAVE_LIST.search(before) or SAVE_LIST.search(last_message or ''))
 
 
 def run_size(transcript, since=None):
@@ -157,6 +204,8 @@ def decide(data):
         return None
     if (not agents and calls < MANY_CALLS) or fresh == 0:  # nothing, or only a save, since the last wrap-up
         return None
+    if is_save_turn(data['transcript_path'], data.get('last_assistant_message')):
+        return None  # a save ends on its own output; the next turn's wrap-up covers the run
     reason = ASK + ' ' + wrapup_rule() + (RUNNING.format(n=len(live) or 1) if running else '')
     if len(requests) > 1:
         reason += EVERY + ''.join(f'\n- {r[:100]}' for r in requests[-12:])

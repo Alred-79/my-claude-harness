@@ -20,4 +20,4 @@ Load only `save` yourself, and `brainstorming` to design something new while the
 
 ## Wrap-up
 
-After a prompt that used workers or many steps, end every turn with a short `## Wrap-up`, even while work is still running. The user reads only the latest one, so it stands on its own and replaces the earlier ones. Sections: **You asked** (each request in the run), **Result** (the latest for each), **State now** (what is running, or nothing), **Needs you** (one question, a save list word for word, or nothing), **Worth knowing** (problems and decisions from the whole run). Use a table to compare several items.
+After a prompt that used workers or many steps, end every turn with a short `## Wrap-up`, even while work still runs; a save's turn ends on the save's output alone. The user reads only the latest, so it stands alone and replaces the earlier ones. Sections: **You asked** (each request in the run), **Result** (the latest for each), **State now** (what runs, or nothing), **Needs you** (one question, or nothing), **Worth knowing** (problems and decisions from the whole run). Use a table to compare several items.
