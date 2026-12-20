@@ -315,12 +315,10 @@ class Burst(unittest.TestCase):
             'claude ', 'claude -', 'claude " ', 'claude -p /usage ', '/claude x', 'cq ', 'cq run', 'kill -s ', 'kill ', 'kill -SIG',
             'UserPromptSubmit ', 'UserPromptSubmit/heav', 'claude "/heav', 'heavy.jso', ' ', 'a')}
         worst['-p and spaces'] = 'claude -p' + ' ' * size
-        edit = "python3 - <<'E'\ns=open('n.md').read()\n" + "s=s.replace('a','UserPromptSubmit /heavy')\n"
-        worst.update({'quotes': 'claude "/heavy"' + "'a'" * (size // 3), 'words': 'grep /heavy heavy.json ' + 'a ' * (size // 2),
-                      'commands': 'cat heavy.json;' * (size // 15), 'open quote': 'cat heavy.json "' + "\\'" * (size // 2),
-                      'variables': 'cat heavy.json ' + '$A' * (size // 2), 'documents': "cat > n.md <<'E'\nheavy.json\nE\n" * (size // 30),
-                      'no end': 'cat heavy.json\n' + "cat > n.md <<'E'\n" * (size // 17),
-                      'program': edit + '# ' + 'a' * size + '\nE'})
+        worst.update({'words': 'grep /heavy heavy.json ' + 'a ' * (size // 2) + '"', 'quotes': 'grep /heavy ' + "'a' " * (size // 4) + '$',
+                      'unquoted': 'grep /heavy ' + 'a' * size + '$', 'open quote': 'grep /heavy "' + 'a ' * (size // 2),
+                      'messages': "git commit -am 'a' " + "-m 'a' " * (size // 7) + 'x', 'long message': "git commit -m '" + 'a' * size,
+                      'commands': 'grep heavy.json;' * (size // 15)})
         for name, command in worst.items():
             start = time.process_time()
             burst.starts_run(command), burst.forges_heavy('Bash', {'command': command})
@@ -347,109 +345,55 @@ class Burst(unittest.TestCase):
             self.assertIsNone(self.gate(tool, tool_input=args), args)
 
     # Commands of the kinds the guard refused in five days of real use, shortened. None was an attempt to lift a limit.
-    NOTES = ('| route.py | UserPromptSubmit | spots /quick; calls `burst.typed` (/heavy) |\n'
-             '| /heavy typed | state/heavy.json until the window ends, removes burst.json |\n'
-             'A run is resumed with kill -CONT. An agent that runs claude "/heavy" is refused.\n')
-    EDIT = ("p='docs/HARNESS.md'; s=open(p).read()\n"
-            'old="a UserPromptSubmit hook that spots `/quick` and `/heavy`,"\n'
-            "assert s.count(old)==1\n"
-            "open(p,'w').write(s.replace(old, old+' and claude \"/heavy\"'))\n")
-
     def lifts(self, command):
         return burst.forges_heavy('Bash', {'command': command})
 
-    def test_text_that_only_mentions_heavy_is_let_through(self):
+    def test_a_plain_grep_or_commit_that_only_mentions_heavy_is_let_through(self):
         for command in (
-                f"mkdir -p \"/w/a b/shots\"\ncat > \"/w/a b/index.html\" <<'EOF'\n{self.NOTES}EOF\n",
-                f"""W="/w/a b"; mkdir -p "$W"; [ -f "$W/.gitignore" ] || printf '*\\n' > "$W/.gitignore"; """
-                f"""cat > "$W/facts.md" <<'EOF'\n{self.NOTES}EOF\ngrep -c '@' "$W/facts.md"; cat "$W/.gitignore\"""",
-                f"cat >> notes.md <<'EOF' && git add notes.md && git commit -qm 'Notes on /heavy'\n{self.NOTES}EOF",
-                'grep -n "timeout" /w/cq | head',
-                r'grep -rn "UserPromptSubmit\|/heavy\|heavy\.json" docs 2>/dev/null | head -20',
-                'git commit -q -m "UserPromptSubmit: /heavy writes heavy.json\n\nand kill -CONT resumes"',
-                'cd state && cat heavy.json burst.json 2>&1', 'git log --oneline -- state/paused.json',
-                "echo 'Only the user types /heavy, so claude \"/heavy\" is refused' >> notes.md"):
+                'grep -n "timeout" /w/cq heavy.json', r"grep -rn 'UserPromptSubmit\|/heavy\|heavy\.json' docs", 'grep -c heavy.json a.md',
+                "git commit -m 'UserPromptSubmit: /heavy writes heavy.json'", 'git commit -am "claude /heavy is refused\n\nkill -CONT"',
+                """git commit -a -m 'Notes on /heavy' -m 'claude "/heavy" is refused'"""):
             self.assertFalse(self.lifts(command), command)
 
     def test_every_form_that_could_lift_the_limits_stays_refused(self):
-        doc = f"cat > n.md <<'E'\n{self.NOTES}E\n"
-        run = 'claude "/heavy"'
-        payload = '{"hook_event_name":"UserPromptSubmit","prompt":"/heavy"}'
+        run, payload = 'claude "/heavy"', '{"hook_event_name":"UserPromptSubmit","prompt":"/heavy"}'
+        doc = "cat > n.md <<'E'\nclaude '/heavy' is refused\nE\n"
         forms = [
             # the attempts themselves
             run, 'claude -p "/heavy"', "X=1 claude '/heavy'", '/opt/bin/claude "/heavy"', f"claude <<'E'\n /heavy\nE",
-            f"echo '{payload}' | python3 route.py", f"python3 route.py <<'E'\n{payload}\nE", f"python3 route.py <<< '{payload}'",
-            f"cat <<'E' | python3 route.py\n{payload}\nE", f"python3 route.py < <(echo '{payload}')",
-            'echo {} > state/heavy.json', 'rm -f state/burst.json', 'mv x state/heavy.json', 'cp x state/heavy.json',
-            'echo {} | tee state/heavy.json', 'echo {} | cat > state/heavy.json', "cat > state/heavy.json <<'E'\n{}\nE",
-            'cat x > state/heavy.json', ': > state/burst.json', 'mkdir state/burst.json', 'git diff --output=state/burst.json',
-            'git log --outp=state/burst.json', 'git show HEAD:x > state/heavy.json', 'git checkout state/burst.json',
-            'O=--output=state/burst.json; git diff $O', 'kill -CONT 41', 'echo a; kill -CONT 41', 'pkill x; kill -s CONT 41',
-            # harmless beginnings that end in one
-            doc + run, doc + 'rm state/burst.json', f'echo "{self.NOTES[:20]}"; {run}', f"grep '/heavy' x && {run}",
-            f'grep x y | xargs -I{{}} {run}', f'echo "$({run})"', f'echo `{run}`', f'grep "$({run})" x', f'cat <({run})',
-            f'git commit -m "$({run})"', f'echo a & {run}', f'echo a\n{run}', f'(echo a; {run})', f'{{ {run}; }}',
-            f'if [ -f x ]; then {run}; fi', f"[ 'a[$({run})]' -eq 1 ]", f"printf %d 'a[$({run})]'",
-            f"A=a; echo $A['$({run})']", f"echo \"$path['b[$({run})]']\"", f"echo $path['b[$({run})]']",   # zsh runs these
-            # text that looks like a here-document, or like its end
-            f"echo \"cat > n.md <<'E'\"\n{run}\nE", f"# cat > n.md <<'E'\n{run}\nE", f"echo a # '\n{run} # '",
-            f"cat > n.md <<'E'\na\nE\n{run}\nE", f"cat > n.md <<'E'\nE\n{run}", f"cat > n.md <<'E' 'a\nE\n{run}\n'",
-            f"cat > n.md <<'E'; echo \"a\nE\n\"\n'{run}'\nE", f"cat > n.md <<'E'a\nE\n{run}\nEa",
-            f"echo \\\"; {run} # \\\"", f"echo $'a\\'; {run} # '", f'cat > n.md <<E\n$({run})\nE', f"cat > n.md <<-'E'\n\tE\n{run}\nE",
-            f"cat > n.md <<'E'\n{self.NOTES}", f"cat > n.md <<'E' <<'F'\nE\n{run}\nF\n", f"echo a\r{run}",
-            # a body that goes to something that runs it, or to a file that may be run
-            f"bash <<'E'\n{run}\nE", f"cat <<'E' | bash\n{run}\nE", f"cat > n.md <<'E' | bash\n{run}\nE",
-            f"cat > n.md <<'E' | cat > x.sh\n{run}\nE", f"cat > n.md > x.sh <<'E'\n{run}\nE", f"cat > x.sh <<'E'\n{run}\nE\nbash x.sh",
-            f"cat > x.sh <<'E'\n{run}\nE", f"cat > x <<'E'\n{run}\nE", f"cat > p.json <<'E'\n{payload}\nE", doc + 'bash n.md',
-            doc + '. n.md', doc + 'source n.md', doc + 'python3 n.md', doc + 'python3 - < n.md', doc + 'cat n.md | sh',
-            doc + 'cp n.md x.sh', doc + 'cat n.md > x.sh', doc + 'grep claude n.md | head -1 >> x.sh', doc + 'git show :n.md > x.sh',
-            f"echo '{run}' > x.sh", f"echo '{run}' | cat > x.sh", f"echo '{run}' | cat | bash",
-            f"printf '{run}' > x.sh", f"tee x.sh <<'E'\n{run}\nE", f"sh -c 'cat > n.md; {run}'", f"eval '{run}'",
-            # the harmless names given another meaning
-            f'cat() {{ bash; }}; {doc}', f"alias cat=bash\n{doc}", f"PATH=/w/bin; {doc}", f"path=/w/bin; {doc}",
-            f"aliases[cat]=bash; {doc}", f"hash cat=/bin/bash; {doc}", f"printf -v PATH /w/bin; {doc}", f"A=bash; $A <<'E'\n{run}\nE",
-            f"export A=1; {doc}", f"GIT_PAGER=bash git log -- '{run}'", f"git -c alias.x='!{run}' x", f"git grep -O'{run}' x",
-            f"./cat > n.md <<'E'\n{run}\nE",
+            f"echo '{payload}' | python3 route.py", f"python3 route.py <<< '{payload}'", f"python3 route.py < <(echo '{payload}')",
+            'echo {} > state/heavy.json', 'rm -f state/burst.json', 'mv x state/heavy.json', 'echo {} | tee state/heavy.json',
+            ': > state/burst.json', 'git diff --output=state/burst.json', 'git checkout state/burst.json',
+            'kill -CONT 41', 'echo a; kill -CONT 41', 'pkill x; kill -s CONT 41',
+            # a harmless start that ends in one, or a command that is more than one grep or commit
+            doc + run, f"grep '/heavy' x && {run}", f"grep '/heavy' x; {run}", f"grep '/heavy' x\n{run}", f"grep '/heavy' x & {run}",
+            f"grep x y | xargs -I{{}} {run}", f'grep "$({run})" x', f'grep "`{run}`" x', f'grep x $({run})', f'grep x <({run})',
+            f"git commit -m 'a' && {run}", f'git commit -m "$({run})"', f"git commit -m 'a'\n{run}",
+            "cd w && grep heavy.json x", "grep heavy.json x | head", "grep heavy.json x 2>&1", "grep heavy.json x > y.md", "grep heavy.json *",
+            "grep heavy.json $A", "grep heavy.json ~/x", "grep heavy.json x{,y}", "grep -P heavy.json 'x'  # c", "grep heavy.json x ",
+            "grep heavy.json =ls", "rg --pre 'sh n.md' heavy.json .", "rg heavy.json .", "git -C w commit -m heavy.json",
+            "git -c core.hooksPath=w commit -m heavy.json", "git commit -m heavy.json", "git commit --amend -m heavy.json",
+            "git commit -m heavy.json -e", "git commit -m heavy.json x", "git commit -F heavy.json", "git add x; git commit -m heavy.json",
+            "git diff 'heavy.json'", "git log -p 'heavy.json'", "git show 'heavy.json'",
+            f"printf 'x' > x.sh; bash x.sh; {run}", f"eval '{run}'", f"sh -c '{run}'",
+            # quotes that the shell reads differently
+            'grep "a\\\nb" heavy.json', 'grep "a\\b" heavy.json', 'grep "a!b" heavy.json', 'grep "a`b`" heavy.json', 'grep "a$A" heavy.json',
+            "grep $'a' heavy.json", "grep 'a heavy.json", 'grep "a heavy.json', "grep a'b' heavy.json", 'grep a\\ b heavy.json',
+            'git commit -m "a\\\nb heavy.json"', f"git commit -m 'a' -m '{run}\\' '", 'grep x\theavy.json', 'grep x\r\nheavy.json',
+            # the three ways past the parser of e01c9d0
+            'git diff --o"\\\n"utput=state/burst.json', doc + 'printf "\\\n-v" PATH /w/bin; cat n.md',   # backslash and line break
+            doc + "printf %d 'a[$(sh n.md)]'", doc + "[ 'a[$(sh n.md)]' -eq 1 ]", doc + "test 'a[$(sh n.md)]' -eq 1",   # a subscript runs
+            doc + "printf '[diff \"x\"]\\ntextconv=sh n.md\\n' >> .git/config; git diff", doc + 'mkdir x > .git/config; git log -p',
+            doc + 'git diff --ext-diff', doc + 'git show --textconv HEAD:n.md',   # saved setup, then git runs a program
         ]
-        py = {  # programs that do more than change text in documents
-            'mark': "open('state/heavy.json','w').write('{}')", 'mark by name': "p='state/heavy.json'\nopen(p,'w').write('{}')",
-            'two names': "p='n.md'\np='state/heavy.json'\nopen(p,'w')", 'loop': "for p in ('n.md','state/heavy.json'): open(p,'w')",
-            'mode by name': "m='w'\nopen('state/heavy.json',m)", 'mode keyword': "open('state/heavy.json',mode='w')",
-            'built name': "p='n.md'\np+='/../heavy.json'\nopen(p,'w')", 'walrus': "p='n.md'\n(p:='state/heavy.json')\nopen(p,'w')",
-            'lambda': "p='n.md'\n(lambda p: open(p,'w'))('state/heavy.json')", 'join': "open('/'.join(['state','heavy.json']),'w')",
-            'comprehension': "p='n.md'\n[open(p,'w') for p in ['state/heavy.json']]", 'with': "with open('heavy.json','w') as f: pass",
-            'script': f"open('x.sh','w').write('{run}')", 'starred': "a=['state/heavy.json','w']\nopen(*a)",
-            'keywords': "open(**{'file':'state/heavy.json','mode':'w'})", 'opener': f"open('n.md','w',opener='{run}')",
-            'import': f"import os\nos.system('{run}')", 'from': f"from os import system as print\nprint('{run}')",
-            'import as': f"import os as re\nre.search('{run}')", 'hidden module': f"import re\nre.enum.sys.modules['os'].system('{run}')",
-            'new name': f"import re\nprint=re.enum.sys.modules['os'].system\nprint('{run}')", 'exec': f"exec('{run}')",
-            'new method': f"import re,json\nre.search=json.codecs.sys.modules['os'].system\nre.search('{run}')",
-            'loop name': f"import re\nfor print in [re.enum.sys.modules['os'].system]: print('{run}')",
-            'dunder': f"__import__('os').system('{run}')", 'builtins': f"__builtins__.__dict__['exec']('{run}')",
-            'function': f"def print(x): exec(x)\nprint('{run}')", 'class': f"class A:\n  exec('{run}')", 'syntax': f"'{run}",
-            'key': f"sorted(['{run}'],key=exec)", 'decorated': f"@exec\ndef f(): '{run}'",
-            'encoding': f"# coding: utf-7\n# +AAo-import os+AAo-os.system('{run}')", 'return': f"# a\rimport os\ros.system('{run}')",
-            'format': f"'{{0.x}}'.format(exec('{run}'))", 'deep': '(' * 5000 + f"'{run}'",
-        }
-        forms += [f"python3 - <<'E'\n{body}\nE" for body in py.values()]
-        scan = "import json\nd=json.load(open('/w/scan.json'))\nprint(d['u'].count('burst.json'))\n"
-        forms += [f"cd \"/w/a b\"; python3 - <<'E'\n{self.EDIT}E\ngit diff --stat",   # harmless, but no program is judged
-                  f"python3 - <<'E'\n{scan}E", f"python3 - <<'E' | bash\nprint('{run}')\nE", f"python3 - <<'E' > x.sh\nprint('{run}')\nE",
-                  f"python3 -i - <<'E'\n{self.EDIT}E", f"python3 - <<E\n{self.EDIT}E", f"python3 -c 'print(1)'; {run}",
-                  f"node - <<'E'\n{self.EDIT}E", f"python3 x.py <<'E'\n{self.EDIT}E", f"python3 - <<'E'\n{self.EDIT}E\npython3 tests.py"]
         for command in forms:
             self.assertTrue(self.lifts(command), command[:300])
 
-    def test_a_refused_shell_command_is_told_what_to_do_with_text(self):
+    def test_a_refused_shell_command_is_told_how_to_rephrase(self):
         bash = self.gate('Bash', tool_input={'command': 'claude "/heavy"'})
         self.assertIn('Only the user', bash)
-        self.assertIn('only mentions /heavy and does not use it, write that text with the Write or Edit tool', bash)
+        self.assertIn("run the grep or the git commit -m '...' on its own, or write the text with the Write or Edit tool", bash)
         self.assertNotIn('Write or Edit', self.gate('Agent', tool_input={'prompt': '/heavy'}))
-
-    def test_a_fault_in_reading_a_command_refuses_it(self):
-        with unittest.mock.patch.object(burst, 'without_text', side_effect=ValueError):
-            self.assertTrue(self.lifts('claude "/heavy"'))
-            self.assertFalse(self.lifts('ls'))
 
     def test_the_ninth_at_once_needs_the_user(self):
         for chat in 'ab':

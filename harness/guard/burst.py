@@ -404,95 +404,11 @@ def types_heavy(command):
                        for m in re.finditer(r'\bclaude["\']?(\s[^;|&]*)', command)))
 
 
-def lifts(command):
-    return bool(types_heavy(command)
-                or re.search(r'\b(heavy|burst|paused)\.json\b', command)
-                or re.search(r'\bkill\s+(-s\s*)?-?(SIG)?(CONT|18|19)\b', command))
-
-
-# Text in a shell command that only mentions these things, such as notes about this guard. The lists name what is known to
-# be harmless. A command with anything else in it is judged as a whole, so a form nobody thought of stays refused.
-
-READERS = {'cat', 'echo', 'grep', 'head', 'ls', 'tail', 'wc'}   # can only print
-SETUP = {'cd', 'mkdir', 'printf', 'test', '['}   # may stand beside them, but are not left out
-GIT = {'add', 'commit', 'diff', 'log', 'show', 'status'}
-DOCUMENT = re.compile(r'\.(md|html)["\']?$')   # what nobody runs
-# One shell word. A variable only in double quotes, and without a subscript: zsh runs a $(...) it finds in one, quoted or not.
-_PIECE = r"""'[^']*'|"(?:[^"\\$`]|\\[\s\S]|\$[A-Za-z_]\w*(?![\w\[]))*"|[^\s'"\\$`;&|<>(){}#!]"""
-_WORD = rf'(?:{_PIECE})(?:{_PIECE}|#)*'
-TOKEN = re.compile(rf"""[ \t]*(?:(?:2>&1|>&2)(?![^\s;|])|[12]?>>?[ \t]*(?P<file>{_WORD})"""
-                   rf"""|<<[ \t]*(?P<q>['"])(?P<end>\w+)(?P=q)(?![^\s;|&>])|(?P<sep>&&|\|\||[;|\n])|(?P<word>{_WORD}))""")
-
-
-def parse(command):
-    """The pipelines of a command, each a list of simple commands, or None for shell syntax beyond the plainest."""
-    command, at, found, line, here = command.rstrip(' \t'), 0, [], [], None
-    now = {'words': [], 'files': [], 'body': None, 'start': 0}
-    for _ in range(5000):
-        ended = at >= len(command)
-        token = None if ended else TOKEN.match(command, at)
-        if not ended and not token:
-            return None
-        if ended or token['sep']:
-            if line and not now['words']:
-                return None   # a pipe that goes on in the next line
-            line.append(dict(now, stop=at))
-            if ended:
-                return None if here else found + [line]
-            if token['sep'] != '|':
-                found.append(line)
-                line = []
-            at = token.end()
-            if here and token['sep'] == '\n':
-                end = re.compile(rf'^{here}$', re.M).search(command, at)
-                if not end:
-                    return None
-                owner = next(c for p in reversed(found) for c in p if c['body'])
-                owner['body'], at, here = (at, end.start()), end.end(), None
-            now = {'words': [], 'files': [], 'body': None, 'start': at}
-            continue
-        if here and (token['end'] or '\n' in token[0]):
-            return None   # two here-documents, or a line break in quotes, on which shells may differ
-        at = token.end()
-        if token['end']:
-            here = now['body'] = token['end']
-        elif token['file'] and token['file'] != '/dev/null':
-            now['files'].append(token['file'])
-        elif token['word']:
-            now['words'].append(token['word'])
-    return None
-
-
-def git_prints(words):
-    """Whether a git command only reads or commits: no --output=file, and nothing that could turn into it."""
-    quoted = r"""'[^']*'|"(?:[^"\\$]|\\[\s\S])*\""""
-    return words[1:2] and words[1] in GIT and not any(
-        re.sub('["\']', '', w).startswith('--ou') or re.search(r'[$*?~[]', re.sub(quoted, '', w)) for w in words[2:])
-
-
-def without_text(command):
-    """The command without the parts that can only be text, or all of it if any part of it is not known to be harmless."""
-    text = []
-    for line in parse(command) or []:
-        saves = not all(DOCUMENT.search(file) for c in line for file in c['files'])
-        for c in line:
-            words, name = c['words'], (c['words'] or [''])[0]
-            if c['body']:
-                start, stop = c['body']
-                if saves or words != ['cat']:
-                    return command
-                text.append((start, stop))
-            elif name in READERS or name == 'git' and git_prints(words):
-                if saves:
-                    return command   # it may copy a document this command wrote
-                text.append((c['start'], c['stop']))
-            elif name == 'printf' and re.match(r'["\']*[-$]', ' '.join(words[1:2])):
-                return command   # printf -v sets a variable, such as PATH
-            elif not (name in SETUP or all(re.match('[A-Z]=', w) for w in words) and (words or not c['files'])):
-                return command
-    for start, stop in sorted(text, reverse=True):
-        command = command[:start] + ' ' + command[stop:]
-    return command
+# Text that only mentions these things is let through in two forms, matched as a whole and with no shell parser: one grep, or
+# one git commit -m. Words are plain, strings are single-quoted or double-quoted without $ ` \\ !. Nothing else can run a program.
+_ARG = r"""[\w./:,@%+-][\w./:=,@%+-]*|'[^']*'|"[^"$`\\!]*\""""
+_MSG = r"""(?:'[^']*'|"[^"$`\\!]*")"""
+PLAIN = re.compile(rf'grep(?: (?:{_ARG}))*|git commit(?: -a)? -a?m {_MSG}(?: -m {_MSG})*', re.ASCII)
 
 
 def forges_heavy(tool, args):
@@ -502,10 +418,8 @@ def forges_heavy(tool, args):
     """
     if tool == 'Bash':
         command = str(args.get('command'))
-        try:
-            return lifts(command) and lifts(without_text(command))
-        except Exception:   # it looks like an attempt and could not be read
-            return True
+        return bool((types_heavy(command) or re.search(r'\b(heavy|burst|paused)\.json\b', command)
+                     or re.search(r'\bkill\s+(-s\s*)?-?(SIG)?(CONT|18|19)\b', command)) and not PLAIN.fullmatch(command))
     if tool in ('Write', 'Edit', 'NotebookEdit'):
         path = os.path.realpath(os.path.expanduser(str(args.get('file_path') or args.get('notebook_path'))))
         return path.startswith(os.path.realpath(usage.STATE) + os.sep)
@@ -536,8 +450,8 @@ def gate(hook, once):
         return {'hookSpecificOutput': dict(hookEventName=event, **fields)}
 
     if event == 'PreToolUse' and forges_heavy(tool, args):
-        more = (' If the command only mentions /heavy and does not use it, write that text with the Write or Edit tool.'
-                if tool == 'Bash' else '')
+        more = (" If the command only mentions /heavy, run the grep or the git commit -m '...' on its own, or write the text "
+                'with the Write or Edit tool.' if tool == 'Bash' else '')
         return out(permissionDecision='deny', permissionDecisionReason='Only the user can lift the usage limits, by '
                    'typing /heavy themselves. Ask them.' + more)
     if due():
