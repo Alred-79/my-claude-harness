@@ -142,7 +142,11 @@ class Route(unittest.TestCase):
         self.assertTrue(refused('Agent', prompt='no type given'))
         for tool in ('Write', 'Edit', 'Bash'):
             self.assertTrue(refused(tool) and refused(tool, agent='searcher'), tool)
-        self.assertFalse(refused('Write', env='1') or refused('WebSearch', agent='searcher'))
+        for web in ('WebSearch', 'WebFetch'):  # files for the run, the web for the searcher
+            self.assertEqual((refused(web), refused(web, agent='searcher')), (True, False), web)
+        for read in ('Read', 'Grep', 'Glob'):
+            self.assertEqual((refused(read), refused(read, agent='searcher')), (False, True), read)
+        self.assertFalse(refused('Write', env='1', agent='x'))
 
     def transcript(self, model):
         p = os.path.join(TMP, model + '.jsonl')

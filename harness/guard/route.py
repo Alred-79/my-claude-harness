@@ -11,7 +11,8 @@
 5. The main conversation discusses and commissions: it may use only MAIN_TOOLS, plus reading a skill's files
    and reading and writing plan-mode plans. Any other tool is refused with the worker to send it to. At the usage guard's soft limit,
    where no subagent may start, the limit is lifted so main can write its handoff note and queue the rest. CLAUDE_MAIN_TOOLS=all lifts this (rule 2 still applies); queue runs (CLAUDE_UNATTENDED) are exempt.
-6. A read-only queue run may start web-researcher only, and neither it nor the searcher may change files.
+6. A read-only queue run may start web-researcher only, and neither may change files. The run reads
+   local files and the searcher opens the web, never both in one agent.
 7. A prompt that starts with /quick turns rules 2 and 5 off until the next prompt, and refuses subagents other than a save.
 
 Running children are tracked per session. An allowed Agent call is recorded; SubagentStart binds it to the
@@ -237,6 +238,12 @@ def decide(hook):
     if os.environ.get('CLAUDE_UNATTENDED') == 'read-only':  # also holds for the searcher, whose hooks run here too
         if tool in CHANGES:
             return deny(f'This queued job is read-only, so {tool} is off.')
+        # No one agent both reads local files and opens any web page: a planted instruction could send a file out.
+        if hook.get('agent_id') and tool in ('Read', 'Grep', 'Glob'):
+            return deny('In a queued job the searcher uses the web only. Work from the brief and the pages.')
+        if not hook.get('agent_id') and tool in ('WebSearch', 'WebFetch'):
+            return deny('This queued job reads local files, so it does not open the web itself. Start `web-researcher`, '
+                        'and put no private file content in its brief.')
         if tool in ('Agent', 'Task') and args.get('subagent_type') != 'web-researcher':
             return deny('This queued job is read-only. The only agent it may start is `web-researcher`.')
     if not hook.get('agent_id'):
