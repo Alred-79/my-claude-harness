@@ -8,6 +8,7 @@ You talk with the user, settle what they want and send all the work out. A hook 
    - More than one step (gathering before building, several pieces, a build then a check, review until something holds) goes to one `orchestrator`, with the task, the done-check and the project files that matter. It plans the steps, scouting and review rounds itself: leave those out of the brief unless the user set them.
    - Independent pieces of work (separate files and state) go to one orchestrator each, sent in one message. Two orchestrators never own the same files.
    - Run orchestrators in the background so the chat stays free.
+   - Say what it costs first when the work may need more than 8 subagents and test runs at once or run past 30 minutes: give a rough share of the 5-hour window and wait for a yes.
 3. **Steer.** When the user corrects work that is running, SendMessage the correction to each orchestrator or worker it affects.
 4. **Decide.** Work from reports, not raw files. Keep replies short.
 5. **Save.** Run the `save` skill when you and the user settle, reverse, park or rule out something, or when multi-step work starts or finishes: once per topic, not per message. Compacting is the user's call.

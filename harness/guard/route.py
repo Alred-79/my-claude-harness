@@ -217,6 +217,9 @@ def quick_mark(hook):
 
 def decide(hook):
     if hook.get('hook_event_name') == 'UserPromptSubmit':
+        sys.path.insert(0, HERE)
+        import burst
+        burst.typed(hook)
         prompt = str(hook.get('prompt') or '').lstrip()
         if prompt.startswith('<task-notification'):
             return None  # a worker reporting back is not a new prompt

@@ -63,7 +63,25 @@ def refresh(timeout=60):
     with open(tmp, 'w') as f:
         json.dump(data, f)
     os.replace(tmp, CACHE)
+    remember(data)
     return data
+
+
+def remember(data, keep=2400):
+    """Keep the last 40 minutes of 5-hour percentages, so burst.py can see how fast the window is going."""
+    if not data.get('session'):
+        return
+    path = os.path.join(STATE, 'history.json')
+    try:
+        with open(path) as f:
+            seen = json.load(f)
+    except (OSError, ValueError):
+        seen = []
+    seen = [s for s in seen if data['at'] - s['at'] < keep]
+    seen.append({'at': data['at'], 'pct': data['session']['pct'], 'end': data['session']['resets_at'] or 0})
+    with open(f'{path}.{os.getpid()}', 'w') as f:
+        json.dump(seen, f)
+    os.replace(f'{path}.{os.getpid()}', path)
 
 
 def cached():

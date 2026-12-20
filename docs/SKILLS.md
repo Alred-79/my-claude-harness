@@ -20,6 +20,7 @@ Each worker has a card for the skills listed with its name below, and opens one 
 | `cost-optimizer` | Use when cloud, LLM or data spend must be found or cut. | engineering-worker, worker-sonnet, worker-opus |
 | `explain-changes` | Use when a reviewer must understand a change before it merges. | engineering-worker, worker-sonnet, worker-opus, writing-worker |
 | `fix-issue` | Use when something is broken, flaky or wrong and the cause is not proven. | engineering-worker, worker-sonnet, worker-opus, frontend-worker, data-worker |
+| `heavy` | Only when you type /heavy: lifts the limits on fast usage and many agents until the 5-hour window resets. | main chat |
 | `productionize` | Use when working code must survive real traffic, failures and rollbacks. | engineering-worker, worker-sonnet, worker-opus, review-worker |
 | `quick` | Only when you type /quick: the main chat does this one prompt itself, without subagents. | main chat |
 | `revamp-ui` | Use when restyling an interface that already exists. | frontend-worker |

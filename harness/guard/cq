@@ -6,10 +6,10 @@
   cq list | cq rm NAME | cq retry NAME
   cq tick                                                              what the scheduler runs every 5 minutes
 """
-import argparse, fcntl, json, os, re, shutil, subprocess, sys, time
+import argparse, fcntl, json, os, re, shutil, subprocess, sys, threading, time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-import usage
+import burst, usage
 
 QUEUE = os.environ.get('CLAUDE_GUARD_QUEUE') or os.path.join(usage.HERE, 'queue')
 START_BELOW = {'session': 85, 'week': 92}   # start a job only with this much room
@@ -98,7 +98,7 @@ def ready(job):
 
 def has_room():
     data = usage.refresh()
-    if data is None:
+    if data is None or burst.tripped():
         return False
     return all(usage.percent(data, key) < limit for key, limit in START_BELOW.items())
 
@@ -167,8 +167,22 @@ def run_claude(job, why):
     return ok, stopped or unfinished, out, said
 
 
+def watch():
+    try:
+        burst.watch(probe=True)
+    except Exception as e:
+        print(time.ctime(), 'burst guard:', e)
+
+
+def watch_while_running(stop):
+    """The scheduler starts no second tick while a job runs, so this tick keeps watching usage itself."""
+    while not stop.wait(300):
+        watch()
+
+
 def tick():
     os.makedirs(QUEUE, exist_ok=True)
+    watch()
     lock = open(os.path.join(QUEUE, '.lock'), 'w')
     try:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -189,7 +203,10 @@ def tick():
         job['status'] = 'running'
         save(job)
         print(time.ctime(), 'starting', job['name'])
+        stop = threading.Event()
+        threading.Thread(target=watch_while_running, args=(stop,), daemon=True).start()
         ok, unfinished, out, said = run_claude(job, why)
+        stop.set()
         limited = not ok and ('usage limit' in out.lower() or 'limit · resets' in out.lower() or not has_room())
         if unfinished:
             job['continues'] = job.get('continues', 0) + 1

@@ -7,8 +7,9 @@ TMP = tempfile.mkdtemp()
 os.environ['CLAUDE_GUARD_STATE'] = os.path.join(TMP, 'state')
 os.environ['CLAUDE_GUARD_QUEUE'] = os.path.join(TMP, 'queue')
 os.makedirs(os.environ['CLAUDE_GUARD_STATE'])
+os.environ['CLAUDE_GUARD_PS'] = os.devnull   # never the real processes: the burst guard pauses what it finds
 sys.path.insert(0, HERE)
-import usage, guard, route, context, project, wrapup, autosave
+import usage, guard, burst, route, context, project, wrapup, autosave
 
 def data(session, week=10, resets=None):
     r = resets or time.time() + 3600
@@ -62,6 +63,137 @@ class Guard(unittest.TestCase):
     def test_weekly_limit_counts(self):
         out = guard.decide(pre('Workflow', 'w'), data(5, week=96), False)
         self.assertEqual(out['hookSpecificOutput']['permissionDecision'], 'deny')
+
+class Burst(unittest.TestCase):
+    def setUp(self):
+        self.state = tempfile.mkdtemp(dir=TMP)
+        self.ps = os.path.join(self.state, 'ps')
+        open(self.ps, 'w').close()
+        config = tempfile.mkdtemp(dir=TMP)
+        for p in (unittest.mock.patch.object(usage, 'STATE', self.state),
+                  unittest.mock.patch.object(usage, 'CACHE', os.path.join(self.state, 'usage.json')),
+                  unittest.mock.patch.object(route, 'STATE', self.state),
+                  unittest.mock.patch.dict(os.environ, {'CLAUDE_GUARD_PS': self.ps, 'CLAUDE_CONFIG_DIR': config,
+                                                        'CLAUDE_CODE_ENTRYPOINT': 'cli', 'CLAUDE_UNATTENDED': ''})):
+            p.start()
+            self.addCleanup(p.stop)
+        self.config, self.end, self.kills = config, time.time() + 9000, []
+        p = unittest.mock.patch.object(burst.os, 'kill', lambda pid, sig: self.kills.append((pid, sig.name)))
+        p.start()
+        self.addCleanup(p.stop)
+
+    def used(self, *points):
+        """Usage readings as (minutes ago, percent); the last one is current."""
+        for ago, pct in points:
+            d = {'session': {'pct': pct, 'resets_at': self.end}, 'at': time.time() - ago * 60}
+            usage.remember(d, keep=10 ** 6)
+        burst.write('usage.json', d)
+
+    def running(self, *lines):
+        open(self.ps, 'w').write('\n'.join(lines))
+
+    def gate(self, tool='Agent', event='PreToolUse', **hook):
+        out = burst.gate(dict(hook_event_name=event, tool_name=tool, session_id='s', **hook), guard.once) or {}
+        return out.get('hookSpecificOutput', {}).get('permissionDecisionReason' if event == 'PreToolUse' else 'additionalContext')
+
+    def test_thirty_points_in_thirty_minutes_stops_background_work(self):
+        self.used((25, 10), (0, 39))
+        self.running('41 05:00 /x/bin/claude -p go')
+        self.assertIsNone(self.gate())
+        os.remove(burst.state_file('watch.json'))   # skip the wait between checks
+        self.used((0, 41))
+        self.assertIn('31% of the 5-hour window', self.gate())
+        self.assertEqual(self.kills, [(41, 'SIGSTOP')])
+        self.assertTrue(self.gate('Bash', tool_input={'command': 'cd x && claude -p "go"'}))
+        self.assertTrue(self.gate('Bash', tool_input={'command': '~/.claude/harness/guard/cq run a --then b -- c'}))
+        self.assertIsNone(self.gate('Bash', tool_input={'command': 'git status'}))
+        note = self.gate('Bash', 'PostToolUse', agent_id='w')
+        self.assertIn('report what is done', note)
+        self.assertIsNone(self.gate('Bash', 'PostToolUse', agent_id='w'))
+
+    def test_slow_or_old_use_does_not_count(self):
+        self.assertEqual([burst.rise(d) for d in (None, {}, {'session': {'pct': 88, 'resets_at': None}})], [0, 0, 0])
+        self.used((45, 5), (28, 40), (0, 60))
+        self.assertEqual(burst.rise(usage.cached()), 20)
+        self.end = time.time() + burst.WINDOW - 600   # a new window, ten minutes old, counts from zero
+        self.used((0, 33))
+        self.assertEqual(burst.rise(usage.cached()), 33)
+
+    def test_fable_gets_forty(self):
+        log = os.path.join(self.config, 'projects', 'p')
+        os.makedirs(log)
+        now = datetime.datetime.now(datetime.timezone.utc).isoformat().replace('+00:00', 'Z')
+        with open(os.path.join(log, 'a.jsonl'), 'w') as f:
+            f.write(json.dumps({'type': 'assistant', 'timestamp': now, 'cwd': '/w/shop', 'message': {
+                'id': '1', 'model': 'claude-fable-5-2', 'usage': {'input_tokens': 1000, 'output_tokens': 10}}}))
+        self.assertEqual(burst.recent_spend(), ('shop 100%', True))
+        self.used((20, 10), (0, 45))
+        self.assertEqual((burst.watch(), burst.tripped()), ([], None))
+        self.used((0, 51))
+        self.assertIn('shop 100%', burst.watch()[0])
+
+    def test_heavy_lifts_it_until_the_window_resets_and_resumes(self):
+        self.used((20, 10), (0, 50))
+        self.running('41 05:00 claude -p go')
+        self.assertTrue(self.gate())
+        route.decide({'hook_event_name': 'UserPromptSubmit', 'session_id': 's', 'prompt': '/heavy run the evals'})
+        self.assertEqual(self.kills, [(41, 'SIGSTOP'), (41, 'SIGCONT')])
+        os.remove(burst.state_file('watch.json'))
+        self.assertIsNone(self.gate())
+        self.assertEqual(len(self.kills), 2)
+        self.assertAlmostEqual(burst.read('heavy.json')['until'], self.end, delta=1)
+        burst.write('heavy.json', {'until': time.time() - 1})
+        self.assertEqual(len(burst.watch()), 1)
+
+    def test_only_a_typed_heavy_counts(self):
+        typed = {'hook_event_name': 'UserPromptSubmit', 'session_id': 's', 'prompt': '/heavy'}
+        for env in ({'CLAUDE_CODE_ENTRYPOINT': 'sdk-cli'}, {'CLAUDE_UNATTENDED': '1'}):
+            with unittest.mock.patch.dict(os.environ, env):
+                burst.typed(typed)
+        for text in ('/heavyweight', 'use /heavy'):
+            burst.typed(dict(typed, prompt=text))
+        self.assertIsNone(burst.in_force('heavy.json'))
+        for tool, args in (('CronCreate', {'prompt': ' /heavy'}), ('Bash', {'command': 'claude "/heavy"'}),
+                           ('Write', {'file_path': burst.state_file('heavy.json')}),
+                           ('Bash', {'command': f'echo > {burst.state_file("heavy.json")}'})):
+            self.assertIn('Only the user', self.gate(tool, tool_input=args), args)
+        self.assertIsNone(self.gate('Bash', tool_input={'command': 'cat ~/.claude/skills/heavy/SKILL.md'}))
+
+    def test_the_ninth_at_once_needs_the_user(self):
+        for chat in 'ab':
+            burst.write(f'spawns-{chat}.json', {'spawns': [{'parent': 'main', 'type': 'x', 'prompt': str(n), 't': time.time()}
+                                                             for n in range(3)]})
+        self.running('1 00:10 claude -p a')
+        self.assertIsNone(self.gate())
+        self.running('1 00:10 claude -p a', '2 00:10 claude --model haiku -p b')
+        self.assertIn('8 subagents and background runs', self.gate())
+        self.assertIsNone(self.gate('Read'))
+        burst.typed({'prompt': '/heavy'})
+        self.assertIsNone(self.gate())
+
+    def test_a_long_run_is_reported_once(self):
+        self.used((20, 10), (0, 15))
+        self.running('7 31:10 claude -p a', '8 29:00 claude -p b')
+        burst.write('spawns-a.json', {'spawns': [{'parent': 'main', 'type': 'orchestrator', 'prompt': 'p', 'child': 'c',
+                                                  't': time.time() - 2000}]})
+        first = burst.watch()
+        self.assertEqual([t.split(' has')[0] for t in first], ['A background run', 'Subagent orchestrator'])
+        self.assertIn('at 15%, up 5 points', first[0])
+        self.assertEqual((burst.watch(), self.kills), ([], []))
+
+    def test_only_headless_claude_is_touched(self):
+        for command, want in (('claude -p hi', True), ('/a/claude --model opus --print hi', True),
+                              ('node /a/bin/claude -p hi', True), ('claude -p /usage --output-format json', False),
+                              ('claude', False), ('claude explain what -p does', False), ('vim claude -p', False),
+                              ('/a/claude --output-format stream-json --permission-prompt-tool=stdio --resume=x', False)):
+            self.assertEqual(burst.is_headless(command), want, command)
+        self.assertEqual([burst.seconds(t) for t in ('05:01', '1:00:00', '01-02:00:00')], [301, 3600, 93600])
+
+    def test_a_reused_pid_is_not_resumed(self):
+        burst.write('paused.json', [{'pid': 9, 'start': time.time() - 5000}])
+        self.running('9 00:30 claude -p other')
+        burst.resume()
+        self.assertEqual(self.kills, [])
 
 class Autosave(unittest.TestCase):
     def setUp(self):
@@ -423,7 +555,7 @@ else:
 ''')
         os.chmod(fake, 0o755)
         self.log = os.path.join(self.q, 'calls.log')
-        self.env = dict(os.environ, CLAUDE_GUARD_QUEUE=self.q, FAKE_LOG=self.log,
+        self.env = dict(os.environ, CLAUDE_GUARD_QUEUE=self.q, CLAUDE_GUARD_STATE=tempfile.mkdtemp(dir=TMP), FAKE_LOG=self.log,
                         PATH=self.bin + os.pathsep + os.environ['PATH'])
 
     def cq(self, *args, **env):
@@ -464,6 +596,13 @@ else:
         self.cq('add', 'later', '--then', 'x', '--cwd', TMP)
         self.cq('tick', FAKE_PCT='88')
         self.assertEqual((self.status('later'), self.calls()), ('waiting', []))
+
+    def test_a_burst_holds_queued_jobs(self):
+        with open(os.path.join(self.env['CLAUDE_GUARD_STATE'], 'burst.json'), 'w') as f:
+            json.dump({'until': time.time() + 600, 'up': 35, 'who': ''}, f)
+        self.cq('add', 'held', '--then', 'x', '--cwd', TMP)
+        self.cq('tick')
+        self.assertEqual((self.status('held'), self.calls()), ('waiting', []))
 
     def test_gives_up_after_two_failures(self):
         self.cq('add', 'bad', '--then', 'x', '--cwd', TMP)
@@ -541,6 +680,8 @@ else:
             for _ in range(12):
                 if os.path.exists(self.log + '.pct'):
                     os.remove(self.log + '.pct')   # the window reset
+                    for f in os.listdir(self.env['CLAUDE_GUARD_STATE']):
+                        os.remove(os.path.join(self.env['CLAUDE_GUARD_STATE'], f))
                 self.cq('tick', FAKE_FAIL='1', **env)
             self.assertEqual(self.status(name), 'failed', name)
             self.assertLessEqual(len(self.calls()) - before, 6, name)

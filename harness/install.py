@@ -28,9 +28,9 @@ ABSENT = '__absent__'
 MAIN_WINDOW = 433000  # Claude Code compacts about 33,000 below this, so at about 400,000
 # The only skills the main chat loads itself (rules/main.md), so the only ones whose description it needs. The rest are
 # listed by name only: it names them in a brief and the worker reads them by path. /<name> still runs any of them.
-# /quick and /think are only ever typed by the user, so they need no card.
-MAIN_SKILLS = {'brainstorming', 'save', 'quick', 'think'}
-GUARD_FILES = ['guard.py', 'route.py', 'context.py', 'project.py', 'wrapup.py', 'autosave.py', 'usage.py', 'statusline.py', 'cq', 'tests.py']
+# /quick, /think and /heavy are only ever typed by the user, so they need no card.
+MAIN_SKILLS = {'brainstorming', 'save', 'quick', 'think', 'heavy'}
+GUARD_FILES = ['guard.py', 'burst.py', 'route.py', 'context.py', 'project.py', 'wrapup.py', 'autosave.py', 'usage.py', 'statusline.py', 'cq', 'tests.py']
 RULE_FILES = ['shared.md', 'main.md', 'routing.md', 'subagent.md']
 # Left by earlier versions: one rules file, the main rules' old name, the orchestrator launcher,
 # the skill cards as one file.

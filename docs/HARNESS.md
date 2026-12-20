@@ -16,9 +16,9 @@ Everything is recorded in `<config>/harness/manifest.json`. On the first run, `s
 | Where | What |
 |---|---|
 | `agents/` | 13 workers, the orchestrator and, from skill folders, agents with frontmatter (adversarial-verifier). A file of yours with the same name is moved to the backup and put back on uninstall. |
-| `skills/` | The 13 skills in this repo (10 with `evals/` folders, which are left out, and `save`, `quick` and `think`), plus the 8 in `skills/third-party/`. |
+| `skills/` | The 14 skills in this repo (10 with `evals/` folders, which are left out, and `save`, `quick`, `think` and `heavy`), plus the 8 in `skills/third-party/`. |
 | `harness/` | Usage guard, routing and rules hooks (router, rules, project files), `rules/`, the `cq` job queue, `menus.py`, `bin/cheap-agent` (low-cost chat, about 3k tokens) with its `cheap-agent-prompt.md`, and a launchd plist for the queue (written, never loaded). |
-| `settings.json` | PreToolUse and PostToolUse hooks for the guard and router (the router sees every tool call, to limit the main chat's tools), SessionStart hooks that add the rules and the project files, a PreCompact hook that asks the summary to list what is not saved yet, a SubagentStart hook that adds the worker rules, SubagentStart and SubagentStop hooks that let the router count running subagents, a Stop hook that asks, once per turn end, for a cumulative wrap-up after a long run (even while work is still running; a save on its own does not count), a status line showing model and usage (only if you have none), PostToolUse and Stop hooks that ask the main chat to save before a compaction, a UserPromptSubmit hook that spots `/quick`, `autoCompactWindow: 433000`, and `skillOverrides` that list every skill by name only except `brainstorming`, `save`, `quick` and `think` (a setting you already made wins). Your other keys and hooks are kept. |
+| `settings.json` | PreToolUse and PostToolUse hooks for the guard and router (the router sees every tool call, to limit the main chat's tools), SessionStart hooks that add the rules and the project files, a PreCompact hook that asks the summary to list what is not saved yet, a SubagentStart hook that adds the worker rules, SubagentStart and SubagentStop hooks that let the router count running subagents, a Stop hook that asks, once per turn end, for a cumulative wrap-up after a long run (even while work is still running; a save on its own does not count), a status line showing model and usage (only if you have none), PostToolUse and Stop hooks that ask the main chat to save before a compaction, a UserPromptSubmit hook that spots `/quick` and `/heavy`, `autoCompactWindow: 433000`, and `skillOverrides` that list every skill by name only except `brainstorming`, `save`, `quick`, `think` and `heavy` (a setting you already made wins). Your other keys and hooks are kept. |
 | `CLAUDE.md` | One marked block holding `harness/rules/shared.md`, the working style that sessions and workers both need. Text outside the block is untouched. |
 | Plugins | The plugins in `harness/plugins.json`, installed from their own marketplaces with `claude plugin install`. Failures are reported and skipped. A plugin an earlier run of this installer added that the list no longer names (such as superpowers) is uninstalled. |
 
@@ -59,6 +59,20 @@ The limit is also off in a queued run, and at the usage guard's soft limit, when
 ### /quick and /think
 
 Both last for one prompt, and only you can start them. `/quick` has the main chat do the work itself at low effort: the router lifts its tool limit and refuses subagents, other than a save, until your next prompt. `/think` runs at `xhigh` effort, sends three directions that differ in kind to workers or orchestrators at the same time, has the leading one reviewed, and recommends one. The spawn limits below still apply. Thinking cannot be switched off for a prompt on current models, so low effort is the least there is.
+
+### Fast usage and /heavy
+
+`guard/guard.py` keeps the last 10% of the 5-hour window. `guard/burst.py` stops background work from getting there unnoticed:
+
+| When | What happens |
+|---|---|
+| 30 points of the window go within 30 minutes (40 if any Claude Code session used Fable in that time) | New subagents, workflows, `claude -p` runs and queued jobs are refused, and the refusal says which folders used most. Running `claude -p` processes are paused. A subagent inside a chat cannot be paused, so it is asked once to finish its step and report |
+| 8 subagents and `claude -p` runs are going, across all chats | The next one is refused until you agree |
+| One has been going for 30 minutes | You are told once, with the usage so far. It is not stopped |
+
+Typing `/heavy`, before or after, lifts the first two until the window resets and resumes what was paused; so does the reset itself. A headless or queued run cannot type it, and tool calls that would type it or write its mark are refused. That stops a shortcut, not a determined program.
+
+A `claude -p` run started without your settings has no hooks, so it is found in the process list instead: by each tool call in your chats, and every 5 minutes by `cq tick` if you load the scheduler. Without the scheduler, nothing checks while every chat is idle. A burst inside those minutes can overshoot, a script that starts runs is only seen once they are going, and a paused run whose own script has a time limit may still be stopped by it. The numbers are fixed: in one week of one user's logs, about 95% of active half hours used under about 20 points, and three windows lost to test runs reached 50 to 65. The limit of 8 is a guess.
 
 ### Project files and /save
 
@@ -131,7 +145,7 @@ Why these numbers: Anthropic's multi-agent research system runs 3-5 subagents in
 
 | Piece | Source | Licence |
 |---|---|---|
-| The 13 skills, agents, harness scripts | This repo | MIT |
+| The 14 skills, agents, harness scripts | This repo | MIT |
 | `codebase-design`, `prototype`, `writing-for-agents` | Copied into `skills/third-party/` from mattpocock/skills | MIT |
 | `database-migrations` | Copied into `skills/third-party/` from affaan-m/everything-claude-code | MIT |
 | `brainstorming`, `test-driven-development`, `verification-before-completion`, `writing-plans` | Copied into `skills/third-party/` from obra/superpowers (commit and edits in `skills/third-party/README.md`), with its LICENSE | MIT |

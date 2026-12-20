@@ -5,11 +5,12 @@ Interactive sessions: at SOFT, no new subagents or workflows and a one-time wrap
 note; at HARD, stop once (your next message carries on).
 Unattended queue runs (CLAUDE_UNATTENDED=1): wrap up at SOFT, stop at UNATTENDED_STOP.
 Turn off for one 5-hour window: touch <this folder>/state/reserve-off
+burst.py, called from here, stops background work that uses the window too fast.
 """
 import json, os, sys, time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-import usage
+import burst, usage
 
 SOFT = {'session': 90, 'week': 95}
 HARD = {'session': 95, 'week': 98}
@@ -75,14 +76,23 @@ def main():
     hook = json.load(sys.stdin)
     os.makedirs(usage.STATE, exist_ok=True)
     usage.refresh_in_background()
+    unattended = bool(os.environ.get('CLAUDE_UNATTENDED'))
     try:
-        if time.time() - os.path.getmtime(os.path.join(usage.STATE, 'reserve-off')) < 5 * 3600:
-            return
-    except OSError:
-        pass
-    out = decide(hook, usage.cached(), bool(os.environ.get('CLAUDE_UNATTENDED')))
+        out = burst.gate(hook, once)
+    except Exception as e:
+        out = print(f'burst guard: {e}', file=sys.stderr)
+    out = reserve(hook, unattended) or out
     if out:
         print(json.dumps(out))
+
+
+def reserve(hook, unattended):
+    try:
+        if time.time() - os.path.getmtime(os.path.join(usage.STATE, 'reserve-off')) < 5 * 3600:
+            return None
+    except OSError:
+        pass
+    return decide(hook, usage.cached(), unattended)
 
 
 if __name__ == '__main__':

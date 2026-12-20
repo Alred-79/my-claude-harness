@@ -84,11 +84,11 @@ explain-changes and adversarial-verify form one pipeline: the first briefs any c
 
 ### What the harness installs
 
-Thirteen skills are written for this repo: ten with eval cases, plus `save`, `quick` and `think`. Eight more are copied into [skills/third-party/](../skills/third-party/) with their licences. The rest are installed from their authors by the installer. Each worker has a short card for every skill in its line of work and reads one only when a step calls for it.
+Fourteen skills are written for this repo: ten with eval cases, plus `save`, `quick`, `think` and `heavy`. Eight more are copied into [skills/third-party/](../skills/third-party/) with their licences. The rest are installed from their authors by the installer. Each worker has a short card for every skill in its line of work and reads one only when a step calls for it.
 
 | Source | Skills | Who gets a card |
 |---|---|---|
-| This repo | 13 | 10. `save`, `quick` and `think` run in the main chat |
+| This repo | 14 | 10. `save`, `quick`, `think` and `heavy` run in the main chat |
 | [Matt Pocock](https://github.com/mattpocock/skills), copied here | 3 | builders. `prototype` also frontend, `writing-for-agents` also data and writing |
 | [ECC](https://github.com/affaan-m/everything-claude-code), copied here | 1 | `database-migrations` (builders) |
 | [superpowers](https://github.com/obra/superpowers), four skills copied here | 4 | `brainstorming` (main chat), `test-driven-development`, `writing-plans`, `verification-before-completion` |
