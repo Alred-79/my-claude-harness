@@ -605,6 +605,25 @@ class Route(unittest.TestCase):
         self.assertIn('Apps:', reason)
         self.assertIn('`model: "sonnet"`', reason)
 
+    def test_vercel_work_goes_to_vercel_worker_and_other_connectors_stay_on_apps(self):
+        self.assertIsNone(self.agent('vc0', subagent_type='vercel-worker', description='Why did the deploy fail'))
+        self.assertIsNone(self.agent('vc1', subagent_type='vercel-worker', model='sonnet'))
+        reason = self.agent('vc2', subagent_type='general-purpose', description='Check the Vercel deploy')
+        self.assertIn('`vercel-worker`', reason)
+        self.assertIn('Apps:', reason)  # another connector still goes to general-purpose
+        self.assertIsNone(self.agent('vc3', subagent_type='general-purpose', model='sonnet', description='Apps: find the invoice'))
+        self.assertIsNone(self.agent('vc3b', subagent_type='general-purpose', model='sonnet', description='Apps: check the Vercel deploy'))  # fallback while vercel-worker is not signed in
+        for i, tool in enumerate(('mcp__claude_ai_Vercel__list_projects', 'mcp__vercel__get_runtime_logs')):
+            reason = route.decide(pre(tool, f'vc4{i}'))['hookSpecificOutput']['permissionDecisionReason']
+            self.assertIn('`vercel-worker`', reason, tool)
+            self.assertNotIn('general-purpose', reason, tool)
+        reason = route.decide(pre('mcp__claude_ai_Gmail__search_threads', 'vc5'))['hookSpecificOutput']['permissionDecisionReason']
+        self.assertIn('general-purpose', reason)
+        self.assertNotIn('vercel-worker', reason)
+        with unittest.mock.patch.dict(os.environ, CLAUDE_UNATTENDED='1'):  # queued runs keep every tool
+            self.assertIsNone(route.decide(pre('mcp__vercel__get_runtime_logs', 'vc6')))
+        self.assertIsNone(route.decide(pre('mcp__vercel__get_runtime_logs', 'vc7', agent_id='w1')))  # a worker keeps its tools
+
     def test_web_agents_stay_on_sonnet(self):
         for i, kind in enumerate(('web-researcher', 'research-worker')):
             self.assertIn('without `model`', self.agent(f'web{i}', subagent_type=kind, model='opus'))
@@ -3852,8 +3871,28 @@ class Installer(unittest.TestCase):
         with open(os.path.join(self.cfg, 'settings.json')) as f:
             shown = json.load(f)['skillOverrides']
         self.assertEqual(shown['fix-issue'], 'name-only')
-        for name in ('brainstorming', 'save'):
+        for name in ('quick', 'think', 'heavy'):
+            self.assertEqual(shown[name], 'name-only', name)
+        for name in ('brainstorming', 'save', 'grilling'):
             self.assertNotIn(name, shown)
+
+    def test_main_skills_are_exactly_three(self):
+        sys.path.insert(0, os.path.join(ROOT, 'harness'))
+        import install
+        self.assertEqual(install.MAIN_SKILLS, {'save', 'brainstorming', 'grilling'})
+
+    def test_vercel_worker_is_installed_with_its_own_vercel_server(self):
+        self.install('--skip-plugins')
+        text = self.agents()['vercel-worker']
+        front = text.split('---')[1]
+        self.assertIn('model: sonnet', front)
+        self.assertRegex(front, r'(?m)^tools: .*\bmcp__vercel__\*')
+        self.assertRegex(front, r'(?ms)^mcpServers:\n  - vercel:\n      type: http\n      url: https://mcp\.vercel\.com$')
+        self.assertEqual(self.cards('vercel-worker'), '')
+        for name, other in self.agents().items():  # only this agent loads the server, so the main chat never pays for it
+            if name != 'vercel-worker':
+                self.assertNotIn('mcp__vercel', other, name)
+                self.assertNotIn('mcpServers', other, name)
 
     # The skills each plugin in plugins.json brings, for faking an install of all of them.
     PLUGIN_SKILLS = {'frontend-design': ['frontend-design'], 'playwright': [], 'context7': [],
@@ -3901,7 +3940,8 @@ class Installer(unittest.TestCase):
         names = [s[0] for s in menus.SKILLS]
         self.assertEqual(len(names), len(set(names)))
         plugin_skills = {s for skills in self.PLUGIN_SKILLS.values() for s in skills}
-        self.assertEqual(set(names), set(install.repo_skills()) - install.MAIN_SKILLS | plugin_skills)
+        typed_only = {'quick', 'think', 'heavy'}  # the user types these; no worker opens them, so no card
+        self.assertEqual(set(names), set(install.repo_skills()) - install.MAIN_SKILLS - typed_only | plugin_skills)
         agents = self.agents()
         for name, when, fits, workers in menus.SKILLS:
             self.assertTrue(workers.split(), name)

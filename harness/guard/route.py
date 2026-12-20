@@ -2,8 +2,8 @@
 """PreToolUse hook: send work to the cheaper agent, and keep spawning bounded.
 
 1. `general-purpose` (or no subagent_type) is sent back for `worker-sonnet` or a better fit: its own tool list and a turn
-   cap. The exception is a job for a connected app (Gmail, Drive, Vercel), which no shipped worker has the tools for: with
-   a description that starts `Apps:` and `model: "sonnet"` it starts.
+   cap. The exception is a job for a connected app (Gmail, Drive), which no shipped worker has the tools for: with
+   a description that starts `Apps:` and `model: "sonnet"` it starts. Vercel has its own worker, `vercel-worker`.
 2. Web search/fetch from an Opus or Fable main thread is refused in favour of `web-researcher` (Sonnet).
 3. The two web agents always run on Sonnet: a call that passes a bigger model is sent back.
    Rules 1 and 3 never change a call (`updatedInput`). Auto mode reviews a call before this hook's change, so it gives no
@@ -47,6 +47,7 @@ SEND_TO = {
     'NotebookEdit': '`data-worker`',
     'WebSearch': '`web-researcher`', 'WebFetch': '`web-researcher`',
 }
+VERCEL = ('mcp__claude_ai_Vercel__', 'mcp__vercel__')  # tool prefixes that belong to vercel-worker
 APPS = 'apps:'  # a description that starts so marks a job for the user's connected apps
 RETRY = 'retry:'  # a prompt that repeats a brief on purpose, after a run that ended without a report
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -174,8 +175,8 @@ def send_back(kind, args):
     if kind == 'general-purpose':
         if not str(args.get('description') or '').strip().lower().startswith(APPS):
             return ('Not started: `general-purpose` is only for the user\'s connected apps. Send this again with the '
-                    '`subagent_type` that fits it best, `worker-sonnet` if none does. If it does need a connected app, '
-                    'start the description with "Apps:" and pass `model: "sonnet"`.')
+                    '`subagent_type` that fits it best, `worker-sonnet` if none does. For Vercel use `vercel-worker`. '
+                    'If it needs another connected app, start the description with "Apps:" and pass `model: "sonnet"`.')
         if 'sonnet' not in model:
             return 'Not started: connected-app jobs run on Sonnet. Send the same call again with `model: "sonnet"`.'
     if kind in ('web-researcher', 'research-worker') and re.search(r'opus|fable|mythos', model):
@@ -254,7 +255,9 @@ def main_tool_limit(tool, args):
     if (tool in MAIN_TOOLS or skill_use(tool, args) or os.environ.get('CLAUDE_MAIN_TOOLS') == 'all'
             or os.environ.get('CLAUDE_UNATTENDED') or reserve_reached()):
         return None
-    if tool.startswith('mcp__'):
+    if tool.startswith(VERCEL):
+        to = '`vercel-worker` (the only agent with the Vercel tools)'
+    elif tool.startswith('mcp__'):
         to = ('`browser-worker` for browser tools, otherwise `general-purpose` with a description that starts "Apps:" '
               'and the parameter `model: "sonnet"` (the only agent with the connected apps)')
     else:

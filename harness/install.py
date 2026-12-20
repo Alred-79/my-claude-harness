@@ -31,7 +31,7 @@ OLD_WINDOW = 400000  # what versions set that did not record it in the manifest
 # listed by name only: it names them in a brief and the worker reads them by path. /<name> still runs any of them.
 # /quick, /think and /heavy are only ever typed by the user, so they need no card. grilling interviews the user (the
 # installed loop-me runs it), so no worker gets it either.
-MAIN_SKILLS = {'brainstorming', 'save', 'quick', 'think', 'heavy', 'grilling'}
+MAIN_SKILLS = {'save', 'brainstorming', 'grilling'}
 GUARD_FILES = ['guard.py', 'burst.py', 'route.py', 'context.py', 'project.py', 'wrapup.py', 'autosave.py', 'usage.py', 'statusline.py', 'lock.py', 'cq', 'tests.py']
 RULE_FILES = ['shared.md', 'main.md', 'routing.md', 'subagent.md']
 # Left by earlier versions: one rules file, the main rules' old name, the orchestrator launcher,

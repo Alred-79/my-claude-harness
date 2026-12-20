@@ -15,7 +15,8 @@ BUILDERS = 'engineering-worker worker-sonnet worker-opus'
 CODERS = BUILDERS + ' frontend-worker data-worker'
 
 # Skill, when to use it, how it fits with the others, which workers get its card.
-# The main chat's own skills (save, brainstorming) are left out: they need the user.
+# The main chat's own skills (save, brainstorming) are left out: they need the user. vercel-worker gets no cards: it
+# reads logs and settings through its own MCP server, and no skill here fits that.
 SKILLS = [
     # plan and design
     ('writing-plans', 'a multi-step change has a clear spec and no plan yet',

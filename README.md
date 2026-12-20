@@ -1,6 +1,6 @@
 # mySkillsPublic
 
-A Claude Code harness that includes skills from [superpowers](https://github.com/obra/superpowers), [Matt Pocock](https://github.com/mattpocock/skills), [Everything Claude Code](https://github.com/affaan-m/everything-claude-code) (ECC) and [Trail of Bits](https://github.com/trailofbits/skills), with working rules inspired by [guidelines distilled from Andrej Karpathy's posts](https://github.com/multica-ai/andrej-karpathy-skills). It adds 13 specialized workers, an orchestrator that plans multi-step tasks, and 14 skills of its own. Ten of those ship eval cases, run once so far, which is too few to claim a gain.
+A Claude Code harness that includes skills from [superpowers](https://github.com/obra/superpowers), [Matt Pocock](https://github.com/mattpocock/skills), [Everything Claude Code](https://github.com/affaan-m/everything-claude-code) (ECC) and [Trail of Bits](https://github.com/trailofbits/skills), with working rules inspired by [guidelines distilled from Andrej Karpathy's posts](https://github.com/multica-ai/andrej-karpathy-skills). It adds 14 specialized workers, an orchestrator that plans multi-step tasks, and 14 skills of its own. Ten of those ship eval cases, run once so far, which is too few to claim a gain.
 
 ## How the pieces fit
 
@@ -33,10 +33,10 @@ Every file the installer touches, and why it is not a plugin: [docs/HARNESS.md](
 | Model | Workers |
 |---|---|
 | Haiku | `Explore` (local search), `worker-haiku` (small edits) |
-| Sonnet | `worker-sonnet` (implementation), `engineering-worker`, `frontend-worker`, `data-worker`, `writing-worker`, `research-worker` (reports), `web-researcher` (lookups), `browser-worker`, `review-worker` (tries to refute results) |
+| Sonnet | `worker-sonnet` (implementation), `engineering-worker`, `frontend-worker`, `data-worker`, `writing-worker`, `research-worker` (reports), `web-researcher` (lookups), `browser-worker`, `vercel-worker`, `review-worker` (tries to refute results) |
 | Opus | `worker-opus` (hard bugs, design), `security-worker` |
 
-`orchestrator` (Opus) is a fourteenth agent file: a subagent the main chat sends any multi-step task to. It designs a plan for that task, runs workers, helpers and a verifier, and returns a short report.
+`orchestrator` (Opus) is a fifteenth agent file: a subagent the main chat sends any multi-step task to. It designs a plan for that task, runs workers, helpers and a verifier, and returns a short report.
 
 `harness/bin/cheap-agent` is a launcher, not a worker: a plain low-cost Haiku conversation, about 3k tokens at first load, with web search and file read, write and edit. It loads no user settings, so the usage guard does not run in it.
 
@@ -78,7 +78,7 @@ Also installed:
 - **Uninstall puts things back.** Every change is recorded in a manifest. If nothing else touched them, `settings.json` and `CLAUDE.md` come back byte for byte.
 - **The main chat only discusses, decides and commissions.** One step, or one build plus one check, goes to one worker and then one `review-worker`; a task with more pieces, gathering first or rounds of iteration you asked for goes to one `orchestrator`, which plans it; independent features go to one orchestrator each. A hook limits the main chat to delegating, messaging agents, asking you, running skills and plan mode, and refuses its other tools with the worker to use. Start Claude Code with `CLAUDE_MAIN_TOOLS=all` to lift the limit. When something is settled, it saves it and tells you in a line.
 - **What you agreed survives compaction.** The main chat keeps your project's vision, decisions and features in `docs/PROJECT.md` and the work in hand in `docs/STATE.md`, and a hook adds both to every session. A reversed decision is replaced, so later plans do not see it; the old one goes to `docs/HISTORY.md`, which is never loaded. Each save is a local git commit of those files only, so a reversal saved on one branch applies to another once merged. The hook has not been tested in a live session, and a known Claude Code bug (#116941) may affect SessionStart context.
-- **Work goes to the cheapest worker that can do it.** There are 13 workers on Haiku, Sonnet or Opus, each scoped to one kind of job. A hook refuses `general-purpose` calls and web lookups on Opus, and names what to send instead. Only a job for your connected apps (Gmail, Drive, Vercel) goes to Claude Code's own `general-purpose` agent, on Sonnet, because no worker here has those tools.
+- **Work goes to the cheapest worker that can do it.** There are 14 workers on Haiku, Sonnet or Opus, each scoped to one kind of job. A hook refuses `general-purpose` calls and web lookups on Opus, and names what to send instead. Vercel work goes to `vercel-worker`, which alone loads the Vercel MCP server. A job for your other connected apps (Gmail, Drive) goes to Claude Code's own `general-purpose` agent, on Sonnet, because no worker here has those tools.
 - **Each worker sees only the skills for its job.** The installer writes a short card for each one that is installed: when to use it and how it fits with the others. A hook hands each worker its own cards as it starts. The worker opens a skill when a step calls for it.
 
 ## Requirements and limits
