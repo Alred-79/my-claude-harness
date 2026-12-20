@@ -27,7 +27,7 @@ NAME = re.compile(r'[A-Za-z0-9][A-Za-z0-9._-]{0,63}')   # a job name is one fold
 NUMBER, NONE = (int, float), type(None)
 FIELDS = {'name': str, 'then': str, 'cwd': str, 'model': str, 'max_turns': int, 'created': NUMBER, 'status': str, 'attempts': int,
           'after': (str, NONE), 'command': (list, NONE), 'pid': (int, NONE)}
-LATER = {'started': NUMBER, 'continues': int, 'limited': int}   # fields a job gets when it runs
+LATER = {'started': NUMBER, 'continues': int, 'limited': int, 'problem': (str, NONE)}   # fields a job gets when it runs
 TRANSCRIPT_END = 32 << 20   # bytes read from the end of a chat's transcript: two requests can lie 22 MB apart
 CARRY_ON = '''The usage limit stopped that chat in the middle of its work. The user's last request decides what to do. If it names work, do that. If it is only a follow-up ("continue", "yes", "progress?", `/heavy`), it means carrying on the earlier work that is still unfinished: find that in the earlier requests and the steps before it. Never revive an earlier request that was finished, replaced or stopped.
 Continue that unfinished request only. Start from the handoff note if there is one, else from the recent steps.
@@ -231,6 +231,17 @@ def has_room():
     if data is None or burst.tripped():
         return False
     return all(usage.percent(data, key) < limit for key, limit in START_BELOW.items())
+
+
+def wait(job, problem):
+    """A ready job does not start. A problem (logged out, usage unreadable) is saved on the job, where `cq list` shows it, and
+    logged once; the ordinary wait for room is logged each time, as before."""
+    if problem != job.get('problem'):
+        change(job['name'], ('waiting',), problem=problem or None)
+        if problem:
+            print(time.ctime(), job['name'], 'waits:', problem)
+    if not problem:
+        print(time.ctime(), 'ready but no room yet:', job['name'])
 
 
 def held():
@@ -495,10 +506,11 @@ def tick():
         why = ready(job)
         if not why:
             continue
+        usage.PROBLEM = ''
         if held() or not has_room():
-            print(time.ctime(), 'ready but no room yet:', job['name'])
+            wait(job, usage.PROBLEM)
             return
-        job = change(job['name'], ('waiting',), status='running', started=time.time())
+        job = change(job['name'], ('waiting',), status='running', started=time.time(), problem=None)
         if not job:
             continue   # its chat took it back while usage was read
         print(time.ctime(), 'starting', job['name'])
@@ -512,6 +524,8 @@ def tick():
             job['status'] = 'failed' if job['continues'] > MAX_CONTINUES else 'waiting'
         elif ok:    # a run that could not do the task also exits cleanly, so only its own DONE counts
             job['status'] = 'done' if said == 'DONE' else 'blocked'
+        elif usage.logged_in() is False:   # the login went: it cost no try, and the job starts again once it is back
+            job.update(status='waiting', problem=usage.LOGGED_OUT)
         elif limited and job.get('limited', 0) < MAX_LIMITED:
             job['limited'] = job.get('limited', 0) + 1
             job['status'] = 'waiting'
@@ -562,13 +576,14 @@ def main():
         print(f'queued {args.name}' + (f' (pid {job["pid"]}, log {path(args.name, "command.log")})' if command else ''))
     elif args.cmd == 'list':
         for job in jobs():
-            print(f'{job["status"]:8} {job["name"]:24} {job["then"][:70]}')
+            why = f'  [{job["problem"]}]' if job.get('problem') and job['status'] == 'waiting' else ''
+            print(f'{job["status"]:8} {job["name"]:24} {job["then"][:70]}{why}')
     elif args.cmd == 'rm':
         with changing():
             shutil.rmtree(path(args.name))
     elif args.cmd == 'retry':
         if not change(args.name, ('waiting', 'done', 'blocked', 'failed', 'cancelled'), status='waiting', attempts=0,
-                      continues=0, limited=0):
+                      continues=0, limited=0, problem=None):
             sys.exit(f'{args.name} is running, or there is no such job')
     else:
         tick()

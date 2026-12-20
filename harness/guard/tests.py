@@ -771,6 +771,13 @@ class QueueCase(unittest.TestCase):
         open(fake, 'w').write(f'''#!{sys.executable}
 import json, os, sys, time
 pct_file = os.environ.get('FAKE_LOG', '') + '.pct'
+out_file = os.environ.get('FAKE_LOG', '') + '.out'   # exists once the login is gone
+if sys.argv[1] == 'auth':   # `claude auth status`: its exit code is 1 when nobody is logged in
+    if os.environ.get('FAKE_AUTH_BROKEN'):
+        sys.exit('no answer')
+    out = bool(os.environ.get('FAKE_LOGGED_OUT')) or os.path.exists(out_file)
+    print(json.dumps({{'loggedIn': not out, 'authMethod': 'none' if out else 'claude.ai'}}))
+    sys.exit(1 if out else 0)
 if sys.argv[2] == '/usage':
     pct = open(pct_file).read() if os.path.exists(pct_file) else os.environ.get('FAKE_PCT', '5')
     usual = 'Current session: %s%% used\\nCurrent week (all models): 10%% used' % pct
@@ -779,6 +786,8 @@ else:
     open(os.environ['FAKE_LOG'], 'a').write(json.dumps([sys.argv[1:], os.environ.get('CLAUDE_UNATTENDED'),
         os.environ.get('CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS')]) + '\\n')
     fail = os.environ.get('FAKE_FAIL')
+    if os.environ.get('FAKE_LOGOUT_AFTER'):
+        open(out_file, 'w').close()
     if os.environ.get('FAKE_PCT_AFTER'):
         open(pct_file, 'w').write(os.environ['FAKE_PCT_AFTER'])
     if os.environ.get('FAKE_HANDOFF'):
@@ -941,6 +950,48 @@ class Queue(QueueCase):
         self.assertEqual(self.calls(), [])   # unknown is not the same as unlimited
         self.cq('tick', FAKE_USAGE='Total cost:            $0.0000\nTotal duration (API):  0s')
         self.assertEqual(self.status('api'), 'done')
+
+    LOGGED_OUT = 'Estimated cost:        $0.0000\nTotal duration (API):  0s'   # what `/usage` prints with no login
+
+    def test_logged_out_jobs_wait_with_their_tries_and_start_after_login(self):
+        state = self.env['CLAUDE_GUARD_STATE']
+        good = {'session': {'pct': 20.0, 'resets_at': time.time() + 3600}, 'week': {'pct': 10.0, 'resets_at': time.time() + 3600},
+                'at': time.time() - 1000}
+        with open(os.path.join(state, 'usage.json'), 'w') as f:
+            json.dump(good, f)
+        self.cq('add', 'out', '--then', 'x', '--cwd', TMP)
+        first = self.cq('tick', FAKE_USAGE=self.LOGGED_OUT, FAKE_LOGGED_OUT='1')
+        self.assertIn('logged out', first)
+        for _ in range(2):   # a job that started and failed twice would be failed by now
+            again = self.cq('tick', FAKE_USAGE=self.LOGGED_OUT, FAKE_LOGGED_OUT='1')
+            self.assertNotIn('logged out', again)   # said once, not every 5 minutes
+        job = json.load(open(os.path.join(self.q, 'out', 'job.json')))
+        self.assertEqual((job['status'], job['attempts'], self.calls()), ('waiting', 0, []))
+        self.assertEqual(json.load(open(os.path.join(state, 'usage.json'))), good)   # the empty reading did not replace it
+        self.assertIn('logged out', self.cq('list'))
+        self.cq('tick')
+        self.assertEqual((self.status('out'), len(self.calls())), ('done', 1))
+        self.assertNotIn('logged out', self.cq('list'))
+
+    def test_a_run_that_fails_because_the_login_went_waits_again(self):
+        self.cq('add', 'lost', '--then', 'x', '--cwd', TMP)
+        for _ in range(3):   # more than the two tries a job has
+            self.cq('tick', FAKE_FAIL='1', FAKE_LOGOUT_AFTER='1')
+            if os.path.exists(self.log + '.out'):
+                os.remove(self.log + '.out')   # the user logs in again
+        job = json.load(open(os.path.join(self.q, 'lost', 'job.json')))
+        self.assertEqual((job['status'], job['attempts'], job.get('limited', 0), len(self.calls())), ('waiting', 0, 0, 3))
+        self.cq('tick')
+        self.assertEqual(self.status('lost'), 'done')
+
+    def test_an_unreadable_login_waits_and_says_so(self):
+        self.cq('add', 'blind', '--then', 'x', '--cwd', TMP)
+        self.cq('tick', FAKE_USAGE=self.LOGGED_OUT, FAKE_AUTH_BROKEN='1')
+        self.cq('tick', FAKE_USAGE='Failed to load usage data')
+        self.assertEqual((self.status('blind'), self.calls()), ('waiting', []))
+        self.assertIn('could not be read', self.cq('list'))
+        self.cq('tick')
+        self.assertEqual(self.status('blind'), 'done')
 
     def test_after_file(self):
         marker = os.path.join(self.q, 'marker')

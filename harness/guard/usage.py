@@ -42,8 +42,24 @@ def parse(text):
     return out
 
 
+UNREADABLE = 'usage could not be read, so the job waits and the next run tries again'
+LOGGED_OUT = 'Claude is logged out, so the job waits until you log in again (claude auth login)'
+PROBLEM = ''   # why the last refresh() gave None, in words for a person
+
+
+def logged_in():
+    """From `claude auth status` (local, no model call): True or False, or None if it gave no answer."""
+    try:
+        done = subprocess.run([claude_bin(), 'auth', 'status'], capture_output=True, text=True, timeout=30, cwd=STATE)
+        return bool(json.loads(done.stdout)['loggedIn'])
+    except Exception:
+        return None
+
+
 def refresh(timeout=60):
-    """Probe usage. {} means the account has no plan windows (API key); None means unknown."""
+    """Probe usage. {} means the account has no plan windows (API key); None means unknown, and PROBLEM says why."""
+    global PROBLEM
+    PROBLEM = UNREADABLE
     env = dict(os.environ, CLAUDE_GUARD_PROBE='1')
     try:
         raw = subprocess.run(
@@ -58,6 +74,12 @@ def refresh(timeout=60):
     no_plan = re.search(r'(?m)^(Total|Estimated) cost:', result) and 'your subscription' not in result
     if not data and not no_plan:
         return None
+    if not data:   # no windows means pay-per-token, but a logged-out account looks just the same
+        login = logged_in()
+        if not login:
+            PROBLEM = LOGGED_OUT if login is False else UNREADABLE
+            return None
+    PROBLEM = ''
     data['at'] = time.time()
     tmp = f'{CACHE}.{os.getpid()}'
     with open(tmp, 'w') as f:
