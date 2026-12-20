@@ -385,6 +385,8 @@ class Burst(unittest.TestCase):
             doc + "printf %d 'a[$(sh n.md)]'", doc + "[ 'a[$(sh n.md)]' -eq 1 ]", doc + "test 'a[$(sh n.md)]' -eq 1",   # a subscript runs
             doc + "printf '[diff \"x\"]\\ntextconv=sh n.md\\n' >> .git/config; git diff", doc + 'mkdir x > .git/config; git log -p',
             doc + 'git diff --ext-diff', doc + 'git show --textconv HEAD:n.md',   # saved setup, then git runs a program
+            doc + "test -v 'a[$(sh n.md)]'",   # test -v reads a subscript too
+            doc + 'x=1 > .git/hooks/pre-commit; git commit -m a', doc + 'x=1 > .gitattributes; git diff',   # a bare assignment can redirect
         ]
         for command in forms:
             self.assertTrue(self.lifts(command), command[:300])
