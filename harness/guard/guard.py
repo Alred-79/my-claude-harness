@@ -43,16 +43,35 @@ UNATTENDED_WRAP = ('. Keep the reserve: start no new work. Note what is done and
                    'task says, and stop. The queue carries on after the reset.')
 
 
+def wake_time(data):
+    """When the main chat's wake-up is due, in words: 3 minutes after the 5-hour reset, if that time is known."""
+    end = (data.get('session') or {}).get('resets_at')
+    if not end:
+        return 'a few minutes after the 5-hour reset'
+    return time.strftime('%Y-%m-%d %H:%M local time', time.localtime(end + 180)) + ' (just after the 5-hour reset)'
+
+
+def wake_wrap(hook, data, unattended, head, queue):
+    """What a main chat that may wake itself is told, or None. Both the 90% note and a refused agent start give it."""
+    if unattended or hook.get('agent_id') or usage.percent(data, 'week') >= SOFT['week'] or burst.unattended():   # ps last
+        return None   # the weekly limit under its mark leaves the 5-hour one as the reason
+    return (f"{head}. If this chat has unfinished work, set one one-shot wake-up here with CronCreate (unless you already set one) for "
+            f"{wake_time(data)} instead of queueing that work. Its prompt should say what to "
+            f"carry on with, and that an `auto-` queue job on this chat is read-only, so use its result and do the rest "
+            f"in this chat. Queue anything else with: {queue}")
+
+
 def decide(hook, data, unattended):
     event = hook.get('hook_event_name')
     who = f"{hook.get('session_id', 'x')}-{hook.get('agent_id', 'main')}"
     soft = over(data, SOFT)
     if not soft:
         return None
-    wrap = (f"{soft}. Keep the reserve: start no new work. Finish the current step, write a short handoff "
+    head = (f"{soft}. Keep the reserve: start no new work. Finish the current step, write a short handoff "
             f"note (a file with `handoff` in its name: done, next step, file paths; the main chat's tool limit is lifted, so "
-            f"it writes the note itself), and queue the rest with: "
-            f"{CQ} add <name> --cwd <dir> --then '<instructions that point at the note>'")
+            f"it writes the note itself)")
+    queue = f"{CQ} add <name> --cwd <dir> --then '<instructions that point at the note>'"
+    wrap = f'{head}, and queue the rest with: {queue}'
     if unattended:
         wrap = soft + UNATTENDED_WRAP
     if event == 'PreToolUse':
@@ -65,10 +84,11 @@ def decide(hook, data, unattended):
                 'hookEventName': event, 'permissionDecision': 'deny', 'permissionDecisionReason': reason}}
         if hook.get('tool_name') in ('Agent', 'Task', 'Workflow'):
             return {'hookSpecificOutput': {'hookEventName': event, 'permissionDecision': 'deny',
-                    'permissionDecisionReason': wrap}}
+                    'permissionDecisionReason': wake_wrap(hook, data, unattended, head, queue) or wrap}}
         return None
     if event == 'PostToolUse' and once(data, f'warn-{who}'):
-        return {'hookSpecificOutput': {'hookEventName': event, 'additionalContext': wrap}}
+        return {'hookSpecificOutput': {'hookEventName': event,
+                                       'additionalContext': wake_wrap(hook, data, unattended, head, queue) or wrap}}
     return None
 
 

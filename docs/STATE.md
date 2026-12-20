@@ -4,7 +4,7 @@ Where the work stands; finished work is taken out.
 
 ## Now
 - Trial of the harness on real work, about a week from 2026-12-20, then cut what went unused.
-- Check that the usage guard and the queue resume work after the 5-hour limit resets. The queue scheduler has not yet been seen running a job from its installed location.
+- See a chat wake itself after a 5-hour reset: the note at 90% now tells it to, but this has not been seen live. The queue scheduler did run a job from its installed location on 2026-12-20.
 
 ## Open
 - Remove the cheap-agent launcher and fold engineering-worker into worker-sonnet; leaning yes to both, and check that skill use does not drop after the merge.

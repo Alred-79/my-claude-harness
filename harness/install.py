@@ -95,6 +95,21 @@ def claude_cli(args, env):
         return None
 
 
+def is_default(cfg):
+    """Whether this is ~/.claude. `claude` finds the user's login there only while CLAUDE_CONFIG_DIR is unset."""
+    return os.path.abspath(os.path.expanduser(cfg)) == os.path.expanduser('~/.claude')
+
+
+def child_env(cfg):
+    """The environment for a `claude` child: it names the config dir unless that is the default one."""
+    env = dict(os.environ)
+    if is_default(cfg):
+        env.pop('CLAUDE_CONFIG_DIR', None)
+    else:
+        env['CLAUDE_CONFIG_DIR'] = cfg
+    return env
+
+
 def why_failed(r):
     return 'timed out' if r is None else (r.stderr or r.stdout).strip()[:200]
 
@@ -229,14 +244,16 @@ class Install:
             if os.path.exists(os.path.join(self.h, rel)):
                 os.remove(os.path.join(self.h, rel))
         os.makedirs(os.path.join(self.h, 'bin'), exist_ok=True)
-        env = '' if self.cfg == os.path.expanduser('~/.claude') else f'export CLAUDE_CONFIG_DIR="{self.cfg}"\n'
+        env = '' if is_default(self.cfg) else f'export CLAUDE_CONFIG_DIR="{self.cfg}"\n'
         self.cheap_launcher(env)
         with open(os.path.join(REPO, 'harness', 'launchd', 'local.claude-queue.plist.template')) as f:
             plist = f.read()
         path_env = os.pathsep.join(p for p in [os.path.dirname(shutil.which('claude') or ''), '/usr/local/bin',
                                                '/opt/homebrew/bin', '/usr/bin', '/bin'] if p)
         plist = (plist.replace('{{PYTHON}}', self.py).replace('{{CQ}}', os.path.join(self.h, 'guard', 'cq'))
-                 .replace('{{PATH}}', path_env).replace('{{CONFIG_DIR}}', self.cfg)
+                 .replace('{{PATH}}', path_env)
+                 .replace('{{CONFIG_ENV}}', '' if is_default(self.cfg) else
+                          f'\n    <key>CLAUDE_CONFIG_DIR</key><string>{self.cfg}</string>')
                  .replace('{{LOG}}', os.path.join(self.h, 'guard', 'state', 'scheduler.log')))
         os.makedirs(os.path.join(self.h, 'launchd'), exist_ok=True)
         with open(os.path.join(self.h, 'launchd', 'local.claude-queue.plist'), 'w') as f:
@@ -315,7 +332,7 @@ class Install:
             log('  plugins: skipped' + ('' if claude else ' (claude CLI not on PATH)') +
                 '; workers get cards only for skills that are present')
             return
-        env = dict(os.environ, CLAUDE_CONFIG_DIR=self.cfg)
+        env = child_env(self.cfg)
         known = load_json(os.path.join(self.cfg, 'plugins', 'known_marketplaces.json'), {})
         for name, source in spec.get('marketplaces', {}).items():
             if name in known:
@@ -530,7 +547,7 @@ def uninstall(cfg):
     def save():
         write_json(os.path.join(h, 'manifest.json'), m)
     claude = shutil.which('claude')
-    env = dict(os.environ, CLAUDE_CONFIG_DIR=cfg)
+    env = child_env(cfg)
     for pid in reversed(m['plugins_added']):
         if claude and claude_cli([claude, 'plugin', 'uninstall', pid, '--scope', 'user'], env) is None:
             log(f'  plugin {pid}: uninstall timed out; remove it with /plugin')

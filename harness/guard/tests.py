@@ -1549,6 +1549,140 @@ class ResetNote(Chat):
         self.assertEqual([n for n in os.listdir(self.state) if n.startswith('note-')], [])
 
 
+@contextlib.contextmanager
+def local_zone(zone):
+    """This process's local time zone, for one block."""
+    with unittest.mock.patch.dict(os.environ, TZ=zone):
+        time.tzset()
+        try:
+            yield
+        finally:
+            os.environ.pop('TZ', None)
+    time.tzset()
+
+
+class WakeUp(Chat):
+    """The 90% note also tells the main chat to set itself a wake-up for just after the reset."""
+    def test_main_is_given_the_local_time_just_after_the_reset(self):
+        end = time.time() + 3600
+        self.used(91, end=end)
+        with local_zone('America/New_York'):
+            told = self.told()
+        want = datetime.datetime.fromtimestamp(end + 180, zoneinfo.ZoneInfo('America/New_York')).strftime('%Y-%m-%d %H:%M')
+        for text in ('CronCreate', 'one-shot', f'{want} local time', 'what to carry on with', 'instead of queueing', 'handoff'):
+            self.assertIn(text, told)
+
+    def test_without_a_reset_time_it_says_a_few_minutes_after(self):
+        burst.write('usage.json', {'session': {'pct': 91}, 'week': {'pct': 10}, 'at': time.time()})
+        told = self.told()
+        self.assertIn('CronCreate', told)
+        self.assertIn('a few minutes after the 5-hour reset', told)
+        self.assertNotRegex(told, r'\d{4}-\d\d-\d\d')
+
+    def test_only_a_main_chat_with_a_5_hour_limit_and_a_chat_to_wake_gets_it(self):
+        for name, args, hook, env in (
+                ('subagent', (91, 10), {'agent_id': 'sub'}, {}),
+                ('week only', (5, 96), {}, {}),
+                ('both limits', (91, 96), {}, {}),
+                ('queue run', (91, 10), {}, {'CLAUDE_UNATTENDED': '1'}),
+                ('headless run', (91, 10), {}, {'CLAUDE_CODE_ENTRYPOINT': 'sdk-cli'})):
+            self.used(*args)
+            with unittest.mock.patch.dict(os.environ, env):
+                told = self.told(sid=name, **hook)
+            self.assertIn('Keep the reserve', told, name)
+            self.assertNotIn('CronCreate', told, name)
+
+    def test_a_claude_p_parent_is_headless_too(self):
+        self.used(91)
+        with unittest.mock.patch.object(burst, 'ancestors', lambda: ['zsh', 'claude -p go']):
+            told = self.told()
+        self.assertIn('Keep the reserve', told)
+        self.assertNotIn('CronCreate', told)
+
+    def test_it_is_given_once_per_window(self):
+        self.used(91)
+        self.assertIn('CronCreate', self.told())
+        self.assertEqual(self.told(), '')
+
+    def test_ps_is_looked_at_only_when_the_note_may_carry_it(self):
+        post = dict(hook_event_name='PostToolUse', tool_name='Bash', session_id='p')
+        ps = unittest.mock.patch.object(burst, 'unattended', side_effect=AssertionError('ps was run'))
+        with ps:
+            for name, hook, d, unattended in (('subagent', dict(post, agent_id='s'), data(91), False),
+                                              ('week only', post, data(5, week=96), False), ('both', post, data(91, week=96), False),
+                                              ('queue run', post, data(91), True), ('below', post, data(80), False)):
+                guard.decide(dict(hook, session_id=name), d, unattended)
+        once = data(91, resets=time.time() + 5000)
+        with unittest.mock.patch.object(burst, 'unattended', return_value=False) as asked:
+            self.assertIn('CronCreate', guard.decide(post, once, False)['hookSpecificOutput']['additionalContext'])
+            self.assertIsNone(guard.decide(post, once, False))
+        self.assertEqual(asked.call_count, 1)
+        with ps:   # a refusal that cannot carry it does not look either
+            for name, hook, d, unattended in (('subagent', dict(pre('Agent', 'r'), agent_id='s'), data(91), False),
+                                              ('week only', pre('Agent', 'r'), data(5, week=96), False),
+                                              ('queue run', pre('Agent', 'r'), data(91), True), ('other tool', pre('Bash', 'r'), data(91), False)):
+                guard.decide(dict(hook, session_id=name), d, unattended)
+        with unittest.mock.patch.object(burst, 'unattended', return_value=False) as asked:
+            self.assertIn('CronCreate', guard.decide(pre('Agent', 'r'), once, False)['hookSpecificOutput']['permissionDecisionReason'])
+        self.assertEqual(asked.call_count, 1)
+
+    def refusal(self, tool='Agent', **hook):
+        """Why an agent start is refused, as the chat reads it."""
+        out = self.guard('PreToolUse', tool=tool, **hook)
+        self.assertEqual(out['hookSpecificOutput']['permissionDecision'], 'deny')
+        return out['hookSpecificOutput']['permissionDecisionReason']
+
+    def test_the_refusal_to_main_carries_the_wake_up_and_not_queue_the_rest(self):
+        end = time.time() + 3600
+        self.used(91, end=end)
+        for tool in ('Agent', 'Task', 'Workflow'):
+            with local_zone('America/New_York'):
+                told = self.refusal(tool)
+            want = datetime.datetime.fromtimestamp(end + 180, zoneinfo.ZoneInfo('America/New_York')).strftime('%Y-%m-%d %H:%M')
+            for text in ('CronCreate', 'one-shot', f'{want} local time', 'what to carry on with', 'instead of queueing', 'handoff'):
+                self.assertIn(text, told, tool)
+            self.assertNotIn('queue the rest', told, tool)
+
+    def test_the_refusal_and_the_note_give_the_same_text(self):
+        self.used(91)
+        self.assertEqual(self.refusal(), self.told())
+
+    def test_the_text_keeps_it_to_one_wake_up_and_says_an_auto_job_is_read_only(self):
+        self.used(91)
+        told = self.told()
+        self.assertIn('unless you already set one', told)
+        self.assertIn('`auto-` queue job', told)
+        self.assertIn('read-only', told)
+        self.assertIn('use its result and do the rest in this chat', told)
+
+    def test_other_refusals_keep_the_old_text(self):
+        for name, args, hook, env in (
+                ('subagent', (91, 10), {'agent_id': 'sub'}, {}),
+                ('week only', (5, 96), {}, {}),
+                ('both limits', (91, 96), {}, {}),
+                ('queue run', (91, 10), {}, {'CLAUDE_UNATTENDED': '1'}),
+                ('headless run', (91, 10), {}, {'CLAUDE_CODE_ENTRYPOINT': 'sdk-cli'})):
+            self.used(*args)
+            with unittest.mock.patch.dict(os.environ, env):
+                told = self.refusal(sid=name, **hook)
+            self.assertIn('Keep the reserve', told, name)
+            self.assertNotIn('CronCreate', told, name)
+            if name != 'queue run':
+                self.assertIn('queue the rest with: ', told, name)
+
+    def ask(self, tool):
+        out = route.decide(pre(tool, 'chat', tool_input={'prompt': 'carry on'})) or {}
+        return out.get('hookSpecificOutput', {}).get('permissionDecisionReason')
+
+    def test_main_may_use_the_wake_up_tools_at_90_and_the_limit_below_it_stays(self):
+        self.used(89)
+        self.assertIn('does not use CronCreate itself', self.ask('CronCreate'))
+        self.assertIsNone(self.ask('ToolSearch'))
+        self.used(91)
+        self.assertIsNone(self.ask('CronCreate'))
+        self.assertIsNone(self.ask('ToolSearch'))
+
+
 class HardStop(Chat):
     """At the hard stop the rest of a chat's work is queued."""
     def test_the_stop_queues_the_chat(self):
@@ -2916,6 +3050,43 @@ class Installer(unittest.TestCase):
             self.install('--skip-plugins')
             out = self.install('--uninstall').stdout
             self.assertEqual('launchctl unload' in out, shown and sys.platform == 'darwin', target)
+
+    def plist_env(self, cfg, *args):
+        """The scheduler plist's environment, as the installer wrote it for this config dir (HOME is the scratch one)."""
+        import plistlib
+        self.assertEqual(self.install('--skip-plugins', *args).returncode, 0)
+        with open(os.path.join(cfg, 'harness', 'launchd', 'local.claude-queue.plist'), 'rb') as f:
+            return plistlib.load(f)['EnvironmentVariables']
+
+    def test_the_plist_names_the_config_dir_only_when_it_is_not_the_default(self):
+        home_cfg = os.path.join(self.base, 'home', '.claude')
+        os.makedirs(home_cfg)
+        for given in (home_cfg, home_cfg + '/'):   # the default folder, however it is written
+            self.cfg = given
+            self.assertNotIn('CLAUDE_CONFIG_DIR', self.plist_env(home_cfg), given)
+            self.assertIn('PATH', self.plist_env(home_cfg))
+        other = os.path.join(self.base, 'other')
+        os.makedirs(other)
+        self.cfg = other
+        self.assertEqual(self.plist_env(other)['CLAUDE_CONFIG_DIR'], other)
+
+    def test_plugin_commands_get_no_config_dir_for_the_default_folder(self):
+        log = os.path.join(self.base, 'env.log')
+        self.fake(f'open({log!r}, "a").write(repr(os.environ.get("CLAUDE_CONFIG_DIR")) + "\\n")')
+        self.env['CLAUDE_CONFIG_DIR'] = '/stale'   # a parent's setting must not reach a child for the default folder
+        home_cfg = os.path.join(self.base, 'home', '.claude')
+        other = os.path.join(self.base, 'other')
+        for cfg, want in ((home_cfg, None), (other, other)):
+            os.makedirs(cfg)
+            self.cfg = cfg
+            for args in ((), ('--uninstall',)):   # the install runs `claude plugin` commands, and so does the uninstall
+                open(log, 'w').close()
+                result = self.install(*args)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                with open(log) as f:
+                    seen = f.read().split()
+                self.assertTrue(seen, args)
+                self.assertEqual(set(seen), {repr(want)}, (cfg, args))
 
     def test_hooks_for_the_main_tool_limit_and_project_files(self):
         self.install('--skip-plugins')
