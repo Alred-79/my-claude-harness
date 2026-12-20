@@ -9,7 +9,7 @@ os.environ['CLAUDE_GUARD_QUEUE'] = os.path.join(TMP, 'queue')
 os.makedirs(os.environ['CLAUDE_GUARD_STATE'])
 os.environ['CLAUDE_GUARD_PS'] = os.devnull   # never the real processes: the burst guard pauses what it finds
 sys.path.insert(0, HERE)
-import usage, guard, burst, route, context, project, wrapup, autosave
+import usage, guard, burst, route, context, project, wrapup, autosave, lock
 
 def data(session, week=10, resets=None):
     r = resets or time.time() + 3600
@@ -3096,6 +3096,210 @@ class Wrapup(unittest.TestCase):
             self.assertTrue(busy(command), command)
 
 
+class EditLock(unittest.TestCase):
+    """The cross-chat edit lock (docs/specs/cross-chat-lock.md): one chat at a time edits a repo or the config dir."""
+
+    def setUp(self):
+        self.base = tempfile.mkdtemp(dir=TMP)
+        self.repo, self.cfg, self.locks = (os.path.join(self.base, n) for n in ('repo', 'cfg', 'locks'))
+        for d in (os.path.join(self.repo, '.git'), self.cfg, os.path.join(self.base, 'elsewhere')):
+            os.makedirs(d)
+        self.state = own_state(self)
+        for p in (unittest.mock.patch.object(lock, 'LOCKS', self.locks), unittest.mock.patch.object(lock, 'SCRATCH', ()),
+                  unittest.mock.patch.dict(os.environ, {'CLAUDE_CONFIG_DIR': self.cfg})):
+            p.start()
+            self.addCleanup(p.stop)
+        os.environ.pop('CLAUDE_EDIT_LOCK', None)
+
+    def hook(self, sid, tool, args, cwd=None, **extra):
+        return lock.decide(dict(hook_event_name='PreToolUse', tool_name=tool, tool_input=args, session_id=sid,
+                                cwd=cwd or self.repo, transcript_path=os.path.join(self.base, 'none.jsonl'), **extra))
+
+    def write(self, sid, path, **extra):
+        return self.hook(sid, 'Write', {'file_path': path, 'content': 'x'}, **extra)
+
+    def bash(self, sid, command, cwd=None):
+        return self.hook(sid, 'Bash', {'command': command}, cwd=cwd)
+
+    def refused(self, out):
+        return bool(out) and out['hookSpecificOutput']['permissionDecision'] == 'deny'
+
+    def held(self):
+        out = {}
+        for name in os.listdir(self.locks) if os.path.isdir(self.locks) else []:
+            if name.endswith('.json'):
+                with open(os.path.join(self.locks, name)) as f:
+                    d = json.load(f)
+                out[d['root']] = d
+        return out
+
+    def test_first_edit_claims_and_another_chat_is_refused_with_the_holder_named(self):
+        transcript = os.path.join(self.base, 't.jsonl')
+        with open(transcript, 'w') as f:
+            f.write(json.dumps({'type': 'user', 'message': {'role': 'user', 'content': 'old prompt'}}) + '\n')
+            f.write(json.dumps({'type': 'user', 'message': {'role': 'user', 'content': 'Fix the  login\nbug please'}}) + '\n')
+            f.write(json.dumps({'type': 'user', 'message': {'content': [{'type': 'tool_result', 'content': 'r'}]}}) + '\n')
+        out = lock.decide(dict(hook_event_name='PreToolUse', tool_name='Edit', session_id='A', cwd=self.repo,
+                               transcript_path=transcript, tool_input={'file_path': 'src/a.py'}))
+        self.assertIsNone(out)
+        held = self.held()[os.path.realpath(self.repo)]
+        self.assertEqual((held['session'], held['task']), ('A', 'Fix the login bug please'))
+        out = self.write('B', os.path.join(self.repo, 'b.py'))
+        self.assertTrue(self.refused(out))
+        reason = out['hookSpecificOutput']['permissionDecisionReason']
+        for part in (os.path.realpath(self.repo), 'Fix the login bug please', 'main chat', 'Report back', 'CLAUDE_EDIT_LOCK=off',
+                     self.locks, 'Do not retry'):
+            self.assertIn(part, reason)
+        self.assertEqual(self.held()[os.path.realpath(self.repo)]['session'], 'A')
+
+    def test_workers_of_the_same_chat_share_the_claim_and_refresh_it(self):
+        self.assertIsNone(self.write('A', os.path.join(self.repo, 'a')))
+        path = next(os.path.join(self.locks, n) for n in os.listdir(self.locks) if n.endswith('.json'))
+        with open(path) as f:
+            d = json.load(f)
+        d['last'] -= 600
+        with open(path, 'w') as f:
+            json.dump(d, f)
+        self.assertIsNone(self.write('A', os.path.join(self.repo, 'b'), agent_id='w1', agent_type='worker-sonnet'))
+        self.assertIsNone(self.hook('A', 'NotebookEdit', {'notebook_path': os.path.join(self.repo, 'n.ipynb')},
+                                    agent_id='o1', agent_type='orchestrator'))
+        now = self.held()[os.path.realpath(self.repo)]
+        self.assertGreater(now['last'], d['last'] + 500)
+        self.assertEqual(now['since'], d['since'])
+
+    def test_a_worker_claim_names_its_task_from_the_spawn_record(self):
+        with open(os.path.join(self.state, 'spawns-A.json'), 'w') as f:
+            json.dump({'spawns': [{'parent': 'main', 'type': 'worker-sonnet', 'prompt': 'Build the lock hook ' * 10,
+                                   't': time.time(), 'child': 'w1'}], 'counts': {}}, f)
+        self.assertIsNone(self.write('A', os.path.join(self.repo, 'a'), agent_id='w1', agent_type='worker-sonnet'))
+        held = self.held()[os.path.realpath(self.repo)]
+        self.assertEqual(held['agent_type'], 'worker-sonnet')
+        self.assertTrue(held['task'].startswith('Build the lock hook'))
+        self.assertLessEqual(len(held['task']), 80)
+        reason = self.write('B', os.path.join(self.repo, 'b'))['hookSpecificOutput']['permissionDecisionReason']
+        self.assertIn('worker-sonnet', reason)
+
+    def test_a_stale_lock_is_taken_over(self):
+        self.assertIsNone(self.write('A', os.path.join(self.repo, 'a')))
+        path = next(os.path.join(self.locks, n) for n in os.listdir(self.locks) if n.endswith('.json'))
+        with open(path) as f:
+            d = json.load(f)
+        d['last'] = time.time() - 31 * 60
+        with open(path, 'w') as f:
+            json.dump(d, f)
+        self.assertIsNone(self.write('B', os.path.join(self.repo, 'b')))
+        self.assertEqual(self.held()[os.path.realpath(self.repo)]['session'], 'B')
+        self.assertTrue(self.refused(self.write('A', os.path.join(self.repo, 'a'))))
+
+    def test_reading_and_read_only_bash_are_never_refused(self):
+        self.assertIsNone(self.write('A', os.path.join(self.repo, 'a')))
+        self.assertIsNone(self.hook('B', 'Read', {'file_path': os.path.join(self.repo, 'a')}))
+        self.assertIsNone(self.hook('B', 'Grep', {'pattern': 'x', 'path': self.repo}))
+        for command in ('git status && git log --oneline -3', 'ls -la 2>/dev/null', 'grep -rn mkdir . > /dev/null 2>&1',
+                        'cat a | head -5', 'git diff --cached', 'python3 tests.py 2>&1 | tail -3', f'ls {self.repo}'):
+            self.assertIsNone(self.bash('B', command), command)
+
+    def test_outside_a_repo_and_scratch_are_never_locked(self):
+        elsewhere = os.path.join(self.base, 'elsewhere', 'f.txt')
+        self.assertIsNone(self.write('A', elsewhere))
+        self.assertIsNone(self.write('B', elsewhere))
+        self.assertIsNone(self.bash('B', 'touch f.txt', cwd=os.path.dirname(elsewhere)))
+        self.assertEqual(self.held(), {})
+        lock.SCRATCH = lock.DEFAULT_SCRATCH  # TMP is under /tmp or /var/folders, so this repo is scratch
+        self.assertIsNone(self.write('A', os.path.join(self.repo, 'a')))
+        self.assertIsNone(self.write('B', os.path.join(self.repo, 'a')))
+        self.assertEqual(self.held(), {})
+
+    def test_the_config_dir_is_one_lock_except_its_per_chat_folders(self):
+        self.assertIsNone(self.write('A', os.path.join(self.cfg, 'settings.json')))
+        self.assertIn(os.path.realpath(self.cfg), self.held())
+        self.assertTrue(self.refused(self.write('B', os.path.join(self.cfg, 'harness', 'rules', 'main.md'))))
+        for rel in ('projects/p/memory/MEMORY.md', 'plans/p.md', 'todos/t.json', 'backups/b/x', 'shell-snapshots/s',
+                    'harness/guard/state/x.json', 'harness/guard/queue/j/job.json', 'harness/locks/x'):
+            self.assertIsNone(self.write('B', os.path.join(self.cfg, rel)), rel)
+        lockfile = next(os.path.join(self.locks, n) for n in os.listdir(self.locks) if n.endswith('.json'))
+        self.assertIsNone(self.bash('B', f'rm {lockfile}', cwd=os.path.join(self.base, 'elsewhere')))
+        self.assertIsNone(self.write('A', os.path.join(self.repo, 'a')))
+        self.assertIsNone(self.bash('B', f'rm -f {self.locks}/*.json'))  # the escape works from inside the held repo
+
+    def test_a_git_repo_inside_the_config_dir_is_its_own_lock(self):
+        inner = os.path.join(self.cfg, 'skills', 'mine')
+        os.makedirs(os.path.join(inner, '.git'))
+        self.assertIsNone(self.write('A', os.path.join(inner, 'SKILL.md')))
+        self.assertIsNone(self.write('B', os.path.join(self.cfg, 'settings.json')))
+        self.assertEqual(set(self.held()), {os.path.realpath(inner), os.path.realpath(self.cfg)})
+
+    def test_bash_writes_find_their_folder(self):
+        self.assertIsNone(self.write('A', os.path.join(self.repo, 'a')))
+        away = os.path.join(self.base, 'elsewhere')
+        for command in (f'cd {self.repo} && git commit -m x', f'git -C {self.repo} add .', f'echo hi > {self.repo}/f.txt',
+                        f'cp /etc/hosts {self.repo}/z', f"sed -i '' s/a/b/ '{self.repo}/f'", f'mkdir -p {self.repo}/new',
+                        f'cd {self.repo}; rm a', f'cat x | tee -a {self.repo}/log', f'git -C "{self.repo}" stash'):
+            self.assertTrue(self.refused(self.bash('B', command, cwd=away)), command)
+        for command in ('touch new.txt', 'git checkout -b x', 'rm -f a', 'mv a b', 'echo x >> notes.md', 'npm install'):
+            self.assertTrue(self.refused(self.bash('B', command)), command)
+        self.assertIsNone(self.bash('B', f'cd {self.repo} && git status', cwd=away))
+        self.assertIsNone(self.bash('B', 'touch x', cwd=away))
+        self.assertIsNone(self.bash('B', 'echo "unbalanced > quote', cwd=away))
+
+    def test_session_end_releases_every_lock_of_that_chat(self):
+        other = os.path.join(self.base, 'other')
+        os.makedirs(os.path.join(other, '.git'))
+        self.assertIsNone(self.write('A', os.path.join(self.repo, 'a')))
+        self.assertIsNone(self.write('A', os.path.join(self.cfg, 'CLAUDE.md')))
+        self.assertIsNone(self.write('C', os.path.join(other, 'c')))
+        self.assertIsNone(lock.decide(dict(hook_event_name='SessionEnd', session_id='A', reason='other')))
+        self.assertEqual({d['session'] for d in self.held().values()}, {'C'})
+        self.assertIsNone(self.write('B', os.path.join(self.repo, 'b')))
+
+    def test_main_chat_stop_releases_only_when_nothing_of_it_is_running(self):
+        self.assertIsNone(self.write('A', os.path.join(self.repo, 'a')))
+        spawns = os.path.join(self.state, 'spawns-A.json')
+        def log(stopped):
+            s = {'parent': 'main', 'type': 'worker-sonnet', 'prompt': 'x', 't': time.time() - 60, 'child': 'w1'}
+            if stopped:
+                s['stopped'] = time.time()
+            with open(spawns, 'w') as f:
+                json.dump({'spawns': [s], 'counts': {}}, f)
+        def stop(**extra):
+            lock.decide(dict(dict(hook_event_name='Stop', session_id='A', stop_hook_active=False, background_tasks=[]), **extra))
+            return bool(self.held())
+        log(stopped=False)
+        self.assertTrue(stop())  # its worker is still running
+        log(stopped=True)
+        self.assertTrue(stop(background_tasks=[{'type': 'shell', 'command': 'sleep 99'}]))
+        self.assertTrue(stop(agent_id='w1', agent_type='worker-sonnet'))  # not the main chat
+        self.assertFalse(stop())
+
+    def test_the_env_var_turns_it_off(self):
+        self.assertIsNone(self.write('A', os.path.join(self.repo, 'a')))
+        with unittest.mock.patch.dict(os.environ, {'CLAUDE_EDIT_LOCK': 'off'}):
+            self.assertIsNone(self.write('B', os.path.join(self.repo, 'b')))
+
+    def test_a_corrupt_lock_file_fails_open(self):
+        self.assertIsNone(self.write('A', os.path.join(self.repo, 'a')))
+        for name in os.listdir(self.locks):
+            if name.endswith('.json'):
+                with open(os.path.join(self.locks, name), 'w') as f:
+                    f.write('{not json')
+        self.assertIsNone(self.write('B', os.path.join(self.repo, 'b')))
+
+    def test_the_script_prints_only_a_refusal_and_nothing_on_errors(self):
+        env = dict(os.environ, CLAUDE_LOCK_DIR=self.locks, CLAUDE_CONFIG_DIR=self.cfg)
+        code = 'import sys; sys.path.insert(0, sys.argv[1]); import lock; lock.SCRATCH = (); lock.main()'
+        def run(stdin):
+            r = subprocess.run([sys.executable, '-c', code, HERE], input=stdin, env=env, capture_output=True, text=True,
+                               timeout=30)
+            return r.returncode, r.stdout
+        hook = lambda sid: json.dumps(dict(hook_event_name='PreToolUse', tool_name='Write', session_id=sid, cwd=self.repo,
+                                           tool_input={'file_path': os.path.join(self.repo, 'a')}))
+        self.assertEqual(run(hook('A')), (0, ''))
+        code_, out = run(hook('B'))
+        self.assertEqual(json.loads(out)['hookSpecificOutput']['permissionDecision'], 'deny')
+        self.assertEqual(run('not json'), (0, ''))
+        self.assertEqual(run(json.dumps({'hook_event_name': 'PreToolUse', 'tool_name': 'Write', 'tool_input': 5})), (0, ''))
+
+
 ROOT = os.path.dirname(os.path.dirname(HERE))
 
 @unittest.skipUnless(os.path.isdir(os.path.join(ROOT, 'skills', 'third-party')), 'needs the repo, not an installed copy')
@@ -3738,6 +3942,18 @@ class Installer(unittest.TestCase):
         self.assertIn('route.py', json.dumps(hooks['UserPromptSubmit']))  # /quick
         for event in ('PostToolUse', 'Stop'):
             self.assertIn('autosave.py', json.dumps(hooks[event]), event)
+
+    def test_the_edit_lock_is_wired_and_removed(self):
+        self.assertEqual(self.install('--skip-plugins').returncode, 0)
+        self.assertTrue(os.path.exists(os.path.join(self.cfg, 'harness', 'guard', 'lock.py')))
+        hooks = self.settings_now()['hooks']
+        pre = [g for g in hooks['PreToolUse'] if 'lock.py' in json.dumps(g)]
+        self.assertEqual([set(g['matcher'].split('|')) for g in pre], [{'Edit', 'Write', 'MultiEdit', 'NotebookEdit', 'Bash'}])
+        for event in ('Stop', 'SessionEnd'):
+            self.assertIn('lock.py', json.dumps(hooks[event]), event)
+        self.assertEqual(self.install('--uninstall').returncode, 0)
+        path = os.path.join(self.cfg, 'settings.json')
+        self.assertNotIn('lock.py', open(path).read() if os.path.exists(path) else '')
 
     def test_main_session_window_is_400k_and_documented(self):
         out = self.install('--skip-plugins')
