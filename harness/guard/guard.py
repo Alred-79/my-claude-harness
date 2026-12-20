@@ -2,12 +2,13 @@
 """PreToolUse/PostToolUse hook: keep a reserve of the 5-hour and weekly limits.
 
 Interactive sessions: at SOFT, no new subagents or workflows and a one-time wrap-up
-note; at HARD, stop once (your next message carries on).
+note; at HARD, stop once and queue the rest for after the reset (your next message cancels that and carries on).
+Once the limits it was told about have reset, a chat or subagent hears so (reset_note).
 Unattended queue runs (CLAUDE_UNATTENDED=1): wrap up at SOFT, stop at UNATTENDED_STOP.
 Turn off for one 5-hour window: touch <this folder>/state/reserve-off
 burst.py, called from here, stops background work that uses the window too fast.
 """
-import json, os, sys, time
+import json, os, re, sys, time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import burst, usage
@@ -16,6 +17,7 @@ SOFT = {'session': 90, 'week': 95}
 HARD = {'session': 95, 'week': 98}
 UNATTENDED_STOP = {'session': 93, 'week': 97}
 CQ = os.path.join(usage.HERE, 'cq')
+AGAIN = 'Send another message to carry on.'
 
 
 def over(data, limits):
@@ -48,8 +50,8 @@ def decide(hook, data, unattended):
     if not soft:
         return None
     wrap = (f"{soft}. Keep the reserve: start no new work. Finish the current step, write a short handoff "
-            f"note (done, next step, file paths; the main chat's tool limit is lifted, so it writes the note itself), "
-            f"and queue the rest with: "
+            f"note (a file with `handoff` in its name: done, next step, file paths; the main chat's tool limit is lifted, so "
+            f"it writes the note itself), and queue the rest with: "
             f"{CQ} add <name> --cwd <dir> --then '<instructions that point at the note>'")
     if unattended:
         wrap = soft + UNATTENDED_WRAP
@@ -57,7 +59,7 @@ def decide(hook, data, unattended):
         stop = over(data, UNATTENDED_STOP if unattended else HARD)
         if stop and (unattended or once(data, f'halt-{who}')):
             reason = f'{stop}: stopped to keep your reserve. ' + (
-                'The queue will retry after the reset.' if unattended else 'Send another message to carry on.')
+                'The queue will retry after the reset.' if unattended else AGAIN)
             # continue=False alone ends the turn but still runs this call, so refuse it too.
             return {'continue': False, 'stopReason': reason, 'hookSpecificOutput': {
                 'hookEventName': event, 'permissionDecision': 'deny', 'permissionDecisionReason': reason}}
@@ -68,6 +70,193 @@ def decide(hook, data, unattended):
     if event == 'PostToolUse' and once(data, f'warn-{who}'):
         return {'hookSpecificOutput': {'hookEventName': event, 'additionalContext': wrap}}
     return None
+
+
+def load_cq():
+    """cq as a module. It has no .py, and only a stop or a queued job is worth its import."""
+    from importlib import machinery, util
+    loader = machinery.SourceFileLoader('cq', CQ)
+    cq = util.module_from_spec(util.spec_from_loader('cq', loader))
+    loader.exec_module(cq)
+    return cq
+
+
+def is_report(prompt):
+    """Whether a prompt is a worker reporting back, not the user."""
+    return str(prompt or '').lstrip().startswith(('<task-notification', '<agent-message', '<cross-session-message',
+                                                   'Another Claude session sent a message'))
+
+
+# --- the reset note: a record per chat or subagent of the limits it was told about
+
+def safe(text):
+    return re.sub(r'[^A-Za-z0-9_-]', '', str(text))[:100]
+
+
+def note_name(hook):
+    return f"note-{safe(hook.get('session_id'))}-{safe(hook.get('agent_id') or 'main')}.json"
+
+
+def read_note(name):
+    """{'at': when it was first told, 'limits': {limit: when it resets}}, or {} if the record is missing or corrupt."""
+    note = burst.read(name)
+    try:
+        numbers = [note['at'], *(end or 0 for end in note['limits'].values())]
+        if note['limits'] and note['limits'].keys() <= SOFT.keys() and all(isinstance(n, (int, float)) for n in numbers):
+            return note
+    except (KeyError, TypeError, AttributeError):
+        pass
+    return {}
+
+
+def has_reset(data, key, end):
+    """Whether the window that was to end at `end` is over: that time has come, or the window now ends at another time."""
+    now_ends = (data.get(key) or {}).get('resets_at')
+    return not end or end <= time.time() or bool(now_ends) and abs(now_ends - end) > 900
+
+
+def going(note, data):
+    """Whether a limit in the record has not reset yet."""
+    return any(not has_reset(data, key, end) for key, end in note.get('limits', {}).items())
+
+
+def remember(hook, data):
+    note = read_note(note_name(hook))
+    if not going(note, data):
+        note = {'at': time.time(), 'limits': {}}
+    note['limits'].update({key: data[key].get('resets_at') for key in SOFT if usage.percent(data, key) >= SOFT[key]})
+    burst.write(note_name(hook), note)
+
+
+def reset_note(hook):
+    """Once every limit this chat or subagent was told about has reset: the word to carry on, given once. Else ''."""
+    name = note_name(hook)
+    if not os.path.exists(burst.state_file(name)):
+        return ''
+    if hook.get('hook_event_name') == 'UserPromptSubmit':
+        usage.refresh_in_background()   # a chat that uses no tools would miss an early reset
+    data, note = usage.cached(), read_note(name)
+    known = isinstance(data, dict) and all(isinstance(data.get(key), dict) and isinstance(data[key].get('pct'), (int, float))
+                                           for key in SOFT)
+    if not known or over(data, SOFT) or going(note, data) or burst.unattended():
+        return ''
+    try:
+        # Hooks run in parallel, and the one that renames it speaks. (Removals at the same moment can all succeed on macOS.)
+        claimed = burst.state_file(f'{name}.{os.getpid()}')
+        os.rename(burst.state_file(name), claimed)
+        os.remove(claimed)
+    except OSError:
+        return ''
+    names = [{'session': '5-hour', 'week': 'weekly'}[key] for key in SOFT if key in note.get('limits', {})]
+    which = f"{' and '.join(names) or 'usage'} {'limits have' if len(names) > 1 else 'limit has'} reset"
+    text = f'The {which}, so the earlier usage note no longer applies.'
+    left, ran = [], []
+    try:
+        cq = load_cq()
+        with cq.changing(wait=2):
+            mine = cq.own_jobs(hook.get('session_id'), command=None)
+        left = [job['name'] for job in mine if job['status'] == 'waiting']
+        # It took up the work if it started since the first usage note. One the user has not heard of yet counts too.
+        ran = [f"The job {job['name']} took up the unfinished work of this chat and "
+               + ('is running now. Its result will be' if job['status'] == 'running' else f"ended as {job['status']}. Its result is")
+               + f" in {cq.path(job['name'], 'result.txt')}." for job in mine
+               if job.get('auto') and job['status'] not in ('waiting', 'cancelled')
+               and (job.get('told') != job['status'] or job.get('started', 0) >= note.get('at', time.time()))]
+    except (Exception, SystemExit) as e:
+        print(f'usage guard: {e}', file=sys.stderr)
+    text += (f" {' '.join(ran)} Do not repeat that work. Carry on only with what it does not cover." if ran
+             else ' Carry on with the unfinished work.')
+    if left:
+        text += (f" Still queued from this chat, and left alone: {', '.join(left)}. Do not do that work twice: leave it to the "
+                 'queue, or ask the user.')
+    return text
+
+
+# --- the queue: the rest of a stopped chat's work
+
+def auto_prefix(session):
+    return f'auto-{safe(session)[:8]}-'
+
+
+def chat_folder(transcript, tail):
+    """The folder a chat works in, for a job that its subagent's stop queues: the subagent's own may be a worktree that is
+    soon gone. None if it is not known."""
+    project = os.environ.get('CLAUDE_PROJECT_DIR')
+    if project and os.path.isdir(project):
+        return project
+    try:
+        lines = tail(transcript, 1 << 20).split('\n')
+    except (OSError, ValueError):
+        return None
+    for line in reversed(lines):
+        try:
+            entry = json.loads(line)
+            if not entry.get('isSidechain') and os.path.isdir(entry['cwd']):
+                return entry['cwd']
+        except (ValueError, AttributeError, KeyError, TypeError):
+            continue   # cut off, or no message
+    return None
+
+
+def queue_rest(hook, data):
+    """Queue what the stopped chat leaves unfinished, and say so for the stop message."""
+    try:
+        session, transcript = hook['session_id'], hook['transcript_path']
+        # A subagent's work belongs to its chat. Hooks should name the chat's transcript, but do not rely on it.
+        head, own, _ = transcript.partition(f'{os.sep}{session}{os.sep}subagents{os.sep}')
+        if own:
+            transcript = f'{head}{os.sep}{session}.jsonl'
+        told = [read_note(n) for n in os.listdir(usage.STATE) if n.startswith(f'note-{safe(session)}-') and n.endswith('.json')]
+        since = min((note['at'] for note in told if going(note, data)), default=time.time())
+        cq = load_cq()
+        cwd = hook.get('agent_id') and chat_folder(transcript, cq.tail) or hook.get('cwd')
+        job = cq.add_auto(auto_prefix(session) + time.strftime('%m%d-%H%M%S'), session, transcript, cwd, since)
+    except (Exception, SystemExit) as e:
+        print(f'usage guard: {e}', file=sys.stderr)
+        return f'The unfinished work was not queued. {AGAIN}'
+    if not job.get('auto'):
+        return (f"Only the job {job['name']}, which this chat added, is queued: it starts after the reset, and anything else left "
+                f'unfinished is not queued. {AGAIN[:-1]} here; the job stays queued.')
+    return (f"The unfinished work is queued as {job['name']} and starts after the reset, as a read-only run. Sending a message "
+            'here cancels that job and carries on in this chat.')
+
+
+def user_back(hook):
+    """The user writes in a chat: its auto-jobs leave the queue, and it hears what they did. Costs a folder listing if
+    it has none."""
+    session = hook.get('session_id')
+    queue = os.environ.get('CLAUDE_GUARD_QUEUE') or os.path.join(usage.HERE, 'queue')
+    names = [n for n in (os.listdir(queue) if os.path.isdir(queue) else []) if n.startswith(auto_prefix(session))]
+    if not names:
+        return ''
+    try:
+        cq = load_cq()
+        names = [job['name'] for job in cq.untold(session)]
+        return ' '.join(cq.user_is_back(session)) if names and not burst.unattended() else ''
+    except (Exception, SystemExit) as e:
+        print(f'usage guard: {e}', file=sys.stderr)
+        return f"The queue did not answer, so this chat's queued work ({', '.join(names)}) may still run. Tell the user."
+
+
+def prompted(hook):
+    """UserPromptSubmit, from route.py: what the chat should hear about its queued work and a reset."""
+    said = []
+    for part in (reset_note,) if is_report(hook.get('prompt')) else (user_back, reset_note):
+        try:
+            said.append(part(hook))
+        except Exception as e:
+            print(f'usage guard: {e}', file=sys.stderr)
+    return add_context(None, 'UserPromptSubmit', ' '.join(s for s in said if s))
+
+
+def add_context(out, event, text):
+    """The hook output `out` with `text` added for the model."""
+    if not text:
+        return out
+    out = out or {'hookSpecificOutput': {'hookEventName': event}}
+    said = out['hookSpecificOutput'].get('additionalContext')
+    out['hookSpecificOutput']['additionalContext'] = f'{said} {text}' if said else text
+    return out
 
 
 def main():
@@ -83,6 +272,11 @@ def main():
             out = burst.gate(hook, once)
         except Exception as e:
             print(f'burst guard: {e}', file=sys.stderr)
+        if hook.get('hook_event_name') == 'PostToolUse' and not unattended:
+            try:
+                out = add_context(out, 'PostToolUse', reset_note(hook))
+            except Exception as e:
+                print(f'usage guard: {e}', file=sys.stderr)
     if out:
         print(json.dumps(out))
 
@@ -95,7 +289,23 @@ def reserve_off():
 
 
 def reserve(hook, unattended):
-    return None if reserve_off() else decide(hook, usage.cached(), unattended)
+    if reserve_off():
+        return None
+    data = usage.cached()
+    out = decide(hook, data, unattended)
+    try:   # whatever fails from here on, the answer above stands
+        if not out or unattended or burst.unattended():
+            return out
+        try:
+            remember(hook, data)
+        except Exception as e:
+            print(f'usage guard: {e}', file=sys.stderr)
+        if out.get('continue') is False:
+            reason = out['stopReason'].replace(AGAIN, queue_rest(hook, data))
+            out['stopReason'] = out['hookSpecificOutput']['permissionDecisionReason'] = reason
+    except Exception as e:
+        print(f'usage guard: {e}', file=sys.stderr)
+    return out
 
 
 if __name__ == '__main__':

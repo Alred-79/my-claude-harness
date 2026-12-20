@@ -76,6 +76,13 @@ Typing `/heavy`, before or after, lifts the first two until the window resets an
 
 A `claude -p` run started without your settings has no hooks, so it is found in the process list instead: by each tool call in your chats, and every 5 minutes by `cq tick` if you load the scheduler. That list has lost the quotes of each command, so a run whose `-p` comes after its prompt or after a flag the guard does not know is taken for an interactive chat: it is not counted or paused. Without the scheduler, nothing checks while every chat is idle. A burst inside those minutes can overshoot, a script that starts runs is only seen once they are going, and a paused run whose own script has a time limit may still be stopped by it. The numbers are fixed. They come from one user's logs and judgement, not a benchmark.
 
+### After a limit resets
+
+- **You hear about it.** A chat or subagent that was told to keep the reserve is told once, on its next tool call or prompt, when every limit it was warned about has reset, so it carries on instead of still holding back.
+- **The rest is queued.** When the guard stops a chat at 95% of the 5-hour window or 98% of the week, or stops one of its subagents, it adds one job to the queue for that chat. `cq` gives the job the end of the chat (your last request and the steps since, up to three earlier requests cut short, and your answers to its questions) and the newest handoff note the chat wrote. Your last request decides; a bare "continue" means the earlier unfinished work. A subagent's stop queues the job in the chat's folder, not in its own worktree. If the chat has queued a job itself since its usage note, that one is the continuation and no second one is added: the stop message says that anything else left unfinished is not queued. Queued and headless runs add none.
+- **Your next message in that chat cancels the job**, and the work goes on there. A worker's report does not count as your message. If the job has already started or finished, the chat is told where its result is, also by the note about the reset. A job whose run was killed counts as waiting. Jobs you add by hand are never touched.
+- **Limits.** The job is read-only: it reads in the chat's folder and writes out the commands and edits that are left. It starts only if the scheduler is loaded (or you run `cq tick`). The guard stops each agent once per window, so a chat you carry on past 95% is not queued again when it reaches the real limit.
+
 ### Project files and /save
 
 Everything kept about a project lives in its `docs/` folder. A file is created only when there is something to put in it.

@@ -253,17 +253,15 @@ def quick_mark(hook):
 def decide(hook):
     if hook.get('hook_event_name') == 'UserPromptSubmit':
         sys.path.insert(0, HERE)
-        import burst
+        import burst, guard
         burst.typed(hook)
         prompt = str(hook.get('prompt') or '').lstrip()
-        if prompt.startswith('<task-notification'):
-            return None  # a worker reporting back is not a new prompt
         if re.match(r'/quick(\s|$)', prompt):
             os.makedirs(STATE, exist_ok=True)
             open(quick_mark(hook), 'w').close()
-        elif os.path.exists(quick_mark(hook)):
+        elif not guard.is_report(prompt) and os.path.exists(quick_mark(hook)):  # a worker's report is not a new prompt
             os.remove(quick_mark(hook))
-        return None
+        return guard.prompted(hook)
     if hook.get('hook_event_name') in ('SubagentStart', 'SubagentStop'):
         child_event(hook)
         return None

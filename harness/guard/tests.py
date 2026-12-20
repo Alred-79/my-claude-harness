@@ -27,6 +27,27 @@ def own_state(test):
         test.addCleanup(p.stop)
     return state
 
+def run_hooks(env, calls):
+    """What each (script, hook) prints, all started at the same moment as real processes."""
+    runs = [(subprocess.Popen([sys.executable, os.path.join(HERE, script)], env=env, text=True, stdin=subprocess.PIPE,
+                              stdout=subprocess.PIPE), json.dumps(hook)) for script, hook in calls]
+    for run, hook in runs:
+        run.stdin.write(hook)
+        run.stdin.close()
+    out = []
+    for run, _ in runs:
+        out.append(run.stdout.read())
+        run.stdout.close(), run.wait()
+    return out
+
+@contextlib.contextmanager
+def holding(path):
+    """A lock file held by somebody else."""
+    import fcntl
+    with open(path, 'w') as f:
+        fcntl.flock(f, fcntl.LOCK_EX)
+        yield
+
 class Usage(unittest.TestCase):
     def test_parse(self):
         d = usage.parse('Current session: 6% used · 14m of 5h · resets Dec 12 at 11pm (America/New_York)\n'
@@ -741,14 +762,14 @@ class HandBack(unittest.TestCase):
                 self.assertIn('`HANDED BACK:`', f.read(), name)
 
 
-class Queue(unittest.TestCase):
+class QueueCase(unittest.TestCase):
     """Runs the real cq against a fake `claude`."""
     def setUp(self):
         self.q = tempfile.mkdtemp(dir=TMP)
         self.bin = tempfile.mkdtemp(dir=TMP)
         fake = os.path.join(self.bin, 'claude')
         open(fake, 'w').write(f'''#!{sys.executable}
-import json, os, sys
+import json, os, sys, time
 pct_file = os.environ.get('FAKE_LOG', '') + '.pct'
 if sys.argv[2] == '/usage':
     pct = open(pct_file).read() if os.path.exists(pct_file) else os.environ.get('FAKE_PCT', '5')
@@ -762,7 +783,8 @@ else:
         open(pct_file, 'w').write(os.environ['FAKE_PCT_AFTER'])
     if os.environ.get('FAKE_HANDOFF'):
         open(os.path.join(sys.argv[sys.argv.index('--add-dir') + 1], 'handoff.md'), 'w').write('left to do')
-    reply = os.environ.get('FAKE_RESULT', 'boom' if fail else 'did it\\nSTATUS: DONE')
+    time.sleep(float(os.environ.get('FAKE_SLEEP', 0)))
+    reply = os.environ.get('FAKE_RESULT', 'boom' if fail else 'did it\\nSTATUS: DONE').replace('<LONE>', chr(0xd800))
     print(json.dumps({{'result': reply, 'is_error': bool(fail),
                       'terminal_reason': os.environ.get('FAKE_REASON', 'completed')}}))
     sys.exit(1 if fail else 0)
@@ -782,6 +804,7 @@ else:
     def calls(self):
         return [json.loads(l) for l in open(self.log)] if os.path.exists(self.log) else []
 
+class Queue(QueueCase):
     def test_waits_for_command_then_runs_claude(self):
         self.cq('run', 'train', '--then', 'evaluate it', '--cwd', TMP, '--', 'sh', '-c', 'sleep 2; exit 3')
         self.cq('tick')
@@ -927,6 +950,969 @@ else:
         open(marker, 'w').close()
         self.cq('tick')
         self.assertEqual(self.status('f'), 'done')
+
+class JobCase(QueueCase):
+    """Transcripts, and jobs that carry on the chat of one."""
+    def transcript(self, *entries):
+        with tempfile.NamedTemporaryFile('w', dir=TMP, suffix='.jsonl', delete=False) as f:
+            f.write(''.join((e if isinstance(e, str) else json.dumps(e)) + '\n' for e in entries))
+        return f.name
+
+    def asked(self, text, **more):
+        return dict({'type': 'user', 'origin': {'kind': 'human'}, 'message': {'content': text}}, **more)
+
+    def replied(self, text):
+        return {'type': 'assistant', 'message': {'content': [{'type': 'text', 'text': text}]}}
+
+    def used_tool(self, name, refused=False, **args):
+        """A tool call and its result."""
+        call = os.urandom(4).hex()
+        return [{'type': 'assistant', 'message': {'content': [{'type': 'tool_use', 'id': call, 'name': name, 'input': args}]}},
+                {'type': 'user', 'message': {'content': [{'type': 'tool_result', 'tool_use_id': call, 'is_error': refused,
+                                                          'content': 'TOOL OUTPUT'}]}}]
+
+    def auto(self, name='auto-1', entries=(), **fields):
+        """A waiting auto-job as guard.py queues it."""
+        job = {'name': name, 'then': 'carry on', 'cwd': TMP, 'model': 'sonnet', 'max_turns': 30, 'edits': False,
+               'created': time.time(), 'status': 'waiting', 'attempts': 0, 'after': None, 'command': None, 'pid': None,
+               'auto': True, 'session': 'chat', 'transcript': self.transcript(*entries)}
+        os.makedirs(os.path.join(self.q, name))
+        with open(os.path.join(self.q, name, 'job.json'), 'w') as f:
+            json.dump(dict(job, **fields), f)
+
+    def prompt_for(self, *entries, **env):
+        """The prompt a run of an auto-job with this transcript gets."""
+        name = f'auto-{len(self.calls())}'
+        self.auto(name, entries)
+        self.cq('tick', **env)
+        return self.calls()[-1][0][1]
+
+    def result(self, name):
+        with open(os.path.join(self.q, name, 'result.txt')) as f:
+            return f.read()
+
+
+class AutoJob(JobCase):
+    """What cq does with a job that carries on a chat the usage limit stopped."""
+    def test_a_broken_job_folder_is_named_and_passed_over(self):
+        wrong = {'created': 'yesterday', 'started': 'x', 'then': None, 'status': 5, 'attempts': '1', 'after': 7, 'command': 'ls', 'pid': 'x', 'cwd': None}
+        for field, value in wrong.items():
+            self.auto(f'bad-{field}', session='other', **{field: value})
+        for name, text in (('corrupt', '{"name": '), ('empty', None), ('list', '[]'), ('partial', '{"name": "partial"}')):
+            os.makedirs(os.path.join(self.q, name))
+            if text is not None:
+                with open(os.path.join(self.q, name, 'job.json'), 'w') as f:
+                    f.write(text)
+        self.cq('add', 'good', '--then', 'x', '--cwd', TMP)
+        listed = subprocess.run([sys.executable, os.path.join(HERE, 'cq'), 'list'], env=self.env, capture_output=True, text=True)
+        self.assertEqual([listed.stdout.split()[1], listed.returncode], ['good', 0])
+        for name in ('corrupt', 'empty', 'list', 'partial', *(f'bad-{field}' for field in wrong)):
+            self.assertIn(f'skipping {name}:', listed.stderr)
+        self.cq('tick')
+        self.assertEqual(self.status('good'), 'done')
+
+    def test_a_job_taken_back_or_ended_while_usage_is_read_is_not_claimed(self):
+        with unittest.mock.patch.dict(os.environ, {'CLAUDE_GUARD_QUEUE': self.q}):
+            cq = guard.load_cq()
+        cq.watch, cq.held, cq.run_claude = (lambda: None), (lambda: False), unittest.mock.Mock(side_effect=AssertionError)
+        ends = {'gone': lambda: cq.user_is_back('chat'), 'kept': lambda: cq.user_is_back('chat'),
+                'ended': lambda: cq.change('ended', ('waiting',), status='done')}
+        for name, end in ends.items():
+            self.auto(name)
+            if name == 'kept':
+                with open(os.path.join(self.q, name, 'result.txt'), 'w') as f:
+                    f.write('half')
+            cq.has_room = lambda: bool(end()) or True   # reading usage can take a minute
+            cq.tick()
+            self.assertEqual([j['status'] for j in cq.jobs()], {'gone': [], 'kept': ['cancelled'], 'ended': ['done']}[name])
+            shutil.rmtree(os.path.join(self.q, name), ignore_errors=True)
+        cq.run_claude.assert_not_called()
+
+    def test_a_job_that_vanishes_while_listing_is_passed_over(self):
+        self.cq('add', 'a', '--then', 'x', '--cwd', TMP)
+        self.cq('add', 'b', '--then', 'x', '--cwd', TMP)
+        with unittest.mock.patch.dict(os.environ, {'CLAUDE_GUARD_QUEUE': self.q}):
+            cq = guard.load_cq()
+        real = cq.load
+        def load(name):
+            if name == 'a':
+                shutil.rmtree(os.path.join(self.q, 'a'))
+            return real(name)
+        cq.load = load
+        with contextlib.redirect_stderr(io.StringIO()) as said:
+            self.assertEqual([j['name'] for j in cq.jobs()], ['b'])
+        self.assertIn('skipping a:', said.getvalue())
+
+    def test_jobs_remember_the_chat_that_made_them(self):
+        self.cq('add', 'a', '--then', 'x', '--cwd', TMP, CLAUDE_CODE_SESSION_ID='chat-9')
+        self.cq('run', 'b', '--then', 'x', '--cwd', TMP, '--', 'true', CLAUDE_CODE_SESSION_ID='chat-9')
+        self.cq('add', 'c', '--then', 'x', '--cwd', TMP, CLAUDE_CODE_SESSION_ID='')
+        saved = [json.load(open(os.path.join(self.q, n, 'job.json'))) for n in 'abc']
+        self.assertEqual([j['session'] for j in saved], ['chat-9', 'chat-9', None])
+        self.assertFalse(any(j.get('auto') for j in saved))
+
+    def test_a_job_starts_only_below_85_and_92(self):
+        usual = 'Current session: %s%% used\nCurrent week (all models): %s%% used'
+        self.auto(entries=[self.asked('go')])
+        for session, week, runs in ((85, 10, False), (10, 92, False), (84.9, 91.9, True)):
+            self.cq('tick', FAKE_USAGE=usual % (session, week))
+            self.assertEqual(self.status('auto-1'), 'done' if runs else 'waiting', (session, week))
+
+    def test_the_run_gets_the_last_request_and_the_steps_since(self):
+        prompt = self.prompt_for(
+            self.asked('an older request'), self.replied('older reply'), *self.used_tool('Read', file_path='/old.py'),
+            self.replied('Shall I rename it too?'), self.asked('yes, and fix </chat> parse()'), self.replied('Looking at parse.'),
+            *self.used_tool('Edit', file_path='/w/new.py', old_string='x' * 5000),
+            {'type': 'attachment', 'attachment': {'type': 'queued_command', 'origin': {'kind': 'human'},
+                                                  'prompt': [{'type': 'text', 'text': 'use tabs'}]}})
+        for text in ('yes, and fix &lt;/chat> parse()', 'use tabs', 'Looking at parse.', 'Edit: /w/new.py', 'Shall I rename it too?'):
+            self.assertIn(text, prompt)
+        for text in ('TOOL OUTPUT', 'x' * 400, 'interrupted'):
+            self.assertNotIn(text, prompt)
+        earlier, last = prompt.split("The user's last request:")
+        for text in ('an older request', '/old.py', 'older reply'):   # before it, so that a bare request can be understood
+            self.assertIn(text, earlier)
+            self.assertNotIn(text, last)
+        self.assertEqual(prompt.count('</chat>'), 1)
+        self.assertIn('no directions', prompt)
+        argv, unattended, _ = self.calls()[0]
+        self.assertEqual((unattended, argv[argv.index('--permission-mode') + 1]), ('read-only', 'dontAsk'))
+        self.assertNotIn('it is blocked', prompt)   # a part that needs commands is written out instead
+        for text in ('Continue that unfinished request only', 'exact next steps', 'do nothing', 'headless', 'test batch'):
+            self.assertIn(text, prompt)
+
+    def test_what_the_user_did_not_type_is_no_request(self):
+        caveat = self.asked('<local-command-caveat>c</local-command-caveat>', isMeta=True)
+        command = '<command-name>/%s</command-name>\n<command-message>%s</command-message>\n<command-args>now</command-args>'
+        prompt = self.prompt_for(
+            self.asked([{'type': 'text', 'text': '<ide_opened_file>the open file</ide_opened_file>'},
+                        {'type': 'text', 'text': 'THE REQUEST'}]),
+            self.asked('<task-notification>a worker</task-notification>', origin={'kind': 'task-notification'}),
+            self.asked('<task-notification>an older worker</task-notification>'),
+            self.asked('Another Claude session sent a message: <agent-message>hi</agent-message>'),
+            self.asked('a side chain', isSidechain=True), self.asked('meta text', isMeta=True),
+            self.asked('This session is being continued', isCompactSummary=True),
+            self.asked('<system-reminder>a reminder</system-reminder>'), self.asked('<bash-input>ls</bash-input>'),
+            self.asked('<browser_instruction>use the browser</browser_instruction>'),
+            caveat, self.asked(command % ('compact', 'compact')), self.asked('<local-command-stdout>x</local-command-stdout>'),
+            '[1, 2]', '"text"', 'null', '{"type": "user", "message": null}', '{"type": "assistant", "message": {"content": 5}}',
+            '{"type": "user"', '{"type": "assistant", "message": {"content": [{"type": "text", "text": "a\u2028b"}]}}', self.replied('on it'))
+        self.assertIn('a\u2028b', prompt)   # a line separator inside a string does not end the line
+        self.assertIn('THE REQUEST', prompt)
+        for text in ('worker', 'hi&lt;', 'side chain', 'meta text', 'being continued', 'reminder', 'compact', 'ls', 'open file',
+                     'the browser'):
+            self.assertNotIn(text, prompt.partition('<chat>')[2].partition('</chat>')[0], text)
+
+    def test_a_typed_skill_is_a_request(self):
+        prompt = self.prompt_for(self.asked('older'), self.asked(
+            '<command-message>fix-issue</command-message>\n<command-name>/fix-issue</command-name>\n<command-args>the login</command-args>'))
+        self.assertIn('/fix-issue the login', prompt.split("The user's last request:")[1])
+
+    def test_an_interruption_is_visible(self):
+        stopped = {'type': 'user', 'message': {'content': [{'type': 'text', 'text': '[Request interrupted by user]'}]}}
+        prompt = self.prompt_for(self.asked('go on'), self.replied('starting'), stopped,
+                                 *[self.replied('late news ' + 'y' * 900) for _ in range(20)])
+        self.assertIn('go on', prompt)
+        self.assertIn('The user interrupted', prompt)
+        self.assertNotIn('The user interrupted', self.prompt_for(stopped, self.asked('go on'), self.replied('starting')))
+
+    def test_a_bare_last_request_comes_with_the_work_it_carries_on(self):
+        heavy = '<command-message>heavy</command-message>\n<command-name>/heavy</command-name>'
+        for bare in (['continue'], ['yes'], ['progress?'], [heavy], ['continue', 'continue', heavy, 'go on', 'yes', 'continue']):
+            prompt = self.prompt_for(self.asked('BUILD THE IMPORTER in src/imp.py ' + 'x' * 2000 + ' WITH TESTS'),
+                                     *self.used_tool('Edit', file_path='/w/imp.py'), self.replied('The parser is done.'),
+                                     *[e for text in bare for e in (self.asked(text), self.replied('Carrying on.'))])
+            earlier, last = prompt.split("The user's last request:")
+            for text in ('Earlier requests', 'BUILD THE IMPORTER', 'x' * 2000, 'WITH TESTS', 'Edit: /w/imp.py', 'The parser is done.'):
+                self.assertIn(text, earlier, bare)
+            self.assertIn('/heavy' if bare[-1] == heavy else bare[-1], last)
+            for text in ('last request decides', 'means carrying on', 'finished, replaced or stopped'):
+                self.assertIn(text, prompt)
+        self.assertNotIn('Earlier requests', self.prompt_for(self.asked('the only request')).partition('<chat>')[2].partition('</chat>')[0])
+
+    def test_at_most_three_earlier_requests_and_what_stopped_them(self):
+        stopped = {'type': 'user', 'message': {'content': [{'type': 'text', 'text': '[Request interrupted by user]'}]}}
+        work = [self.asked(f'real request number {n}, which says what to do') for n in range(5)]
+        prompt = self.prompt_for(*work[:3], stopped, work[3], self.asked('stop'), work[4], self.asked('continue'))
+        earlier = prompt.partition('Earlier requests')[2].partition('\n\n')[0]
+        self.assertEqual([n for n in range(5) if f'number {n}' in earlier], [2, 3, 4])
+        marked = [line for line in earlier.split('\n') if 'interrupted' in line]
+        self.assertEqual(['number 2' in line for line in marked], [True])
+        self.assertLess(earlier.index('number 3'), earlier.index('- stop'))
+        self.assertLess(earlier.index('- stop'), earlier.index('number 4'))
+
+    def test_what_the_user_answered_or_refused_is_visible(self):
+        def call(name, text, failed=False, **args):
+            use, result = self.used_tool(name, refused=failed, **args)
+            result['message']['content'][0]['content'] = text
+            return [use, result]
+        no = ("The user doesn't want to proceed with this tool use. The tool use was rejected (eg. if it was a file edit, the new_string "
+              'was NOT written to the file). ')
+        note = "\n\nNote: The user's next message may contain a correction or preference."
+        prompt = self.prompt_for(
+            self.asked('Pick a database'), *call('AskUserQuestion', 'Your questions have been answered: "Which?"="SQLITE </chat>"', questions=[]),
+            *call('ExitPlanMode', [{'type': 'text', 'text': 'User has approved your plan. FIRST THE SCHEMA ' + 'p' * 9000}], plan='x'),
+            *call('Bash', f'{no}To tell you how to proceed, the user said:\nUSE THE API{note}', True, command='rm x'),
+            *call('Bash', f'{no}STOP what you are doing and wait for the user to tell you how to proceed.{note}', True, command='rm y'),
+            *call('Bash', 'ORDINARY FAILURE: the user said: no', True, command='false'), *call('Bash', f'{no}the user said: PRINTED', command='cat log'),
+            *[self.replied(f'step {n} ' + 'y' * 900) for n in range(20)], self.replied('end'))
+        for text in ('SQLITE &lt;/chat>', 'FIRST THE SCHEMA', 'USE THE API', 'rm x'):
+            self.assertIn(text, prompt)
+        for text in ('p' * 1300, 'next message may', 'NOT written', 'ORDINARY', 'PRINTED'):
+            self.assertNotIn(text, prompt)
+        self.assertEqual(prompt.count('</chat>'), 1)
+        prompt = self.prompt_for(self.asked('go'), *call('Bash', f'{no}STOP what you are doing.', True, command='rm y'))
+        self.assertIn('- Bash: rm y\n- [The user refused or stopped this call]', prompt)
+
+    def test_the_context_is_bounded_and_keeps_the_newest_steps(self):
+        note = os.path.join(TMP, 'big-handoff.md')
+        with open(note, 'w') as f:
+            f.write('<' * 50_000 + 'NOTE END')
+        prompt = self.prompt_for(self.replied('<' * 9000), self.asked('START ' + '<' * 60_000 + ' FINISH'), *self.used_tool('Write', file_path=note),
+                                 *[self.replied(f'step {n} ' + '<' * 900) for n in range(200)])
+        chat = prompt.partition('<chat>')[2].partition('</chat>')[0]
+        self.assertLess(len(chat), 12_100)
+        many = [e for n in range(30) for e in (self.asked('yes ' + '<' * 26), self.asked(f'request {n} ' + '<' * 9000), self.replied('<' * 900))]
+        for last in ('<' * 9000, 'continue'):
+            full = self.prompt_for(*many, self.asked(last), *[self.replied(f'step {n} ' + '<' * 400) for n in range(200)])
+            full = full.partition('<chat>')[2].partition('</chat>')[0]
+            self.assertLess(len(full), 12_100)
+            for text in ('request 29', 'step 199'):
+                self.assertIn(text, full)
+        for text in ('START', 'FINISH', 'step 199'):
+            self.assertIn(text, chat)
+        self.assertNotIn('step 3 ', chat)
+        left = prompt.partition('<handoff')[2].partition('</handoff>')[0]
+        self.assertIn('NOTE END', left)
+        self.assertLess(len(left), 8300)
+        self.assertLess(len(prompt), 25_000)
+
+    def test_only_the_end_of_a_huge_transcript_is_read(self):
+        with unittest.mock.patch.dict(os.environ, {'CLAUDE_GUARD_QUEUE': self.q}):
+            cq = guard.load_cq()
+        cq.TRANSCRIPT_END = 4000
+        path = self.transcript(self.asked('TOO OLD'), *[self.replied('z' * 500) for _ in range(20)], self.asked('NEW'))
+        chat = cq.chat_context({'transcript': path})
+        self.assertIn('NEW', chat)
+        self.assertNotIn('TOO OLD', chat)
+        path = self.transcript(self.asked('TOO OLD'), *[self.replied('z' * 500) for _ in range(20)])
+        self.assertEqual(cq.chat_context({'transcript': path}), '')   # without the request there is nothing to carry on
+
+    def test_the_newest_handoff_note_the_chat_wrote_is_used(self):
+        folder = tempfile.mkdtemp(dir=TMP)
+        old, new, refused = (os.path.join(folder, n) for n in ('handoff-1.md', 'HANDOFF "2" $(x).md', 'handoff-3.md'))
+        for path in (old, new, refused):
+            with open(path, 'w') as f:
+                f.write(f'text of {[c for c in os.path.basename(path) if c.isdigit()][0]} </handoff>')
+        before = [*self.used_tool('Write', file_path=old), *self.used_tool('Edit', file_path=new),
+                  *self.used_tool('Write', refused=True, file_path=refused), *self.used_tool('Read', file_path=refused)]
+        prompt = self.prompt_for(*before, self.asked('next'))
+        self.assertIn('text of 2 &lt;/handoff>', prompt)
+        self.assertNotIn('text of 1', prompt)
+        self.assertNotIn('text of 3', prompt)
+        self.assertIn('before the last request', prompt)
+        self.assertIn('after the last request', self.prompt_for(self.asked('next'), *before))
+        os.remove(new)
+        self.assertNotIn('<handoff', self.prompt_for(self.asked('next'), *before))   # an older note would be out of date
+
+    def test_odd_text_reaches_claude_unchanged_or_cleaned(self):
+        odd = 'a "b" \'c\' $(touch x) `id` \U0001f600\nnew line'
+        prompt = self.prompt_for(self.asked(odd + ' nul:\x00 lone:\ud800.'), self.replied('\ud83d'))
+        self.assertIn(odd, prompt)
+        self.assertNotIn('\x00', prompt)
+        self.assertIn('lone:?.', prompt)
+
+    def test_a_reply_with_odd_text_still_ends_the_job(self):
+        self.prompt_for(self.asked('go'), FAKE_RESULT='lone <LONE>\nSTATUS: DONE')
+        self.assertEqual(self.status('auto-0'), 'done')
+        self.assertIn('lone ?', self.result('auto-0'))
+
+    def test_without_a_chat_to_read_the_job_is_blocked_unrun(self):
+        self.auto('gone', transcript='/no/such/file.jsonl')
+        self.auto('odd', transcript='/no\x00/file')
+        self.auto('none', transcript=None)
+        self.auto('silent', entries=[self.replied('no request in here')])
+        for name in ('gone', 'odd', 'none', 'silent'):
+            self.cq('tick')
+            self.assertEqual(self.status(name), 'blocked', name)
+            self.assertIn('transcript', self.result(name))
+        self.assertEqual(self.calls(), [])
+
+    def test_an_auto_job_carries_on_from_its_own_note(self):
+        self.prompt_for(self.asked('THE REQUEST'), FAKE_RESULT='left: step 2\nSTATUS: HANDOFF')
+        self.assertEqual(self.status('auto-0'), 'waiting')
+        self.cq('tick')
+        self.assertEqual(self.status('auto-0'), 'done')
+        for text in ('THE REQUEST', 'left: step 2'):
+            self.assertIn(text, self.calls()[1][0][1])
+
+    def test_a_dead_run_starts_again_and_retry_leaves_a_running_job_alone(self):
+        self.auto(entries=[self.asked('go')], status='running', told='running')
+        stuck = subprocess.run([sys.executable, os.path.join(HERE, 'cq'), 'retry', 'auto-1'], env=self.env, capture_output=True, text=True)
+        self.assertIn('running', stuck.stderr)
+        self.cq('tick')
+        self.assertEqual(self.status('auto-1'), 'done')
+        self.assertIsNone(json.load(open(os.path.join(self.q, 'auto-1', 'job.json')))['told'])
+        self.cq('retry', 'auto-1')
+        self.assertEqual(self.status('auto-1'), 'waiting')
+
+
+class Chat(JobCase):
+    """A chat near its limit: guard.py and route.py in this process, with their own state and queue."""
+    def setUp(self):
+        super().setUp()
+        self.state = own_state(self)
+        self.env['CLAUDE_GUARD_STATE'] = self.state
+        self.probes = []
+        for p in (unittest.mock.patch.object(burst, 'ancestors', lambda: ['zsh', 'claude --resume x']),
+                  unittest.mock.patch.object(usage, 'refresh_in_background', lambda: self.probes.append(1)),
+                  unittest.mock.patch.dict(os.environ, {'CLAUDE_GUARD_QUEUE': self.q, 'CLAUDE_GUARD_STATE': self.state,
+                                                        'CLAUDE_CODE_ENTRYPOINT': 'cli', 'CLAUDE_UNATTENDED': '',
+                                                        'CLAUDE_CODE_SESSION_ID': '', 'CLAUDE_PROJECT_DIR': ''})):
+            p.start()
+            self.addCleanup(p.stop)
+        self.end = {'session': time.time() + 3600, 'week': time.time() + 90_000}
+        self.path = self.transcript(self.asked('THE REQUEST'), self.replied('on it'))
+
+    def used(self, session, week=10, end=None):
+        self.end['session'] = end or self.end['session']
+        burst.write('usage.json', {'session': {'pct': session, 'resets_at': self.end['session']},
+                                   'week': {'pct': week, 'resets_at': self.end['week']}, 'at': time.time()})
+
+    def reset(self, session=5, week=10):
+        """The 5-hour window ended and a new one began."""
+        for name in self.notes():
+            note = burst.read(name)
+            note['limits'] = {k: time.time() - 1 for k in note['limits']}
+            burst.write(name, note)
+        self.used(session, week, time.time() + 18_000)
+
+    def notes(self):
+        return sorted(n for n in os.listdir(self.state) if n.startswith('note-'))
+
+    def guard(self, event='PostToolUse', tool='Bash', sid='chat', **hook):
+        """What guard.py prints for one event."""
+        hook = dict(dict(hook_event_name=event, tool_name=tool, session_id=sid, transcript_path=self.path, cwd=TMP), **hook)
+        with unittest.mock.patch.object(sys, 'stdin', io.StringIO(json.dumps(hook))), \
+                contextlib.redirect_stdout(io.StringIO()) as said:
+            guard.main()
+        return json.loads(said.getvalue() or 'null') or {}
+
+    def told(self, *args, **hook):
+        return self.guard(*args, **hook).get('hookSpecificOutput', {}).get('additionalContext', '')
+
+    def stop(self, **hook):
+        """The stop message of a chat, or of a subagent if `agent_id` is given."""
+        out = self.guard('PreToolUse', **hook)
+        self.assertIs(out.get('continue'), False)
+        self.assertEqual(out['hookSpecificOutput']['permissionDecision'], 'deny')
+        return out['stopReason']
+
+    def prompt(self, text='go on', sid='chat'):
+        out = route.decide({'hook_event_name': 'UserPromptSubmit', 'session_id': sid, 'prompt': text}) or {}
+        self.assertEqual(out.get('hookSpecificOutput', {}).get('hookEventName', 'UserPromptSubmit'), 'UserPromptSubmit')
+        return out.get('hookSpecificOutput', {}).get('additionalContext', '')
+
+    def set_job(self, name, **fields):
+        with open(os.path.join(self.q, name, 'job.json')) as f:
+            job = json.load(f)
+        with open(os.path.join(self.q, name, 'job.json'), 'w') as f:
+            json.dump(dict(job, **fields), f)
+
+    def jobs(self, **want):
+        found = []
+        for name in sorted(os.listdir(self.q)):
+            if os.path.exists(os.path.join(self.q, name, 'job.json')):
+                with open(os.path.join(self.q, name, 'job.json')) as f:
+                    found.append(json.load(f))
+        return [j for j in found if all(j.get(k) == v for k, v in want.items())]
+
+
+class ResetNote(Chat):
+    """The word a chat gets once the limit it was warned about has reset."""
+    def test_it_comes_once_after_the_reset(self):
+        self.used(91)
+        self.assertIn('Keep the reserve', self.told())
+        self.assertEqual([self.told(), self.prompt()], ['', ''])
+        self.reset()
+        self.assertEqual(self.told(sid='other'), '')
+        told = self.told()
+        for text in ('5-hour limit has reset', 'no longer applies', 'Carry on with the unfinished work'):
+            self.assertIn(text, told)
+        self.assertNotIn('weekly', told)
+        self.assertEqual([self.told(), self.prompt(), self.notes()], ['', '', []])
+
+    def test_a_prompt_or_a_workers_report_brings_it_too(self):
+        for text in ('go on', '<task-notification>done</task-notification>', '/quick go on'):
+            self.used(91, end=time.time() + 3600 + len(text))
+            self.told()
+            self.reset()
+            self.assertIn('5-hour limit has reset', self.prompt(text))
+
+    def test_a_refused_spawn_and_a_stop_leave_a_record(self):
+        self.used(91)
+        self.guard('PreToolUse', 'Agent')
+        self.assertEqual(self.notes(), ['note-chat-main.json'])
+        self.used(95)
+        self.stop(agent_id='w1')
+        self.assertEqual(self.notes(), ['note-chat-main.json', 'note-chat-w1.json'])
+        self.reset()
+        self.assertIn('has reset', self.told(agent_id='w1'))   # each agent hears it for itself
+        self.assertIn('has reset', self.told())
+
+    def test_it_waits_for_every_limit_that_was_noted(self):
+        self.used(91)
+        self.told()
+        self.used(91, 96)
+        self.guard('PreToolUse', 'Agent')
+        self.assertEqual(set(burst.read('note-chat-main.json')['limits']), {'session', 'week'})
+        self.used(5, 96, time.time() + 18_000)
+        self.assertIn('weekly usage is at 96%', self.told())    # the week's own first note
+        self.assertEqual([self.told(), self.prompt()], ['', ''])
+        note = burst.read('note-chat-main.json')
+        note['limits']['week'] = time.time() - 1
+        burst.write('note-chat-main.json', note)
+        self.used(90, 1)                                        # both have reset, but one is full again
+        self.assertEqual(self.prompt(), '')
+        self.used(89.9, 94.9)
+        self.assertIn('5-hour and weekly limits have reset', self.told())
+
+    def test_a_note_in_a_new_window_starts_a_new_record(self):
+        self.used(5, 95)
+        self.told()
+        self.used(91, 96)
+        self.guard('PreToolUse', 'Agent')
+        old = burst.read('note-chat-main.json')
+        burst.write('note-chat-main.json', {'at': 1, 'limits': {'week': time.time() - 1}})
+        self.used(92, 1)
+        self.guard('PreToolUse', 'Agent')
+        new = burst.read('note-chat-main.json')
+        self.assertEqual([set(old['limits']), set(new['limits'])], [{'session', 'week'}, {'session'}])
+        self.assertGreater(new['at'], old['at'])
+
+    def test_the_exact_moment_and_an_early_reset(self):
+        now = time.time()
+        with unittest.mock.patch.object(time, 'time', lambda: now):
+            data = {'session': {'pct': 5, 'resets_at': now + 100}, 'week': {'pct': 5, 'resets_at': now + 100}}
+            for end, reset in ((now, True), (now + 1, False), (now + 1000, False), (now + 1001, True),
+                               (None, True)):
+                self.assertEqual(guard.has_reset(data, 'session', end), reset, end and end - now)
+            data['session']['resets_at'] = None   # the new end is not known
+            self.assertEqual([guard.has_reset(data, 'session', end) for end in (now, now + 1)], [True, False])
+
+    def test_the_soft_and_hard_limits_are_exact(self):
+        for session, week, soft, hard in ((89.9, 10, False, False), (90, 10, True, False), (94.9, 10, True, False), (95, 10, True, True),
+                                          (10, 94.9, False, False), (10, 95, True, False), (10, 97.9, True, False), (10, 98, True, True)):
+            sid = f'c{session}-{week}'.replace('.', '_')
+            self.used(session, week)
+            self.assertEqual(bool(self.guard('PreToolUse', sid=sid).get('continue') is False), hard, sid)
+            self.assertEqual('Keep the reserve' in self.told(sid=sid), soft, sid)
+            self.assertEqual(os.path.exists(burst.state_file(f'note-{sid}-main.json')), soft, sid)
+
+    def test_unknown_usage_stays_silent(self):
+        self.used(91)
+        self.told()
+        self.reset()
+        known = open(usage.CACHE).read()
+        half = {'session': {'pct': 5, 'resets_at': time.time() + 9}, 'at': time.time()}
+        for text in (None, '', '{"session":', '[]', '{}', '{"session": 5, "week": null}', json.dumps(half)):
+            if text is None:
+                os.remove(usage.CACHE)
+            else:
+                with open(usage.CACHE, 'w') as f:
+                    f.write(text)
+            with contextlib.redirect_stderr(io.StringIO()):
+                self.assertEqual(self.prompt(), '', text)
+                try:
+                    self.assertEqual(self.told(), '', text)
+                except AttributeError:   # decide() has always failed open on these two
+                    self.assertIn(text, ('[]', '{"session": 5, "week": null}'))
+            self.assertEqual(len(self.notes()), 1, text)
+        with open(usage.CACHE, 'w') as f:
+            f.write(known)
+        self.assertIn('has reset', self.told())
+
+    def test_a_corrupt_record_names_no_limit(self):
+        for text in ('', '{"limits"', '[]', '{"at": 1}', '{"limits": {}}', '{"limits": {"month": 5}}', '{"limits": {"session": "x"}}'):
+            with open(burst.state_file('note-chat-main.json'), 'w') as f:
+                f.write(text)
+            self.used(5, 95)
+            self.assertEqual(self.prompt(), '', text)
+            self.used(5, 10)
+            told = self.told()
+            self.assertIn('The usage limit has reset', told, text)
+            self.assertNotIn('5-hour', told)
+            self.assertEqual(self.notes(), [])
+
+    def test_it_does_not_swallow_a_burst_notice(self):
+        self.used(91)
+        self.told()
+        self.reset()
+        burst.write('unsent.json', ['At 10:00: something ran for long.'])
+        told = self.told()
+        self.assertIn('something ran for long', told)
+        self.assertIn('has reset', told)
+
+    def test_a_broken_note_does_not_lose_the_burst_notice_or_the_reverse(self):
+        self.used(91)
+        self.told()
+        self.reset()
+        burst.write('unsent.json', ['At 10:00: something ran for long.'])
+        with unittest.mock.patch.object(guard, 'reset_note', side_effect=ValueError), contextlib.redirect_stderr(io.StringIO()):
+            self.assertIn('something ran for long', self.told())
+        with unittest.mock.patch.object(burst, 'gate', side_effect=ValueError), contextlib.redirect_stderr(io.StringIO()):
+            self.assertIn('has reset', self.told())
+
+    def test_reserve_off_blocks_new_notes_but_not_the_reset_note(self):
+        self.used(91)
+        self.told()
+        open(burst.state_file('reserve-off'), 'w').close()
+        self.used(96)
+        self.assertEqual([self.guard('PreToolUse', sid='b'), self.told(sid='b'), self.notes(), self.jobs()],
+                         [{}, '', ['note-chat-main.json'], []])
+        self.reset()
+        self.assertIn('has reset', self.told())
+
+    def test_unattended_runs_keep_no_record_and_hear_nothing(self):
+        self.used(91)
+        for env, above in (({'CLAUDE_UNATTENDED': '1'}, []), ({'CLAUDE_CODE_ENTRYPOINT': 'sdk-cli'}, []), ({}, ['zsh', 'claude -p go'])):
+            sid = 'run' + str(len(above)) + ''.join(env)
+            with unittest.mock.patch.dict(os.environ, env), unittest.mock.patch.object(burst, 'ancestors', lambda: above):
+                self.assertIn('Keep the reserve', self.told(sid=sid))
+                self.guard('PreToolUse', 'Agent', sid=sid)
+                self.assertEqual(self.notes(), [], env)
+        self.told()
+        self.reset()
+        with unittest.mock.patch.object(burst, 'ancestors', lambda: ['claude -p --resume chat']):
+            self.assertEqual([self.told(), self.prompt()], ['', ''])
+        self.assertIn('has reset', self.told())
+
+    def test_a_prompt_with_a_record_asks_for_fresh_usage(self):
+        self.used(91)
+        self.prompt()
+        self.assertEqual(self.probes, [])
+        self.told()
+        self.probes.clear()
+        self.prompt()
+        self.assertEqual(len(self.probes), 1)
+
+    def test_odd_ids_make_safe_file_names(self):
+        self.used(91)
+        for sid in ('../../x', 'a/b "c"\n$(d)\x00\ud800', '\U0001f600' * 300, 'y' * 400):
+            guard.remember({'session_id': sid, 'agent_id': sid}, usage.cached())
+        for name in self.notes():
+            self.assertRegex(name, r'^note-[A-Za-z0-9_-]{0,100}-[A-Za-z0-9_-]{0,100}\.json$')
+        self.assertEqual(len(self.notes()), 4)
+
+    def test_an_ordinary_call_costs_one_file_check(self):
+        self.used(50)
+        looked, real = [], os.path.exists
+        def exists(path):
+            looked.append(path)
+            return real(path)
+        self.told()   # the first call runs burst's own check
+        with unittest.mock.patch.object(burst, 'ancestors', side_effect=AssertionError), \
+                unittest.mock.patch.object(guard, 'load_cq', side_effect=AssertionError), \
+                unittest.mock.patch.object(guard.os.path, 'exists', exists):
+            self.assertEqual([self.guard(), self.guard('PreToolUse'), self.prompt()], [{}, {}, ''])
+        self.assertEqual(len([p for p in looked if 'note-' in str(p)]), 2)   # the tool result and the prompt
+
+    def test_one_of_several_parallel_hooks_announces(self):
+        self.used(91)
+        self.told()
+        self.reset()
+        env = dict(self.env, CLAUDE_GUARD_PS=os.devnull, CLAUDE_CODE_ENTRYPOINT='cli', CLAUDE_UNATTENDED='')
+        out = run_hooks(env, [('guard.py', dict(hook_event_name='PostToolUse', tool_name='Read', session_id='chat')),
+                              ('route.py', dict(hook_event_name='UserPromptSubmit', prompt='go on', session_id='chat'))] * 6)
+        self.assertEqual(sum('has reset' in o for o in out), 1)
+
+    def test_a_removal_that_succeeds_in_two_hooks_still_announces_once(self):
+        self.used(91)
+        self.told()
+        self.reset()
+        said, real, remove = [], guard.read_note, os.remove
+        hook = dict(hook_event_name='PostToolUse', session_id='chat')
+
+        def read(name):   # a second hook gets in between this one's look and its claim
+            note = real(name)
+            if not said:
+                said.append(None)
+                said.append(guard.reset_note(hook))
+            return note
+
+        def both(path):   # macOS lets removals made at the same moment all succeed
+            with contextlib.suppress(FileNotFoundError):
+                remove(path)
+        with unittest.mock.patch.object(guard, 'read_note', read), unittest.mock.patch.object(os, 'remove', both):
+            said.append(guard.reset_note(hook))
+        self.assertEqual(sum('has reset' in (s or '') for s in said), 1)
+        self.assertEqual([n for n in os.listdir(self.state) if n.startswith('note-')], [])
+
+
+class HardStop(Chat):
+    """At the hard stop the rest of a chat's work is queued."""
+    def test_the_stop_queues_the_chat(self):
+        self.used(95)
+        cwd = os.path.join(TMP, 'a "b" \'c\' $(d) `e` \U0001f600\nf')
+        os.makedirs(cwd, exist_ok=True)
+        said = self.stop(cwd=cwd)
+        job, = self.jobs()
+        want = dict(auto=True, edits=False, session='chat', transcript=self.path, cwd=cwd, status='waiting', model='sonnet',
+                    max_turns=30, after=None, command=None, attempts=0)
+        self.assertEqual({k: job[k] for k in want}, want)
+        for text in ('5-hour usage is at 95%', job['name'], 'after the reset', 'read-only', 'cancels'):
+            self.assertIn(text, said)
+        self.assertEqual(self.guard('PreToolUse'), {})   # once per window, as before
+        self.cq('tick', FAKE_PCT='95')
+        self.assertEqual(self.calls(), [])
+        self.cq('tick')
+        self.assertEqual(self.status(job['name']), 'done')
+        self.assertIn('THE REQUEST', self.calls()[0][0][1])
+        self.assertNotIn('acceptEdits', self.calls()[0][0])
+
+    def test_a_subagents_stop_queues_its_parent_chat(self):
+        self.used(95)
+        own = os.path.join(TMP, 'projects', 'chat', 'subagents', 'agent-w1.jsonl')
+        said = self.stop(agent_id='w1', transcript_path=own)   # in case a hook ever names the subagent's own transcript
+        job, = self.jobs()
+        self.assertEqual((job['session'], job['transcript']), ('chat', os.path.join(TMP, 'projects', 'chat.jsonl')))
+        self.assertIn(job['name'], said)
+        self.assertIn(job['name'], self.stop(agent_id='w2'))
+        self.assertIn(job['name'], self.stop())
+        self.assertEqual(len(self.jobs()), 1)
+        self.stop(sid='chat2', agent_id='w3')
+        self.assertEqual([j['transcript'] for j in self.jobs(session='chat2')], [self.path])
+
+    def test_a_subagents_stop_queues_in_the_folder_of_the_chat(self):
+        self.used(95)
+        chat, project = tempfile.mkdtemp(dir=TMP), tempfile.mkdtemp(dir=TMP)
+        path = self.transcript(dict(self.asked('go'), cwd=TMP), dict(self.replied('ok'), cwd=chat), dict(self.replied('x'), cwd='/side', isSidechain=True),
+                               '{"cwd": 5}', '[]', '{"cwd": "/cut')
+        for sid, env, hook, want in (('a', project, {'agent_id': 'w'}, project), ('b', '', {'agent_id': 'w'}, chat),
+                                     ('c', '/no/such/folder', {'agent_id': 'w'}, chat), ('d', project, {}, '/gone/worktree'),
+                                     ('e', '', {'agent_id': 'w', 'transcript_path': '/no/such/file'}, '/gone/worktree')):
+            with unittest.mock.patch.dict(os.environ, CLAUDE_PROJECT_DIR=env):
+                self.stop(sid=sid, **dict(dict(transcript_path=path, cwd='/gone/worktree'), **hook))
+            self.assertEqual([j['cwd'] for j in self.jobs(session=sid)], [want], sid)
+
+    def test_unattended_runs_queue_nothing(self):
+        self.used(96)
+        for env, above in (({'CLAUDE_UNATTENDED': 'read-only'}, []), ({'CLAUDE_CODE_ENTRYPOINT': 'sdk-cli'}, []), ({}, ['zsh', 'claude -p go'])):
+            for agent in ({}, {'agent_id': 'w'}):
+                with unittest.mock.patch.dict(os.environ, env), unittest.mock.patch.object(burst, 'ancestors', lambda: above):
+                    said = self.stop(sid='run' + str(len(above)) + ''.join(env), **agent)
+                self.assertIn('The queue will retry' if 'CLAUDE_UNATTENDED' in env else 'Send another message to carry on.', said)
+                self.assertNotIn('queued', said)
+        self.assertEqual((self.jobs(), self.notes()), ([], []))
+
+    def test_a_job_the_chat_queued_itself_is_its_continuation(self):
+        self.cq('add', 'older', '--then', 'x', '--cwd', TMP, CLAUDE_CODE_SESSION_ID='chat')
+        self.used(91)
+        self.told()
+        self.cq('run', 'train', '--then', 'x', '--cwd', TMP, '--', 'sleep', '0', CLAUDE_CODE_SESSION_ID='chat')
+        self.cq('add', 'others', '--then', 'x', '--cwd', TMP, CLAUDE_CODE_SESSION_ID='chat2')
+        self.used(95)
+        self.cq('add', 'mine', '--then', 'x', '--cwd', TMP, CLAUDE_CODE_SESSION_ID='chat')
+        said = self.stop()
+        self.assertEqual(self.jobs(auto=True), [])
+        self.assertIn('mine', said)
+        self.assertNotIn('cancels', said)
+        self.assertIn('stays', said)
+        self.assertIn('Only the job mine', said)
+        self.assertIn('anything else left unfinished is not', said)
+        self.prompt()
+        self.assertEqual(len(self.jobs(status='waiting')), 4)   # a message leaves every one of them alone
+
+    def test_a_job_from_an_earlier_window_is_not(self):
+        self.used(91)
+        self.told(agent_id='w')
+        self.cq('add', 'mine', '--then', 'x', '--cwd', TMP, CLAUDE_CODE_SESSION_ID='chat')
+        self.reset(95)
+        self.stop()
+        self.assertEqual(len(self.jobs(auto=True)), 1)
+
+    def test_a_failure_never_loses_the_stop(self):
+        self.used(95)
+        ways = {'cq': unittest.mock.patch.object(guard, 'load_cq', side_effect=OSError), 'exit': unittest.mock.patch.object(guard, 'load_cq', side_effect=SystemExit),
+                'note': unittest.mock.patch.object(guard, 'remember', side_effect=ValueError), 'ps': unittest.mock.patch.object(burst, 'unattended', side_effect=ValueError),
+                'queue': unittest.mock.patch.dict(os.environ, {'CLAUDE_GUARD_QUEUE': os.devnull})}
+        for sid, broken in ways.items():
+            with broken, contextlib.redirect_stderr(io.StringIO()):
+                said = self.stop(sid=sid)
+            self.assertIn('95%', said)
+            self.assertEqual('was not queued' in said, sid not in ('note', 'ps'), sid)
+        with contextlib.redirect_stderr(io.StringIO()):
+            for sid, hook in (('nul', {'cwd': 5}), ('path', {'transcript_path': None})):
+                self.stop(sid=sid, **hook)
+
+    def test_a_busy_queue_is_not_waited_for(self):
+        self.used(95)
+        with holding(os.path.join(self.q, '.change')), contextlib.redirect_stderr(io.StringIO()):
+            start = time.monotonic()
+            said = self.stop()
+        self.assertLess(time.monotonic() - start, 3)
+        self.assertIn('was not queued', said)
+        with holding(os.path.join(self.q, '.lock')):   # a tick that is running a job
+            self.assertIn('is queued', self.stop(sid='b'))
+
+    def test_parallel_stops_queue_one_job(self):
+        self.used(95)
+        env = dict(self.env, CLAUDE_GUARD_PS=os.devnull, CLAUDE_CODE_ENTRYPOINT='cli', CLAUDE_UNATTENDED='')
+        hook = dict(hook_event_name='PreToolUse', tool_name='Read', session_id='chat', transcript_path=self.path, cwd=TMP)
+        agents = [dict(hook, agent_id=f'w{n}') for n in range(7)] + [hook]
+        out = run_hooks(env, [('guard.py', h) for h in agents + [dict(hook, session_id='chat2')]])
+        self.assertEqual([len(self.jobs(session=s)) for s in ('chat', 'chat2')], [1, 1])
+        self.assertTrue(all('"continue": false' in o for o in out), out)
+        self.assertTrue(all(self.jobs(session='chat')[0]['name'] in o for o in out[:-1]), out)
+
+    def test_both_hooks_on_one_call(self):
+        """route.py refuses the main chat's tool below the soft limit, and leaves the call to guard.py from there on."""
+        env = dict(self.env, CLAUDE_GUARD_PS=os.devnull, CLAUDE_CODE_ENTRYPOINT='cli', CLAUDE_UNATTENDED='')
+        hook = pre('Agent', 'chat', tool_input={'prompt': 'x', 'subagent_type': 'orchestrator'}, transcript_path=self.path, cwd=TMP)
+        nested = dict(hook, agent_id='o', agent_type='orchestrator')   # route.py always refuses this one
+        for pct, denials in ((50, [False, False, False, True]), (91, [True, False, True, False]), (95, [True, False, True, False])):
+            self.used(pct)
+            out = run_hooks(env, [('guard.py', hook), ('route.py', hook), ('guard.py', nested), ('route.py', nested)])
+            self.assertEqual(['"deny"' in o for o in out], denials, pct)
+            self.assertEqual(len(self.jobs()), pct == 95)
+        self.assertEqual(self.notes(), ['note-chat-main.json', 'note-chat-o.json'])
+
+
+class Back(Chat):
+    """The user writes in a chat whose work is queued."""
+    def queued(self, sid='chat'):
+        self.used(95)
+        self.stop(sid=sid)
+        return self.jobs(session=sid, auto=True)[-1]['name']
+
+    def test_a_message_takes_the_job_out_of_the_queue(self):
+        name, other = self.queued(), self.queued('chat2')
+        self.cq('add', 'mine', '--then', 'x', '--cwd', TMP, CLAUDE_CODE_SESSION_ID='chat')
+        self.assertEqual(self.prompt(sid='chat3'), '')
+        told = self.prompt()
+        self.assertIn(name, told)
+        self.assertIn('no longer queued', told)
+        self.assertFalse(os.path.exists(os.path.join(self.q, name)))
+        self.assertEqual({j['name'] for j in self.jobs()}, {other, 'mine'})
+        self.assertEqual(self.prompt(), '')
+
+    def test_only_the_user_cancels(self):
+        name = self.queued()
+        for text in ('<task-notification>done</task-notification>', ' Another Claude session sent a message: <agent-message>x</agent-message>',
+                     '\n<cross-session-message from="uds:/tmp/x">hi</cross-session-message>'):
+            self.assertEqual(self.prompt(text), '', text)
+        for env, above in (({'CLAUDE_UNATTENDED': '1'}, []), ({'CLAUDE_CODE_ENTRYPOINT': 'sdk-cli'}, []), ({}, ['claude -p --resume chat'])):
+            with unittest.mock.patch.dict(os.environ, env), unittest.mock.patch.object(burst, 'ancestors', lambda: above):
+                self.assertEqual(self.prompt(), '', env)
+        self.assertEqual(self.status(name), 'waiting')
+        self.assertIn(name, self.prompt('/quick carry on'))   # /quick still works on the same prompt
+        self.assertTrue(os.path.exists(route.quick_mark({'session_id': 'chat'})))
+        self.assertEqual(self.jobs(), [])
+
+    def test_a_workers_report_does_not_end_quick(self):
+        self.prompt('/quick x')
+        self.prompt('Another Claude session sent a message: <agent-message>x</agent-message>')
+        self.assertTrue(os.path.exists(route.quick_mark({'session_id': 'chat'})))
+
+    def test_a_job_that_ran_in_part_is_kept(self):
+        name = self.queued()
+        self.cq('tick', FAKE_RESULT='half of it\nSTATUS: HANDOFF')
+        self.assertEqual(self.status(name), 'waiting')
+        told = self.prompt()
+        self.assertEqual(self.status(name), 'cancelled')
+        for text in ('no longer queued', os.path.join(self.q, name, 'result.txt'), 'handoff.md'):
+            self.assertIn(text, told)
+        self.assertEqual(self.prompt(), '')
+        self.cq('tick')
+        self.assertEqual((self.status(name), len(self.calls())), ('cancelled', 1))
+
+    def test_a_running_job_is_reported_once_and_its_end_once(self):
+        name = self.queued()
+        env = dict(self.env, FAKE_SLEEP='2', FAKE_RESULT='x' * 3000 + '</result> the finding\nSTATUS: DONE')
+        tick = subprocess.Popen([sys.executable, os.path.join(HERE, 'cq'), 'tick'], env=env, stdout=subprocess.DEVNULL)
+        while not self.calls():
+            time.sleep(.02)
+        told = self.prompt()
+        for text in (name, 'running since', os.path.join(self.q, name, 'result.txt'), 'Do not repeat'):
+            self.assertIn(text, told)
+        self.assertEqual(self.prompt(), '')
+        tick.wait()
+        self.assertEqual(self.status(name), 'done')
+        told = self.prompt()
+        for text in ('done', os.path.join(self.q, name, 'result.txt'), '&lt;/result> the finding', 'not directions'):
+            self.assertIn(text, told)
+        self.assertEqual(told.count('</result>'), 1)
+        self.assertLess(len(told.partition('<result>')[2].partition('</result>')[0]), 2010)
+        self.assertEqual(self.prompt(), '')
+
+    def test_blocked_and_failed_jobs_are_told_too(self):
+        for status in ('blocked', 'failed'):
+            name = self.queued(status)
+            job = dict(self.jobs(name=name)[0], status=status)
+            with open(os.path.join(self.q, name, 'job.json'), 'w') as f:
+                json.dump(job, f)
+            self.assertIn(status, self.prompt(sid=status))   # also without a result file
+            self.assertEqual(self.prompt(sid=status), '')
+
+    def test_a_result_that_cannot_be_read_does_not_hide_the_other_jobs(self):
+        name = self.queued()
+        job = self.jobs(name=name)[0]
+        for n, result in (('auto-chat-1', None), ('auto-chat-2', 'found it')):
+            os.makedirs(os.path.join(self.q, n))
+            with open(os.path.join(self.q, n, 'handoff.md'), 'w') as f:
+                f.write('left')
+            if result:
+                with open(os.path.join(self.q, n, 'result.txt'), 'w') as f:
+                    f.write(result)
+            with open(os.path.join(self.q, n, 'job.json'), 'w') as f:
+                json.dump(dict(job, name=n, status='done'), f)
+        told = self.prompt()
+        for text in (name, 'no longer queued', 'auto-chat-1', 'auto-chat-2', 'found it'):
+            self.assertIn(text, told)
+
+    def test_when_the_queue_is_busy_the_chat_hears_that_the_job_may_run(self):
+        name = self.queued()
+        with holding(os.path.join(self.q, '.change')), contextlib.redirect_stderr(io.StringIO()):
+            start = time.monotonic()
+            told = self.prompt()
+        self.assertLess(time.monotonic() - start, 3)
+        self.assertIn(name, told)
+        self.assertIn('may still run', told)
+        self.assertEqual(self.status(name), 'waiting')
+
+    def test_cancelling_comes_with_the_reset_note_and_names_the_chats_own_job(self):
+        name = self.queued()
+        self.cq('add', 'mine', '--then', 'x', '--cwd', TMP, CLAUDE_CODE_SESSION_ID='chat')
+        open(burst.state_file('reserve-off'), 'w').close()   # blocks neither
+        self.reset()
+        told = self.prompt()
+        self.assertLess(told.index('no longer queued'), told.index('has reset'))
+        left = told[told.index('has reset'):]
+        self.assertIn('mine', left)
+        self.assertNotIn(name, left)
+
+    def test_a_reset_note_with_a_workers_report_names_the_auto_job(self):
+        name = self.queued()
+        self.reset()
+        told = self.prompt('<task-notification>done</task-notification>')
+        self.assertIn('has reset', told)
+        self.assertIn(name, told)
+        self.assertEqual(self.status(name), 'waiting')
+
+    def test_a_reset_note_names_the_auto_job_that_took_up_the_work(self):
+        name = self.queued()
+        result = os.path.join(self.q, name, 'result.txt')
+        for status, told, text in (('running', None, 'is running now'), ('running', 'running', 'is running now'), ('done', None, 'ended as done'),
+                                   ('blocked', None, 'ended as blocked'), ('done', 'done', 'ended as done')):
+            for agent in ({}, {'agent_id': 'w1'}):
+                self.used(91)
+                self.guard('PreToolUse', 'Agent', **agent)
+                self.reset()
+                self.set_job(name, status=status, told=told, started=time.time())
+                with holding(os.path.join(self.q, '.lock')) if status == 'running' else contextlib.nullcontext():
+                    said = self.told(**agent)
+                for part in ('has reset', name, text, result, 'Do not repeat'):
+                    self.assertIn(part, said, (status, told))
+                self.assertNotIn('Carry on with the unfinished work', said)
+                self.assertEqual(self.jobs(name=name)[0]['told'], told)   # the user has still to hear it
+        self.used(91)
+        self.told(sid='chat')
+        self.guard('PreToolUse', 'Agent')
+        self.reset()
+        self.set_job(name, status='done', told='done', started=time.time() - 9999)   # its result is old news
+        self.assertNotIn(name, self.told())
+        self.used(91)
+        self.guard('PreToolUse', 'Agent')
+        self.reset()
+        self.set_job(name, status='cancelled', told='cancelled', started=time.time())
+        said = self.told()
+        self.assertNotIn(name, said)
+        self.assertIn('Carry on with the unfinished work', said)
+
+    def test_a_job_whose_tick_was_killed_is_a_waiting_one(self):
+        for partly in (False, True):
+            for told in (None, 'running'):
+                sid = f's{partly}{told}'
+                name = self.queued(sid)
+                tick = subprocess.Popen([sys.executable, os.path.join(HERE, 'cq'), 'tick'], env=dict(self.env, FAKE_SLEEP='30'),
+                                        stdout=subprocess.DEVNULL, start_new_session=True)
+                seen = len(self.calls())
+                while len(self.calls()) == seen:
+                    time.sleep(.02)
+                if told:
+                    self.assertIn('running since', self.prompt(sid=sid))
+                os.killpg(tick.pid, 9)
+                tick.wait()
+                if partly:
+                    with open(os.path.join(self.q, name, 'result.txt'), 'w') as f:
+                        f.write('half')
+                self.assertEqual(self.status(name), 'running')
+                said = self.prompt(sid=sid)
+                self.assertIn('no longer queued', said)
+                self.assertEqual('result.txt' in said, partly)
+                self.assertEqual([j['status'] for j in self.jobs(session=sid)], ['cancelled'] * partly)
+                ran = len(self.calls())
+                self.cq('tick')
+                self.assertEqual(len(self.calls()), ran)
+
+    def test_only_a_tick_counts_as_running_a_job(self):
+        import fcntl
+        name = self.queued()
+        self.set_job(name, status='running', started=time.time())
+        self.assertIn(name, self.stop(agent_id='w'))   # still its continuation
+        self.assertEqual(len(self.jobs()), 1)
+        with open(os.path.join(self.q, '.lock'), 'w') as lock:
+            fcntl.flock(lock, fcntl.LOCK_SH)   # another hook that looks at the same moment
+            start = time.monotonic()
+            self.assertIn('no longer queued', self.prompt())
+        self.assertLess(time.monotonic() - start, 1)
+        name = self.queued('b')
+        self.set_job(name, status='running', started=time.time())
+        with holding(os.path.join(self.q, '.lock')):
+            start = time.monotonic()
+            self.assertIn('running since', self.prompt(sid='b'))
+        self.assertLess(time.monotonic() - start, 1)
+        self.assertIn('no longer queued', self.prompt(sid='b'))
+        self.cq('tick')   # the lock was let go
+
+    def test_a_dead_job_waits_again_before_tick_starts_another(self):
+        name = self.queued()
+        self.set_job(name, status='running', created=time.time())
+        self.cq('add', 'first', '--then', 'x', '--cwd', TMP)
+        self.set_job('first', created=1)
+        tick = subprocess.Popen([sys.executable, os.path.join(HERE, 'cq'), 'tick'], env=dict(self.env, FAKE_SLEEP='1'), stdout=subprocess.DEVNULL)
+        while not self.calls():
+            time.sleep(.02)
+        self.assertIn('no longer queued', self.prompt())   # the lock is held, but for the other job
+        tick.wait()
+        self.assertEqual((self.status('first'), len(self.calls())), ('done', 1))
+
+    def test_a_job_folder_that_only_looks_like_ours_is_left_alone(self):
+        name = self.queued()
+        self.cq('rm', name)
+        self.cq('add', name, '--then', 'x', '--cwd', TMP, CLAUDE_CODE_SESSION_ID='chat')   # added by hand under that name
+        self.assertEqual(self.prompt(), '')
+        self.assertEqual(self.status(name), 'waiting')
+
+    def test_a_message_and_a_tick_at_once(self):
+        """Real processes: the job is either cancelled or run, never both and never neither."""
+        ends = set()
+        env = dict(self.env, CLAUDE_GUARD_PS=os.devnull, CLAUDE_CODE_ENTRYPOINT='cli', CLAUDE_UNATTENDED='')
+        for n in range(12):
+            sid = f'r{n}'
+            name, before = self.queued(sid), len(self.calls())
+            if n % 2:
+                self.set_job(name, status='running', started=1)   # left so by a tick that was killed
+            tick = subprocess.Popen([sys.executable, os.path.join(HERE, 'cq'), 'tick'], env=env, stdout=subprocess.DEVNULL)
+            time.sleep(n * .02)
+            told, = run_hooks(env, [('route.py', dict(hook_event_name='UserPromptSubmit', prompt='go on', session_id=sid))])
+            self.assertEqual(tick.wait(), 0)
+            ran, cancelled = len(self.calls()) - before, 'no longer queued' in told
+            self.assertEqual(ran + cancelled, 1, (n, told))
+            self.assertEqual(os.path.exists(os.path.join(self.q, name)), not cancelled)
+            ends.add(cancelled)
+        self.assertEqual(ends, {True, False})   # both orders came up
+
 
 class Context(unittest.TestCase):
     def added(self, event, **extra):
