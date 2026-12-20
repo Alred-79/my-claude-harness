@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Offline tests: python3 <this folder>/tests.py  (no model calls)."""
-import datetime, json, os, re, shutil, stat, subprocess, sys, tempfile, time, unittest, unittest.mock, zoneinfo
+import contextlib, datetime, io, json, os, re, shutil, stat, subprocess, sys, tempfile, threading, time, unittest, unittest.mock, zoneinfo
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 TMP = tempfile.mkdtemp()
@@ -17,6 +17,15 @@ def data(session, week=10, resets=None):
 
 def pre(tool, sid, **extra):
     return dict(hook_event_name='PreToolUse', tool_name=tool, session_id=sid, **extra)
+
+def own_state(test):
+    """A state folder for one test: the at-once limit counts the spawns of every session in it."""
+    state = tempfile.mkdtemp(dir=TMP)
+    for p in (unittest.mock.patch.object(usage, 'STATE', state), unittest.mock.patch.object(route, 'STATE', state),
+              unittest.mock.patch.object(usage, 'CACHE', os.path.join(state, 'usage.json'))):
+        p.start()
+        test.addCleanup(p.stop)
+    return state
 
 class Usage(unittest.TestCase):
     def test_parse(self):
@@ -66,13 +75,11 @@ class Guard(unittest.TestCase):
 
 class Burst(unittest.TestCase):
     def setUp(self):
-        self.state = tempfile.mkdtemp(dir=TMP)
+        self.state = own_state(self)
         self.ps = os.path.join(self.state, 'ps')
         open(self.ps, 'w').close()
         config = tempfile.mkdtemp(dir=TMP)
-        for p in (unittest.mock.patch.object(usage, 'STATE', self.state),
-                  unittest.mock.patch.object(usage, 'CACHE', os.path.join(self.state, 'usage.json')),
-                  unittest.mock.patch.object(route, 'STATE', self.state),
+        for p in (unittest.mock.patch.object(burst, 'ancestors', lambda: ['zsh', 'claude --resume x']),
                   unittest.mock.patch.dict(os.environ, {'CLAUDE_GUARD_PS': self.ps, 'CLAUDE_CONFIG_DIR': config,
                                                         'CLAUDE_CODE_ENTRYPOINT': 'cli', 'CLAUDE_UNATTENDED': ''})):
             p.start()
@@ -92,9 +99,19 @@ class Burst(unittest.TestCase):
     def running(self, *lines):
         open(self.ps, 'w').write('\n'.join(lines))
 
-    def gate(self, tool='Agent', event='PreToolUse', **hook):
+    def gate(self, tool='Workflow', event='PreToolUse', **hook):
         out = burst.gate(dict(hook_event_name=event, tool_name=tool, session_id='s', **hook), guard.once) or {}
         return out.get('hookSpecificOutput', {}).get('permissionDecisionReason' if event == 'PreToolUse' else 'additionalContext')
+
+    def spawn(self, sid='s', prompt=None, **args):
+        """The reason route.py gives for refusing an Agent call, or None."""
+        out = route.decide(pre('Agent', sid, tool_input=dict(subagent_type='worker-haiku',
+                                                             prompt=prompt or os.urandom(8).hex(), **args))) or {}
+        return out.get('hookSpecificOutput', {}).get('permissionDecisionReason')
+
+    def recheck(self):
+        """Skip the wait between checks."""
+        burst.remove('watch.json')
 
     def test_thirty_points_in_thirty_minutes_stops_background_work(self):
         self.used((25, 10), (0, 39))
@@ -103,6 +120,8 @@ class Burst(unittest.TestCase):
         os.remove(burst.state_file('watch.json'))   # skip the wait between checks
         self.used((0, 41))
         self.assertIn('31% of the 5-hour window', self.gate())
+        self.assertIn('31% of the 5-hour window', self.spawn())
+        self.assertIsNone(self.gate('Agent'))   # route.py decides these, before it records them
         self.assertEqual(self.kills, [(41, 'SIGSTOP')])
         self.assertTrue(self.gate('Bash', tool_input={'command': 'cd x && claude -p "go"'}))
         self.assertTrue(self.gate('Bash', tool_input={'command': '~/.claude/harness/guard/cq run a --then b -- c'}))
@@ -112,7 +131,10 @@ class Burst(unittest.TestCase):
         self.assertIsNone(self.gate('Bash', 'PostToolUse', agent_id='w'))
 
     def test_slow_or_old_use_does_not_count(self):
-        self.assertEqual([burst.rise(d) for d in (None, {}, {'session': {'pct': 88, 'resets_at': None}})], [0, 0, 0])
+        self.end = None   # an unknown reset time: the two readings may be from different windows
+        self.used((20, 5), (0, 60))
+        self.assertEqual([burst.rise(d) for d in (None, {}, usage.cached())], [0, 0, 0])
+        self.end = time.time() + 9000
         self.used((45, 5), (28, 40), (0, 60))
         self.assertEqual(burst.rise(usage.cached()), 20)
         self.end = time.time() + burst.WINDOW - 600   # a new window, ten minutes old, counts from zero
@@ -144,6 +166,140 @@ class Burst(unittest.TestCase):
         self.assertAlmostEqual(burst.read('heavy.json')['until'], self.end, delta=1)
         burst.write('heavy.json', {'until': time.time() - 1})
         self.assertEqual(len(burst.watch()), 1)
+
+    def test_heavy_as_the_first_prompt_of_a_window_holds(self):
+        burst.write('usage.json', {'session': {'pct': 70, 'resets_at': time.time() - 60}})   # the window that ended
+        burst.typed({'prompt': '/heavy'})
+        self.assertAlmostEqual(burst.in_force('heavy.json')['until'], time.time() + burst.WINDOW, delta=5)
+
+    def test_a_refused_spawn_does_not_count_after_heavy(self):
+        self.used((20, 10), (0, 50))
+        for _ in range(route.RUNNING['main'] + 1):
+            self.assertIn('40% of the 5-hour window', self.spawn(prompt='the same brief'))
+        burst.typed({'prompt': '/heavy'})
+        self.assertIsNone(self.spawn(prompt='the same brief'))
+
+    def test_a_spawn_that_guard_refuses_is_not_recorded(self):
+        self.used((0, 91))
+        self.assertIsNone(self.spawn())
+        self.assertEqual(burst.subagents(), [])
+        open(burst.state_file('reserve-off'), 'w').close()
+        self.assertIsNone(self.spawn())
+        self.assertEqual(len(burst.subagents()), 1)
+        self.assertIsNone(self.spawn(prompt='/heavy'))
+        self.assertEqual(len(burst.subagents()), 1)
+
+    def test_exactly_eight_start_across_chats(self):
+        self.running('1 00:10 claude -p a')
+        self.assertEqual([self.spawn(sid) is None for sid in 'aaabbbccc'], [True] * 7 + [False] * 2)
+        self.assertIn('8 subagents and background runs', self.spawn('d'))
+        burst.typed({'prompt': '/heavy'})
+        self.assertIsNone(self.spawn('d'))
+
+    def test_a_broken_burst_check_leaves_the_caps_in_place(self):
+        with unittest.mock.patch.object(burst, 'refusal', side_effect=ValueError), \
+                unittest.mock.patch.object(burst, 'headless', side_effect=OSError), unittest.mock.patch('sys.stderr'):
+            self.assertEqual([self.spawn() is None for _ in range(route.RUNNING['main'] + 1)],
+                             [True] * route.RUNNING['main'] + [False])
+
+    def test_a_spawn_waits_for_a_check_already_running(self):
+        """guard.py runs the check for the same call, and what it finds must stop this spawn too."""
+        self.used((20, 10), (0, 50))
+        go, real = threading.Event(), burst.recent_spend
+        def slow():
+            go.set()
+            time.sleep(.5)
+            return real()
+        with unittest.mock.patch.object(burst, 'recent_spend', slow):
+            check = threading.Thread(target=burst.watch)
+            check.start()
+            go.wait(5)
+            self.assertIn('40% of the 5-hour window', self.spawn())
+            check.join()
+
+    def test_notices_reach_a_main_chat_once(self):
+        self.used((20, 10), (0, 50))
+        self.gate('Bash', tool_input={'command': 'ls'})          # found before a tool call
+        self.running('7 31:10 claude -p a')
+        self.recheck()
+        self.assertIn('report what is done', self.gate('Bash', 'PostToolUse', agent_id='w'))   # and in a subagent
+        with unittest.mock.patch.dict(os.environ, {'CLAUDE_UNATTENDED': '1'}):
+            self.assertIsNone(self.gate('Read', 'PostToolUse'))
+        with unittest.mock.patch.object(burst, 'ancestors', lambda: ['claude -p go']):
+            self.assertIsNone(self.gate('Read', 'PostToolUse'))
+        told = self.gate('Read', 'PostToolUse')
+        self.assertIn('40% of the 5-hour window', told)
+        self.assertIn('going for 31 minutes', told)
+        self.assertIsNone(self.gate('Read', 'PostToolUse'))
+
+    def test_the_reserve_warning_does_not_swallow_a_notice(self):
+        self.used((0, 91))
+        self.running('7 31:10 claude -p a')
+        burst.watch()
+        def after_a_tool():
+            hook = dict(hook_event_name='PostToolUse', tool_name='Read', session_id='s')
+            with unittest.mock.patch.object(sys, 'stdin', io.StringIO(json.dumps(hook))), \
+                    unittest.mock.patch.object(usage, 'refresh_in_background', lambda: None), \
+                    contextlib.redirect_stdout(io.StringIO()) as said:
+                guard.main()
+            return said.getvalue()
+        self.assertIn('Keep the reserve', after_a_tool())
+        self.assertIn('going for 31 minutes', after_a_tool())
+        self.assertEqual(after_a_tool(), '')
+
+    def test_a_burst_notice_is_dropped_once_heavy_is_typed(self):
+        self.used((20, 10), (0, 50))
+        burst.watch()
+        burst.typed({'prompt': '/heavy'})
+        self.assertIsNone(self.gate('Read', 'PostToolUse'))
+
+    def test_heavy_waits_for_a_running_check(self):
+        self.running('41 05:00 claude -p go')
+        self.used((20, 10), (0, 50))
+        inside, real = threading.Event(), burst.pause
+        def slow(runs):
+            inside.set()
+            time.sleep(.5)
+            real(runs)
+        with unittest.mock.patch.object(burst, 'pause', slow):
+            check = threading.Thread(target=burst.watch)
+            check.start()
+            inside.wait(5)
+            burst.typed({'prompt': '/heavy'})
+            check.join()
+        self.assertEqual(self.kills, [(41, 'SIGSTOP'), (41, 'SIGCONT')])
+        self.assertIsNone(burst.read('paused.json'))
+
+    def test_heavy_does_not_wait_for_long(self):
+        with burst.locked(), unittest.mock.patch.object(burst, 'LOCK_WAIT', .2):
+            burst.typed({'prompt': '/heavy'})
+        self.assertTrue(burst.in_force('heavy.json'))
+
+    def test_heavy_in_a_run_started_by_a_chat_does_not_count(self):
+        for above, counts in ((['sh -c x', 'claude -p go', 'zsh', 'claude'], False), (['sh -c x', 'claude', 'claude -p go'], True),
+                              (['zsh', 'login'], True)):
+            burst.remove('heavy.json')
+            with unittest.mock.patch.object(burst, 'ancestors', lambda: above):
+                burst.typed({'prompt': '/heavy'})
+            self.assertEqual(bool(burst.in_force('heavy.json')), counts, above)
+
+    def test_ancestors_are_read_nearest_first(self):
+        table = ' 1 0 launchd\n 50 1 claude --resume x\n 60 50 /bin/zsh -c y\n 70 60 claude -p go\n 80 70 python3 route.py\n 90 1 vim'
+        self.assertEqual(burst.chain(table, 80), ['python3 route.py', 'claude -p go', '/bin/zsh -c y', 'claude --resume x', 'launchd'])
+        self.assertEqual(burst.chain(' 5 6 a\n 6 5 b', 5), ['a', 'b'])   # a loop ends
+
+    def test_long_commands_are_checked_quickly(self):
+        size = 400_000
+        worst = {text[:24]: (text * (size // len(text) + 1))[:size] for text in (
+            'claude ', 'claude -', 'claude " ', 'claude -p /usage ', '/claude x', 'cq ', 'cq run', 'kill -s ', 'kill ', 'kill -SIG',
+            'UserPromptSubmit ', 'UserPromptSubmit/heav', 'claude "/heav', 'heavy.jso', ' ', 'a')}
+        worst['-p and spaces'] = 'claude -p' + ' ' * size
+        for name, command in worst.items():
+            start = time.process_time()
+            burst.starts_run(command), burst.forges_heavy('Bash', {'command': command})
+            self.assertLess(time.process_time() - start, .2, name)
+        self.assertTrue(burst.starts_run('claude ' * 60_000 + '-p go'))   # and nothing is cut off
+        self.assertTrue(burst.forges_heavy('Bash', {'command': 'echo ' * 60_000 + '; claude "/heavy"'}))
 
     def test_only_a_typed_heavy_counts(self):
         typed = {'hook_event_name': 'UserPromptSubmit', 'session_id': 's', 'prompt': '/heavy'}
@@ -189,6 +345,12 @@ class Burst(unittest.TestCase):
         for command, want in (('claude -p hi', True), ('/a/claude --model opus --print hi', True),
                               ('node /a/bin/claude -p hi', True), ('claude -p /usage --output-format json', False),
                               ('claude', False), ('claude explain what -p does', False), ('vim claude -p', False),
+                              ('claude -c -p hi', True), ('claude --dangerously-skip-permissions --model=opus -p hi', True),
+                              # quotes are lost in the process list, so these may be prompts or texts that hold a -p
+                              ('claude -c fix -p parsing', False), ('claude --dangerously-skip-permissions explain -p flag', False),
+                              ('claude explain -p', False), ('claude -r fix -p parsing', False),
+                              ('claude --append-system-prompt be brief with -p', False), ('claude -n x -p y', False),
+                              ('claude --append-system-prompt=about -p flags', False), ('claude --model', False),
                               ('/a/claude --output-format stream-json --permission-prompt-tool=stdio --resume=x', False)):
             self.assertEqual(burst.is_headless(command), want, command)
         self.assertEqual([burst.seconds(t) for t in ('05:01', '1:00:00', '01-02:00:00')], [301, 3600, 93600])
@@ -205,6 +367,42 @@ class Burst(unittest.TestCase):
         self.running('9 00:30 claude -p other')
         burst.resume()
         self.assertEqual(self.kills, [])
+
+    def test_a_paused_run_is_resumed_however_its_command_reads(self):
+        self.running('9 01:00 claude --some-new-flag x -p go')   # paused by a version that took it for headless
+        burst.write('paused.json', [{'pid': 9, 'start': time.time() - 60}])
+        burst.resume()
+        self.assertEqual(self.kills, [(9, 'SIGCONT')])
+
+
+class BothHooks(unittest.TestCase):
+    def test_parallel_agent_calls_start_exactly_up_to_eight(self):
+        """guard.py and route.py as Claude Code runs them: two processes per call, all at the same moment."""
+        state = tempfile.mkdtemp(dir=TMP)
+        ps = os.path.join(state, 'ps')
+        with open(ps, 'w') as f:   # two runs going already, with pids no system has; nothing here can trip the burst
+            f.write('99999991 00:10 claude -p a\n99999992 00:10 claude -p b\n')
+        with open(os.path.join(state, 'usage.json'), 'w') as f:   # fresh, so guard.py starts no usage probe
+            json.dump(dict(data(10), at=time.time()), f)
+        env = {k: v for k, v in os.environ.items() if not k.startswith('CLAUDE')}
+        env.update(CLAUDE_GUARD_STATE=state, CLAUDE_GUARD_PS=ps, CLAUDE_CONFIG_DIR=tempfile.mkdtemp(dir=TMP))
+        def call(n, hooks=('guard.py', 'route.py')):
+            hook = json.dumps(pre('Agent', f'chat{n % 6}', tool_input={'subagent_type': 'worker-haiku', 'prompt': f'task {n}'}))
+            runs = [subprocess.Popen([sys.executable, os.path.join(HERE, h)], env=env, text=True, stdin=subprocess.PIPE,
+                                     stdout=subprocess.PIPE, stderr=subprocess.PIPE) for h in hooks]
+            for r in runs:
+                r.stdin.write(hook)
+                r.stdin.close()
+            return runs
+        calls = [call(n) for n in range(14)]
+        started = 0
+        for runs in calls:
+            out = [r.stdout.read() for r in runs]
+            self.assertEqual([r.stderr.read() for r in runs], ['', ''])
+            for r in runs:
+                r.wait(), r.stdout.close(), r.stderr.close()
+            started += not any('"deny"' in o for o in out)
+        self.assertEqual(started, burst.AT_ONCE - 2)
 
 class Autosave(unittest.TestCase):
     def setUp(self):
@@ -257,6 +455,9 @@ class Autosave(unittest.TestCase):
 
 
 class Route(unittest.TestCase):
+    def setUp(self):
+        own_state(self)
+
     def test_quick_lifts_the_limit_for_one_prompt(self):
         opus = self.transcript('claude-opus-5-5')
         def prompt(text):
@@ -392,6 +593,7 @@ class Spawns(unittest.TestCase):
     n = 0
 
     def setUp(self):
+        own_state(self)
         Spawns.n += 1
         self.sid = f'spawn{Spawns.n}'
 
@@ -431,6 +633,7 @@ class Spawns(unittest.TestCase):
         out = save()
         self.assertTrue(self.denied(out))  # one at a time
         self.assertIn('save', self.reason(out).lower())
+        own_state(self)  # else the first chat's five count towards the eight across all chats
         other = self.sid + 'b'  # a save below the cap takes no slot from the orchestrators
         for _ in range(route.RUNNING['main'] - 1):
             self.assertFalse(self.denied(self.spawn('orchestrator', sid=other)))
@@ -614,6 +817,18 @@ else:
         self.cq('add', 'held', '--then', 'x', '--cwd', TMP)
         self.cq('tick')
         self.assertEqual((self.status('held'), self.calls()), ('waiting', []))
+
+    def test_eight_already_going_hold_queued_jobs(self):
+        state = self.env['CLAUDE_GUARD_STATE']
+        with open(os.path.join(state, 'spawns-a.json'), 'w') as f:
+            json.dump({'spawns': [{'parent': 'main', 'type': 'x', 'prompt': str(n), 't': time.time()} for n in range(8)]}, f)
+        self.cq('add', 'held', '--then', 'x', '--cwd', TMP)
+        self.cq('tick')
+        self.assertEqual((self.status('held'), self.calls()), ('waiting', []))
+        with open(os.path.join(state, 'heavy.json'), 'w') as f:
+            json.dump({'until': time.time() + 600}, f)
+        self.cq('tick')
+        self.assertEqual(self.status('held'), 'done')
 
     def test_gives_up_after_two_failures(self):
         self.cq('add', 'bad', '--then', 'x', '--cwd', TMP)
@@ -1503,6 +1718,92 @@ class Installer(unittest.TestCase):
                 return real(*a, **k)
             return mock.patch.object(obj, fn, stop)
         return patch
+
+    def test_a_first_install_stopped_after_the_settings_still_uninstalls(self):
+        for before in (None, '{"autoCompactWindow": 250000}'):
+            if before:
+                self.put('settings.json', before)
+            def stop(install):
+                real = install.write_json
+                def write(path, *a):
+                    real(path, *a)
+                    if path.endswith('settings.json'):
+                        raise KeyboardInterrupt
+                return unittest.mock.patch.object(install, 'write_json', write)
+            self.in_process((lambda i: i.Install(self.cfg, True).steps(), stop))
+            self.assertEqual(self.settings_now()['autoCompactWindow'], 433000)
+            self.in_process((lambda i: i.uninstall(self.cfg), None))
+            left = self.files().get('settings.json')
+            self.assertEqual(left and json.loads(left), before and json.loads(before))
+
+    def test_a_first_install_stopped_before_the_settings_is_finished_by_a_rerun(self):
+        self.put('settings.json', '{"autoCompactWindow": 250000}')
+        run = lambda i: i.Install(self.cfg, True).steps()
+        self.in_process((run, self.stop_when('write_json', 'settings.json')))
+        self.assertEqual(self.settings_now()['autoCompactWindow'], 250000)
+        self.in_process((run, None))
+        self.assertEqual(self.settings_now()['autoCompactWindow'], 433000)
+        self.settings_now(autoCompactWindow=300000)
+        self.in_process((run, None), (lambda i: i.uninstall(self.cfg), None))
+        self.assertEqual(self.settings_now()['autoCompactWindow'], 300000)
+
+    def test_a_window_set_by_the_user_after_a_stopped_install_is_kept(self):
+        run = lambda i: i.Install(self.cfg, True).steps()
+        self.in_process((run, self.stop_when('write_json', 'settings.json')))
+        self.put('settings.json', '{"autoCompactWindow": 300000}')
+        self.in_process((run, None), (lambda i: i.uninstall(self.cfg), None))
+        self.assertEqual(self.settings_now(), {'autoCompactWindow': 300000})
+
+    def test_a_manifest_without_the_planned_window_keeps_the_users_later_value(self):
+        self.in_process((lambda i: i.Install(self.cfg, True).steps(), None))
+        path = os.path.join(self.cfg, 'harness', 'manifest.json')
+        with open(path) as f:
+            manifest = json.load(f)
+        del manifest['window_next']   # as the version before wrote it
+        with open(path, 'w') as f:
+            json.dump(manifest, f)
+        self.settings_now(autoCompactWindow=400000)
+        self.in_process((lambda i: i.uninstall(self.cfg), None))
+        self.assertEqual(self.settings_now(), {'autoCompactWindow': 400000})
+
+    def test_copies_of_a_private_file_are_never_readable_by_others(self):
+        path = self.put('settings.json', '{"env": {"KEY": "x"}}')
+        os.chmod(path, 0o600)
+        seen = []
+        def check(install):
+            modes = {}
+            copy = shutil.copyfileobj
+            def copying(src, dst, *a):
+                modes[dst.name] = stat.S_IMODE(os.fstat(dst.fileno()).st_mode)
+                return copy(src, dst, *a)
+            with unittest.mock.patch.object(shutil, 'copyfileobj', copying), \
+                    unittest.mock.patch.object(shutil, '_USE_CP_SENDFILE', False, create=True), \
+                    unittest.mock.patch.object(shutil, '_HAS_FCOPYFILE', False, create=True):
+                install.Install(self.cfg, True).steps()
+                install.uninstall(self.cfg)
+            seen.extend(m for name, m in modes.items() if 'settings.json' in str(name))
+        old = os.umask(0o022)
+        try:
+            self.in_process((check, None))
+        finally:
+            os.umask(old)
+        self.assertEqual(seen, [0o600, 0o600])   # the backup, then the original put back
+        self.assertEqual(stat.S_IMODE(os.stat(path).st_mode), 0o600)
+
+    def test_uninstall_resumes_paused_runs(self):
+        for broken in (False, True):
+            self.assertEqual(self.install('--skip-plugins').returncode, 0)
+            state = os.path.join(self.cfg, 'harness', 'guard', 'state')
+            os.makedirs(state, exist_ok=True)
+            with open(os.path.join(state, 'paused.json'), 'w') as f:
+                json.dump([{'pid': 99999991, 'start': time.time() - 60}], f)
+            ps = self.put('ps', 'not a process list\n' if broken else '99999991 01:00 claude -p go\n')
+            kills = []
+            with unittest.mock.patch.object(burst.os, 'kill', lambda pid, sig: kills.append((pid, sig.name))), \
+                    unittest.mock.patch.dict(os.environ, CLAUDE_GUARD_PS=self.base if broken else ps):
+                self.in_process((lambda i: i.uninstall(self.cfg), None))
+            self.assertEqual(kills, [] if broken else [(99999991, 'SIGCONT')])
+            self.assertFalse(os.path.exists(os.path.join(self.cfg, 'harness')))
 
     def test_interrupted_settings_write_does_not_double_restored_hooks(self):
         with open(os.path.join(HERE, 'guard.py')) as f:

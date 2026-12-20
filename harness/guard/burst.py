@@ -8,11 +8,12 @@
 3. A subagent or headless run going for longer than LONG is reported once. It is not stopped.
 4. /heavy, typed by the user, lifts 1 and 2 until the window resets and resumes what was paused. guard.py's reserve stays.
 
-guard.py calls gate() on tool calls, `cq tick` calls watch() (a headless run started without the user's settings has no
-hooks, so it can only be seen from outside), and route.py passes the user's prompts to typed().
+guard.py calls gate() on tool calls. route.py applies 1 and 2 to Agent calls (it records them, so it alone can count
+them) and passes the user's prompts to typed(). `cq tick` calls watch(), since a headless run started without the user's
+settings has no hooks and can only be seen from outside.
 A headless run is a `claude -p` process. Interactive chats and the usage probe are never touched.
 """
-import collections, datetime, glob, json, os, re, shutil, signal, subprocess, sys, time
+import collections, contextlib, datetime, glob, json, os, re, shutil, signal, subprocess, sys, time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import usage
@@ -23,8 +24,14 @@ AT_ONCE = 8
 LONG = 1800                   # seconds
 WINDOW = 5 * 3600
 CHECK_EVERY = 30              # seconds between checks made from hooks
+LOCK_WAIT = 5                 # seconds an Agent call or /heavy waits for a check that is running
 PRICE = {'fable': (10, 50), 'opus': (5, 25), 'sonnet': (3, 15), 'haiku': (1, 5)}   # $ per million tokens in, out
-STARTS_RUN = re.compile(r'(?:^|[\s;&|(/\'"])claude["\']?\s[^;|&]*?(?:-p|--print)\b(?!\s*["\']?/usage)|\bcq["\']?\s+run\s')
+# Flags that can stand before -p without making the command line ambiguous: these take one word, the others none.
+ONE_WORD = {'--model', '--effort', '--output-format', '--input-format', '--permission-mode', '--max-turns', '--session-id',
+            '--fallback-model', '--max-budget-usd', '--setting-sources'}
+NO_WORD = {'-c', '--continue', '--verbose', '--dangerously-skip-permissions', '--allow-dangerously-skip-permissions', '--bare',
+           '--fork-session', '--strict-mcp-config', '--no-session-persistence', '--include-partial-messages',
+           '--include-hook-events', '--replay-user-messages', '--disable-slash-commands', '--ide', '--chrome', '--no-chrome'}
 ASK = ('Tell the user in a line or two what is using it, what you still want to run and roughly what share of the 5-hour '
        'window that needs. Only they can lift this, by typing /heavy. Do not work around it.')
 
@@ -55,8 +62,30 @@ def remove(name):
         pass
 
 
+@contextlib.contextmanager
+def locked(wait=0):
+    """The lock on the marks, the paused runs and the notices. Yields whether it came free within `wait` seconds."""
+    os.makedirs(usage.STATE, exist_ok=True)
+    with open(state_file('watch.lock'), 'w') as lock:
+        mine, until = False, time.monotonic() + wait
+        while not mine:
+            try:
+                import fcntl
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                mine = True
+            except ImportError:  # no lock on Windows
+                mine = True
+            except OSError:
+                if time.monotonic() >= until:
+                    break
+                time.sleep(.05)
+        yield mine
+
+
 def window_end(data):
-    return ((data or {}).get('session') or {}).get('resets_at') or time.time() + WINDOW
+    """When the window resets. Until the first reading of a new window, the time on file is that of the last one."""
+    end = ((data or {}).get('session') or {}).get('resets_at') or 0
+    return end if end > time.time() else time.time() + WINDOW
 
 
 def in_force(name):
@@ -79,31 +108,72 @@ def seconds(etime):
     return total + int(days or 0) * 86400
 
 
-def is_headless(command):
+def claude_args(command):
+    """The words after `claude`, or None for another program."""
     words = command.split()
     if words and os.path.basename(words[0]) in ('node', 'bun'):
         words = words[1:]
-    if not words or os.path.basename(words[0]) != 'claude':
-        return False
-    for i, word in enumerate(words[1:], 1):
+    return words[1:] if words and os.path.basename(words[0]) == 'claude' else None
+
+
+def is_headless(command):
+    """Whether this is surely a `claude -p` run. The process list has lost the quotes, so a -p behind a prompt or an
+    unknown flag may be part of a text. Such a line counts as an interactive chat, which must never be paused."""
+    words = iter(claude_args(command) or [])
+    for word in words:
         if word in ('-p', '--print'):
-            return words[i + 1:i + 2] != ['/usage']
-        if not word.startswith('-') and not words[i - 1].startswith('-'):
-            return False   # a prompt: an interactive chat whose text may hold a -p
+            return next(words, '') != '/usage'
+        if word in ONE_WORD:
+            next(words, '')
+        elif word not in NO_WORD and not ('=' in word and word.partition('=')[0] in ONE_WORD):
+            return False
     return False
 
 
-def headless():
-    """The `claude -p` processes: pid and start time (the pair survives a reused pid)."""
+def processes():
+    """Every process: its pid and start time (the pair survives a reused pid), and its command line."""
     fake = os.environ.get('CLAUDE_GUARD_PS')   # tests: a file in place of the real process list
-    out = open(fake).read() if fake else subprocess.run(
-        ['ps', '-axo', 'pid=,etime=,command='], capture_output=True, text=True, timeout=5).stdout
+    if fake:
+        with open(fake) as f:
+            out = f.read()
+    else:
+        out = subprocess.run(['ps', '-axo', 'pid=,etime=,command='], capture_output=True, text=True, timeout=5).stdout
+    rows = [line.split(None, 2) for line in out.splitlines()]
+    return [({'pid': int(r[0]), 'start': time.time() - seconds(r[1])}, r[2]) for r in rows if len(r) == 3]
+
+
+def headless():
+    """The `claude -p` processes."""
+    return [run for run, command in processes() if is_headless(command)]
+
+
+def chain(table, pid):
+    """Commands from process `pid` up, read from lines of pid, parent pid and command."""
+    rows = {int(r[0]): (int(r[1]), r[2]) for r in (line.split(None, 2) for line in table.splitlines()) if len(r) == 3}
     found = []
-    for line in out.splitlines():
-        parts = line.split(None, 2)
-        if len(parts) == 3 and is_headless(parts[2]):
-            found.append({'pid': int(parts[0]), 'start': time.time() - seconds(parts[1])})
+    while pid in rows:
+        pid, command = rows.pop(pid)
+        found.append(command)
     return found
+
+
+def ancestors():
+    """Commands of the processes above this hook, nearest first."""
+    if os.environ.get('CLAUDE_GUARD_PS'):   # tests do not look at real processes
+        return []
+    return chain(subprocess.run(['ps', '-axo', 'pid=,ppid=,command='], capture_output=True, text=True, timeout=5).stdout,
+                 os.getppid())
+
+
+def unattended():
+    """Whether this hook serves a run that a program started. Its environment may come from the chat it was started in,
+    so the nearest `claude` above the hook is looked at too."""
+    if os.environ.get('CLAUDE_UNATTENDED') or str(os.environ.get('CLAUDE_CODE_ENTRYPOINT', '')).startswith('sdk-'):
+        return True
+    try:
+        return is_headless(next((c for c in ancestors() if claude_args(c) is not None), ''))
+    except (OSError, subprocess.SubprocessError):
+        return False
 
 
 def same(a, b):
@@ -125,9 +195,11 @@ def subagents():
 def rise(data):
     """Percentage points used in the last SPAN seconds of this window."""
     session = (data or {}).get('session') or {}
-    now, end, pct = time.time(), session.get('resets_at') or 0, usage.percent(data, 'session')
+    now, end, pct = time.time(), session.get('resets_at'), usage.percent(data, 'session')
+    if not end:
+        return 0   # readings without a reset time may be from different windows
     seen = [s['pct'] for s in read('history.json', []) if now - s['at'] <= SPAN and abs(s['end'] - end) < 900]
-    if end and end - WINDOW >= now - SPAN:
+    if end - WINDOW >= now - SPAN:
         seen.append(0)   # the window itself is younger than SPAN
     return pct - min(seen + [pct])
 
@@ -191,7 +263,7 @@ def pause(runs):
 def resume():
     paused = read('paused.json', [])
     if paused:
-        now = headless()
+        now = [run for run, _ in processes()]
         for run in paused:
             if any(same(run, r) for r in now):
                 signal_run(run, signal.SIGCONT)
@@ -204,20 +276,19 @@ def notify(text):
                        capture_output=True, timeout=5)
 
 
-def watch(probe=False):
-    """Check usage and what is running, pause or resume, and return what the user should hear."""
-    os.makedirs(usage.STATE, exist_ok=True)
-    with open(state_file('watch.lock'), 'w') as lock:
-        try:
-            import fcntl
-            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except ImportError:  # no lock on Windows
-            pass
-        except OSError:
+def due():
+    return time.time() - (read('watch.json') or {}).get('at', 0) > CHECK_EVERY
+
+
+def watch(probe=False, wait=0, if_due=False):
+    """Check usage and what is running, pause or resume, and return what the user should hear. That is also kept in
+    unsent.json for a main chat to pass on, since most checks run where the user sees nothing."""
+    if probe and (headless() or read('paused.json')):
+        usage.refresh()   # before the lock, as it can take a while
+    with locked(wait) as mine:
+        if not mine or (if_due and not due()):
             return []
         runs, notices = headless(), []
-        if probe and (runs or read('paused.json')):
-            usage.refresh()
         data = usage.cached()
         up = rise(data)
         if not in_force('heavy.json') and not in_force('burst.json') and up >= BURST:
@@ -241,22 +312,49 @@ def watch(probe=False):
                 notices.append(f'{what} has been going for {age / 60:.0f} minutes. The 5-hour window is at '
                                f'{usage.percent(data, "session"):.0f}%, up {up:.0f} points in the last 30 minutes. '
                                'It was not stopped.')
+        if notices:
+            at = time.strftime('%H:%M')
+            write('unsent.json', (read('unsent.json', []) + [f'At {at}: {text}' for text in notices])[-10:])
         write('watch.json', {'at': time.time(), 'long': warned[-200:]})
     for text in notices:
         notify(text)
     return notices
 
 
+def unsent():
+    """The notices no chat has passed on yet, taken so that each is told once."""
+    if not read('unsent.json') or unattended():
+        return []
+    with locked() as mine:
+        if not mine:
+            return []   # a check is running: the next tool call delivers them
+        notices = read('unsent.json', [])
+        remove('unsent.json')
+    return [text for text in notices if tripped() or 'Type /heavy' not in text]   # not about a block that is over
+
+
 def typed(hook):
     """UserPromptSubmit: /heavy from the user. A headless run's prompt was written by a program, so it does not count."""
-    prompt = str(hook.get('prompt') or '').lstrip()
-    if (not re.match(r'/heavy(\s|$)', prompt) or os.environ.get('CLAUDE_UNATTENDED')
-            or str(os.environ.get('CLAUDE_CODE_ENTRYPOINT', '')).startswith('sdk-')):
+    if not re.match(r'/heavy(\s|$)', str(hook.get('prompt') or '').lstrip()) or unattended():
         return
-    os.makedirs(usage.STATE, exist_ok=True)
-    write('heavy.json', {'until': window_end(usage.cached())})
-    remove('burst.json')
-    resume()
+    with locked(LOCK_WAIT):   # a check running now could pause the runs again; if it hangs, the user still wins
+        write('heavy.json', {'until': window_end(usage.cached())})
+        remove('burst.json')
+        resume()
+
+
+# These two look at one simple command at a time: a single pattern would try every `claude` against all that follows it.
+
+def starts_run(command):
+    return bool(re.search(r'\bcq["\']?\s+run\s', command)
+                or any(re.search(r'(?:-p|--print)\b(?!\s*["\']?/usage)', m.group(1))
+                       for m in re.finditer(r'(?:^|[\s;&|(/\'"])claude["\']?\s([^;|&]*)', command)))
+
+
+def types_heavy(command):
+    return bool(re.search(r'/heavy\b', command.partition('UserPromptSubmit')[2])
+                or any(re.search(r'["\'\s]/heavy\b', m.group(1))
+                       for m in re.finditer(r'\bclaude["\']?(\s[^;|&]*)', command)))
 
 
 def forges_heavy(tool, args):
@@ -266,7 +364,7 @@ def forges_heavy(tool, args):
     """
     if tool == 'Bash':
         command = str(args.get('command'))
-        return bool(re.search(r'\bclaude["\']?\s[^;|&]*["\'\s]/heavy\b|UserPromptSubmit.*/heavy\b', command, re.S)
+        return bool(types_heavy(command)
                     or re.search(r'\b(heavy|burst|paused)\.json\b', command)
                     or re.search(r'\bkill\s+(-s\s*)?-?(SIG)?(CONT|18|19)\b', command))
     if tool in ('Write', 'Edit', 'NotebookEdit'):
@@ -275,8 +373,24 @@ def forges_heavy(tool, args):
     return any(isinstance(v, str) and v.lstrip().startswith('/heavy') for k, v in args.items() if k == 'prompt')
 
 
+def refusal(runs=None):
+    """Why new background work may not start now, or None. `runs` is headless(), if the caller has it."""
+    if in_force('heavy.json'):
+        return None
+    burst = in_force('burst.json')
+    if burst:
+        return (f'{burst["up"]:.0f}% of the 5-hour window went in 30 minutes'
+                f'{" (by folder: " + burst["who"] + ")" if burst.get("who") else ""}, so new background work is blocked '
+                f'until the window resets. {ASK}')
+    going = len(subagents()) + len(headless() if runs is None else runs)
+    if going >= AT_ONCE:
+        return (f'{going} subagents and background runs are already going across all chats, and more than {AT_ONCE} needs '
+                f'the user. Wait for one to finish, or ask. {ASK}')
+    return None
+
+
 def gate(hook, once):
-    """The hook output for one tool call, or None. `once` is guard.once."""
+    """The hook output for one tool call, or None. `once` is guard.once. Agent calls get their refusal() in route.py."""
     event, tool, args = hook.get('hook_event_name'), hook.get('tool_name') or '', hook.get('tool_input') or {}
 
     def out(**fields):
@@ -285,29 +399,18 @@ def gate(hook, once):
     if event == 'PreToolUse' and forges_heavy(tool, args):
         return out(permissionDecision='deny', permissionDecisionReason='Only the user can lift the usage limits, by '
                    'typing /heavy themselves. Ask them.')
-    notices = []
-    if time.time() - (read('watch.json') or {}).get('at', 0) > CHECK_EVERY:
-        notices = watch()
-    burst = tripped()
+    if due():
+        watch(if_due=True)
     if event == 'PostToolUse':
         if hook.get('agent_id'):
-            if burst and once(usage.cached(), f'burst-{hook.get("session_id")}-{hook["agent_id"]}'):
+            if tripped() and once(usage.cached(), f'burst-{hook.get("session_id")}-{hook["agent_id"]}'):
                 return out(additionalContext='Background work was paused because usage is going too fast. Finish the '
                            'step you are on, start nothing new, and report what is done and what is left.')
-        elif notices:
-            return out(additionalContext='Tell the user in a line: ' + ' '.join(notices))
-        return None
-    agent = tool in ('Agent', 'Task', 'Workflow')
-    if event != 'PreToolUse' or in_force('heavy.json') or not (
-            agent or (tool == 'Bash' and STARTS_RUN.search(str(args.get('command'))))):
-        return None
-    if burst:
-        return out(permissionDecision='deny', permissionDecisionReason=f'{burst["up"]:.0f}% of the 5-hour window went '
-                   f'in 30 minutes{" (by folder: " + burst["who"] + ")" if burst.get("who") else ""}, so new background '
-                   f'work is blocked until the window resets. {ASK}')
-    going = len(subagents()) + len(headless())
-    if going >= AT_ONCE:
-        return out(permissionDecision='deny', permissionDecisionReason=f'{going} subagents and background runs are '
-                   f'already going across all chats, and more than {AT_ONCE} needs the user. Wait for one to finish, or '
-                   f'ask. {ASK}')
+            return None
+        notices = unsent()
+        return out(additionalContext='Tell the user in a line: ' + ' '.join(notices)) if notices else None
+    if event == 'PreToolUse' and (tool == 'Workflow' or (tool == 'Bash' and starts_run(str(args.get('command'))))):
+        reason = refusal()
+        if reason:
+            return out(permissionDecision='deny', permissionDecisionReason=reason)
     return None

@@ -67,12 +67,14 @@ Both last for one prompt, and only you can start them. `/quick` has the main cha
 | When | What happens |
 |---|---|
 | 30 points of the window go within 30 minutes (40 if any Claude Code session used Fable in that time) | New subagents, workflows, `claude -p` runs and queued jobs are refused, and the refusal says which folders used most. Running `claude -p` processes are paused. A subagent inside a chat cannot be paused, so it is asked once to finish its step and report |
-| 8 subagents and `claude -p` runs are going, across all chats | The next one is refused until you agree |
+| 8 subagents and `claude -p` runs are going, across all chats | The next one is refused until you agree, and queued jobs wait |
 | One has been going for 30 minutes | You are told once, with the usage so far. It is not stopped |
 
-Typing `/heavy`, before or after, lifts the first two until the window resets and resumes what was paused; so does the reset itself. A headless or queued run cannot type it, and tool calls that would type it, touch the guard's marks or resume a paused run are refused. That stops a shortcut, not a determined program.
+What the guard finds while no main chat is looking (in a subagent, or from `cq tick`) is passed on after the next tool call of a main chat. Agents started inside a Workflow are not counted: the Workflow call itself is refused at 8, but what it starts does not add to the 8.
 
-A `claude -p` run started without your settings has no hooks, so it is found in the process list instead: by each tool call in your chats, and every 5 minutes by `cq tick` if you load the scheduler. Without the scheduler, nothing checks while every chat is idle. A burst inside those minutes can overshoot, a script that starts runs is only seen once they are going, and a paused run whose own script has a time limit may still be stopped by it. The numbers are fixed. They come from one user's logs and judgement, not a benchmark.
+Typing `/heavy`, before or after, lifts the first two until the window resets and resumes what was paused; so does the reset itself. A headless or queued run cannot type it, also when a chat started that run, and tool calls that would type it, touch the guard's marks or resume a paused run are refused. That stops a shortcut, not a determined program.
+
+A `claude -p` run started without your settings has no hooks, so it is found in the process list instead: by each tool call in your chats, and every 5 minutes by `cq tick` if you load the scheduler. That list has lost the quotes of each command, so a run whose `-p` comes after its prompt or after a flag the guard does not know is taken for an interactive chat: it is not counted or paused. Without the scheduler, nothing checks while every chat is idle. A burst inside those minutes can overshoot, a script that starts runs is only seen once they are going, and a paused run whose own script has a time limit may still be stopped by it. The numbers are fixed. They come from one user's logs and judgement, not a benchmark.
 
 ### Project files and /save
 
@@ -127,7 +129,7 @@ An agent's `autoCompactWindow` can only lower the session's window.
 | The same kind of worker with a prompt identical after whitespace normalisation from the same parent, while the first is still running and under 10 minutes old | refused as already delegated; a prompt that starts with `Retry:` runs again |
 | Nesting depth | Claude Code's default of 3 layers below the main session, left as is (`CLAUDE_CODE_MAX_SUBAGENT_SPAWN_DEPTH` changes it) |
 
-Each refusal tells the model what to do instead. Each spawn is counted against the `agent_id` of the agent that made the call (the main session has none). No hook field names a child's parent, so an allowed spawn is matched to the next SubagentStart of its kind and freed at its SubagentStop. A spawn that never starts stops counting after 5 minutes, and one that never reports a stop after an hour, so a missed event costs a slot for a while rather than for good. The counts live in `harness/guard/state/spawns-<session>.json`, under a file lock (none on Windows).
+Each refusal tells the model what to do instead. Each spawn is counted against the `agent_id` of the agent that made the call (the main session has none). No hook field names a child's parent, so an allowed spawn is matched to the next SubagentStart of its kind and freed at its SubagentStop. A spawn that never starts stops counting after 5 minutes, and one that never reports a stop after an hour, so a missed event costs a slot for a while rather than for good. The limit of 8 across all chats (see Fast usage) is checked in the same step, under one lock for all chats, and a refused spawn is not counted. The counts live in `harness/guard/state/spawns-<session>.json`, under a file lock (none on Windows).
 
 Why these numbers: Anthropic's multi-agent research system runs 3-5 subagents in parallel, and refinement loops give diminishing returns after the first rounds, so the caps are fixed rather than tuned per task. The router sets no `effort` on subagents; each runs at its model's default. Nothing here was measured (see `docs/ACCURACY.md`).
 

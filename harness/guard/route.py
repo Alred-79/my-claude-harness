@@ -8,6 +8,7 @@
 3. The two web agents always run on Sonnet, whatever model the caller passed.
 4. Agent calls are capped: subagents running at once per parent (RUNNING), spawns per orchestrator task
    (ORCHESTRATOR_SPAWNS), no orchestrator inside an orchestrator, and no second copy of a brief that is still running.
+   burst.py's limits across all chats are applied here too, so that only a call that may start is recorded.
 5. The main conversation discusses and commissions: it may use only MAIN_TOOLS, plus reading a skill's files
    and reading and writing plan-mode plans. Any other tool is refused with the worker to send it to. At the usage guard's soft limit,
    where no subagent may start, the limit is lifted so main can write its handoff note and queue the rest. CLAUDE_MAIN_TOOLS=all lifts this (rule 2 still applies); queue runs (CLAUDE_UNATTENDED) are exempt.
@@ -62,6 +63,17 @@ def deny(reason):
                                    'permissionDecisionReason': reason}}
 
 
+def locked_file(path):
+    """`path`, opened and locked until it is closed."""
+    lock = open(path, 'w')
+    try:
+        import fcntl
+        fcntl.flock(lock, fcntl.LOCK_EX)
+    except ImportError:  # no lock on Windows; the caps are then best effort
+        pass
+    return lock
+
+
 class SpawnLog:
     """The session's spawn log, read and written under a file lock so parallel Agent calls see each other."""
 
@@ -70,12 +82,7 @@ class SpawnLog:
         self.path = os.path.join(STATE, 'spawns-' + re.sub(r'[^\w-]', '', str(session))[:100] + '.json')
 
     def __enter__(self):
-        self.lock = open(self.path + '.lock', 'w')
-        try:
-            import fcntl
-            fcntl.flock(self.lock, fcntl.LOCK_EX)
-        except ImportError:  # no lock on Windows; the caps are then best effort
-            pass
+        self.lock = locked_file(self.path + '.lock')
         try:
             with open(self.path) as f:
                 self.data = json.load(f)
@@ -96,11 +103,12 @@ def running(s, now):
     return not s.get('stopped') and now - s['t'] < (RUN_TTL if s.get('child') else START_GRACE)
 
 
-def check_spawn(hook, kind, prompt, description=''):
-    """The reason to deny this Agent call, or None after recording it as running."""
+def check_spawn(hook, kind, prompt, description='', full=None):
+    """The reason to deny this Agent call, or None after recording it as running. `full` is burst.py's reason, given when
+    nothing about this call itself rules it out."""
     session = hook.get('session_id')
     if not session:
-        return None
+        return full
     parent, parent_type = hook.get('agent_id') or 'main', hook.get('agent_type')
     tier = 'main' if parent == 'main' else 'orchestrator' if parent_type == 'orchestrator' else 'other'
     if parent_type == 'orchestrator' and kind == 'orchestrator':
@@ -126,9 +134,35 @@ def check_spawn(hook, kind, prompt, description=''):
         if busy >= RUNNING[tier] and not save:
             return (f'You already have {busy} subagents running, the most a {tier} parent may run at once. Wait until one reports back, then spawn this one, or add it to the brief '
                     'of a later worker.')
+        if full:
+            return full
         log.data['spawns'].append({'parent': parent, 'type': kind, 'prompt': text, 't': now, 'save': save})
         log.data['counts'][parent] = log.data['counts'].get(parent, 0) + 1
     return None
+
+
+def start_spawn(hook, kind, args):
+    """check_spawn with the limits across all chats, under one lock for all chats: calls made at the same moment then
+    count each other, and a refused one is not recorded."""
+    runs = []
+    try:
+        sys.path.insert(0, HERE)
+        import burst, guard
+        if burst.forges_heavy('Agent', args) or (reserve_reached() and not guard.reserve_off()):
+            return None  # guard.py refuses this same call
+        if burst.due():
+            burst.watch(wait=burst.LOCK_WAIT, if_due=True)
+        runs = burst.headless()
+    except Exception as e:  # a broken burst check leaves the caps
+        print(f'burst guard: {e}', file=sys.stderr)
+    os.makedirs(STATE, exist_ok=True)
+    with locked_file(os.path.join(STATE, 'spawns.lock')):
+        try:
+            full = burst.refusal(runs)
+        except Exception as e:
+            print(f'burst guard: {e}', file=sys.stderr)
+            full = None
+        return check_spawn(hook, kind, args.get('prompt'), args.get('description'), full)
 
 
 def child_event(hook):
@@ -265,7 +299,7 @@ def decide(hook):
         if new['subagent_type'] in ('web-researcher', 'research-worker') and re.search(
                 r'opus|fable|mythos', args.get('model') or ''):
             new['model'] = 'sonnet'
-        reason = check_spawn(hook, new['subagent_type'], args.get('prompt'), args.get('description'))
+        reason = start_spawn(hook, new['subagent_type'], args)
         if reason:
             return deny(reason)
         return {'hookSpecificOutput': {'hookEventName': 'PreToolUse', 'updatedInput': new}} if new != args else None

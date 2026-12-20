@@ -103,6 +103,15 @@ def has_room():
     return all(usage.percent(data, key) < limit for key, limit in START_BELOW.items())
 
 
+def held():
+    """Whether as much is already going, across all chats, as burst.py allows."""
+    try:
+        return bool(burst.refusal())
+    except Exception as e:
+        print(time.ctime(), 'burst guard:', e)
+        return False
+
+
 def verdict(text):
     """DONE, BLOCKED or HANDOFF from the last line of the reply; None if the run did not say.
 
@@ -197,7 +206,7 @@ def tick():
         why = ready(job)
         if not why:
             continue
-        if not has_room():
+        if held() or not has_room():
             print(time.ctime(), 'ready but no room yet:', job['name'])
             return
         job['status'] = 'running'

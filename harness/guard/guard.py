@@ -77,22 +77,25 @@ def main():
     os.makedirs(usage.STATE, exist_ok=True)
     usage.refresh_in_background()
     unattended = bool(os.environ.get('CLAUDE_UNATTENDED'))
-    try:
-        out = burst.gate(hook, once)
-    except Exception as e:
-        out = print(f'burst guard: {e}', file=sys.stderr)
-    out = reserve(hook, unattended) or out
+    out = reserve(hook, unattended)
+    if not out:   # one answer per call, and gate() hands over each notice only once
+        try:
+            out = burst.gate(hook, once)
+        except Exception as e:
+            print(f'burst guard: {e}', file=sys.stderr)
     if out:
         print(json.dumps(out))
 
 
-def reserve(hook, unattended):
+def reserve_off():
     try:
-        if time.time() - os.path.getmtime(os.path.join(usage.STATE, 'reserve-off')) < 5 * 3600:
-            return None
+        return time.time() - os.path.getmtime(os.path.join(usage.STATE, 'reserve-off')) < 5 * 3600
     except OSError:
-        pass
-    return decide(hook, usage.cached(), unattended)
+        return False
+
+
+def reserve(hook, unattended):
+    return None if reserve_off() else decide(hook, usage.cached(), unattended)
 
 
 if __name__ == '__main__':

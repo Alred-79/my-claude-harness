@@ -72,9 +72,18 @@ def write_text(path, text):
     os.replace(path + '.tmp', path)
 
 
+def copy_file(src, dst):
+    """shutil.copy2, but readable by this user only until the copy has the permissions of the original."""
+    if os.path.lexists(dst):
+        os.remove(dst)
+    with open(src, 'rb') as a, open(dst, 'wb', opener=lambda path, flags: os.open(path, flags | os.O_EXCL, 0o600)) as b:
+        shutil.copyfileobj(a, b)
+    shutil.copystat(src, dst)
+
+
 def put_back(original, path):
     path = os.path.realpath(path)
-    shutil.copy2(original, path + '.tmp')
+    copy_file(original, path + '.tmp')
     os.replace(path + '.tmp', path)
 
 
@@ -359,10 +368,11 @@ class Install:
         s = load_json(path, None) or {}
         prev, window = self.m['settings_prev'], s.get('autoCompactWindow', ABSENT)
         # On a rerun, change a value only while it is still the one set here. window_set is recorded once settings.json is
-        # written, so without it an older version installed this, or a first run stopped before writing.
+        # written, so without it an older version installed this, or a first run stopped. window_next is recorded just before
+        # the write, so that the value of a run stopped in between is known as ours.
         merged = 'window_set' in self.m
         if (window == self.m['window_set'] if merged
-                else window in (OLD_WINDOW, prev.setdefault('autoCompactWindow', window))):
+                else window in (OLD_WINDOW, self.m.get('window_next'), prev.setdefault('autoCompactWindow', window))):
             s['autoCompactWindow'] = MAIN_WINDOW
             log(f'  settings.json: autoCompactWindow {MAIN_WINDOW}')
         else:
@@ -388,6 +398,7 @@ class Install:
         self.set_aside_copies(hooks)
         for event, groups in self.our_hooks().items():
             hooks.setdefault(event, []).extend(groups)
+        self.m['window_next'] = MAIN_WINDOW
         self.save()  # what settings.json held before, recorded before it changes
         write_json(path, s)
         self.m['window_set'] = MAIN_WINDOW
@@ -422,7 +433,7 @@ class Install:
             self.m[key] = exists if key == 'settings_original' else not exists
             if exists:
                 os.makedirs(self.backup, exist_ok=True)
-                shutil.copy2(path, os.path.join(self.backup, name))
+                copy_file(path, os.path.join(self.backup, name))
 
     def claude_md(self):
         path = os.path.join(self.cfg, 'CLAUDE.md')
@@ -489,6 +500,25 @@ def strip_our_hooks(hooks, harness_dir):
             del hooks[event]
 
 
+def resume_paused(state):
+    """Carry on the runs the usage guard paused, since the list of them goes with its state folder."""
+    if not os.path.isdir(state):
+        return
+    try:
+        sys.path.insert(0, os.path.join(REPO, 'harness', 'guard'))
+        import burst, usage
+        before, usage.STATE = usage.STATE, state
+        try:
+            with burst.locked(burst.LOCK_WAIT):
+                burst.write('heavy.json', {'until': burst.window_end(None)})  # a chat still open must not pause them again
+                burst.resume()
+        finally:
+            usage.STATE = before
+    except Exception as e:
+        log(f'  could not check for background runs the usage guard paused ({e}). `ps -axo pid,stat,command` shows them '
+            'with state T; `kill -CONT <pid>` carries one on.')
+
+
 def uninstall(cfg):
     cfg = os.path.abspath(cfg)
     h = os.path.join(cfg, 'harness')
@@ -541,8 +571,9 @@ def uninstall(cfg):
                 groups.insert(i, group)
         if not s.get('hooks'):
             s.pop('hooks', None)
+        ours = m.get('window_set', OLD_WINDOW)
         for key, value in m['settings_prev'].items():
-            if s.get(key) != m.get('window_set', OLD_WINDOW):
+            if s.get(key) not in (ours, m.get('window_next', ours)):
                 continue  # changed since: the user's
             if value == ABSENT:
                 s.pop(key, None)
@@ -590,6 +621,7 @@ def uninstall(cfg):
         os.makedirs(m['backup_dir'], exist_ok=True)
         shutil.move(queue, kept)
         log(f'  queued jobs kept in {kept}')
+    resume_paused(os.path.join(h, 'guard', 'state'))
     shutil.rmtree(h)
     log(f'Done. The backup dir is left in place: {m["backup_dir"]}')
     plist = os.path.expanduser('~/Library/LaunchAgents/local.claude-queue.plist')
