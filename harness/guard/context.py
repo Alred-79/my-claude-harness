@@ -19,17 +19,20 @@ LEAN = {'Explore', 'web-researcher'}  # these set omitClaudeMd to stay small; th
 
 def decide(data, rules=RULES):
     event = data.get('hook_event_name')
-    if event not in FILES or (event == 'SubagentStart' and data.get('agent_type') in LEAN):
+    # A subagent that compacts fires SessionStart (source 'compact') with an agent_id; the main thread never has one.
+    # It needs the rules SubagentStart gave it, not the main chat's.
+    sub = event == 'SubagentStart' or (event == 'SessionStart' and bool(data.get('agent_id')))
+    if event not in FILES or (sub and data.get('agent_type') in LEAN):
         return None
-    names = ['routing.md', 'subagent.md'] if event == 'SubagentStart' and data.get('agent_type') in ROUTERS else FILES[event]
-    unattended = event == 'SessionStart' and os.environ.get('CLAUDE_UNATTENDED')
+    names = ['routing.md', 'subagent.md'] if sub and data.get('agent_type') in ROUTERS else ['subagent.md'] if sub else FILES[event]
+    unattended = not sub and event == 'SessionStart' and os.environ.get('CLAUDE_UNATTENDED')
     if unattended == 'read-only':
         return None
     if unattended:
         names = ['routing.md']
     paths = [os.path.join(rules, n) for n in names]
     cards = os.path.join(os.path.dirname(rules), 'cards', f"{data.get('agent_type')}.md")
-    if event == 'SubagentStart' and os.path.exists(cards):
+    if sub and os.path.exists(cards):
         paths.append(cards)
     text = '\n\n'.join(open(p).read().strip() for p in paths)
     return {'hookSpecificOutput': {'hookEventName': event, 'additionalContext': text}}

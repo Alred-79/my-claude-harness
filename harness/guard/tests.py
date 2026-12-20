@@ -2471,6 +2471,45 @@ class Context(unittest.TestCase):
         with unittest.mock.patch.dict(os.environ, CLAUDE_UNATTENDED='read-only'):  # it has no subagents to route to
             self.assertIsNone(self.added('SessionStart'))
 
+    def compacted(self, **extra):
+        """What the hook adds when a session starts again after a compaction, with rules in a folder of its own."""
+        with tempfile.TemporaryDirectory() as root:
+            os.makedirs(os.path.join(root, 'rules'))
+            os.makedirs(os.path.join(root, 'cards'))
+            for name in ('main', 'routing', 'subagent'):
+                with open(os.path.join(root, 'rules', f'{name}.md'), 'w') as f:
+                    f.write(f'RULES-{name}\n')
+            for agent in ('worker-sonnet', 'orchestrator'):
+                with open(os.path.join(root, 'cards', f'{agent}.md'), 'w') as f:
+                    f.write(f'CARDS-{agent}\n')
+            out = context.decide(dict(hook_event_name='SessionStart', source='compact', **extra), os.path.join(root, 'rules'))
+        return out and out['hookSpecificOutput']['additionalContext']
+
+    def test_a_compacted_worker_gets_its_own_rules_and_cards_not_the_main_chats(self):
+        text = self.compacted(agent_id='a1', agent_type='worker-sonnet')
+        self.assertEqual(text, 'RULES-subagent\n\nCARDS-worker-sonnet')
+        with unittest.mock.patch.dict(os.environ, CLAUDE_UNATTENDED='1'):  # a worker in a queued run is still a worker
+            self.assertEqual(self.compacted(agent_id='a1', agent_type='worker-sonnet'), text)
+        with unittest.mock.patch.dict(os.environ, CLAUDE_UNATTENDED='read-only'):
+            self.assertEqual(self.compacted(agent_id='a1', agent_type='worker-sonnet'), text)
+
+    def test_a_compacted_orchestrator_gets_routing_too(self):
+        self.assertEqual(self.compacted(agent_id='a2', agent_type='orchestrator'),
+                         'RULES-routing\n\nRULES-subagent\n\nCARDS-orchestrator')
+
+    def test_a_compacted_lean_agent_gets_nothing(self):
+        self.assertIsNone(self.compacted(agent_id='a3', agent_type='Explore'))
+        self.assertIsNone(self.compacted(agent_id='a3', agent_type='web-researcher'))
+
+    def test_a_compacted_main_chat_is_unchanged(self):
+        self.assertEqual(self.compacted(), 'RULES-main\n\nRULES-routing')
+        self.assertEqual(self.compacted(agent_type='worker-sonnet'), 'RULES-main\n\nRULES-routing')  # --agent main: no agent_id
+        self.assertEqual(self.compacted(agent_id=''), 'RULES-main\n\nRULES-routing')
+        with unittest.mock.patch.dict(os.environ, CLAUDE_UNATTENDED='1'):
+            self.assertEqual(self.compacted(), 'RULES-routing')
+        with unittest.mock.patch.dict(os.environ, CLAUDE_UNATTENDED='read-only'):
+            self.assertIsNone(self.compacted())
+
     def test_lean_workers_and_other_events_get_nothing(self):
         self.assertIsNone(self.added('SubagentStart', agent_type='Explore'))
         self.assertIsNone(self.added('PreToolUse'))
