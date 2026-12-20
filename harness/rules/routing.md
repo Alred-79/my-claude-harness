@@ -26,7 +26,7 @@ Give the artifact, not your conclusion, to a fresh `review-worker` before you re
 - research someone will act on
 - about to be published or shared
 
-One round is normal: fix what would take a wrong action or state something false, list the rest, and report what was and was not verified. Fixes that need checking again are a loop, which an orchestrator runs.
+One round is normal: send what would take a wrong action or state something false to one fresh worker, list the rest, and report what was and was not verified. When the change is risky, a fresh `review-worker` then checks only those fixes; fix what it finds and stop there, saying what was not checked again. The main chat starts an `orchestrator` for more rounds only when the user asked to iterate.
 
 ## Handoffs
 
