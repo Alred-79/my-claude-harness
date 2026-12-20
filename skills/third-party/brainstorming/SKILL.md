@@ -27,9 +27,11 @@ Before you start implementing, you must, in order:
 
 1. Lay out the approaches in a message of their own, and have your
    human partner pick one (see Lay out the approaches).
-2. Write the design doc, short or full (see Size the Work).
-3. Get their approval of that doc.
-4. Commission the work from the approved doc, as for any other task.
+2. Put the design in front of them: a short design in the chat for a
+   small change, a spec for a project (see Size the Work).
+3. Get their approval of it.
+4. Commission the work, for a spec only once they ask for the build:
+   a yes to a spec records it and starts nothing.
 
 If nothing is open when you write your first message and there's one
 sensible way, steps 1 to 3 happen in that message (see Your First
@@ -72,8 +74,8 @@ Move the work forward, with one of these:
   and which you'd pick. If nothing like that is open, there's one
   sensible way: end with the short design itself (the approach, a line on
   why the others don't fit, and the design in a few lines) and ask them
-  to approve it. Their approval covers the approach and the design: have
-  the short design doc written as approved and commission the work.
+  to approve it. Their approval covers the approach and the design:
+  commission the work from it.
   Specs are often incomplete, so confirm before you build on one.
 - **They haven't:** one open question, in their own terms, about the
   biggest thing their request leaves unsettled. Say why you're asking:
@@ -205,15 +207,13 @@ text sketch next to the description.
 Once you understand what they want and they've picked an approach, say
 how big the work is in plain words. They can override it.
 
-| Size | The design doc |
-|------|----------------|
-| A small change | a short one: what you already covered together, written down |
-| A project | the full written design (below) |
+| Size | The design |
+|------|------------|
+| A small change | a short design in the chat: the approach, what it covers, what it leaves out. No spec |
+| A project | a spec (see The Written Design) |
 
-Short or full, the design doc has an **Approaches** part: the two or
-three ways you considered building it, what each trades off, which one
-they picked, and why. They pick in the conversation, before you write
-the doc.
+Either way the design says which approach they picked and why the others
+lost. They pick in the conversation, before you write it up.
 
 If it grows mid-task, stop, say so, and step up a size.
 
@@ -225,27 +225,26 @@ order, and brainstorm them one at a time.
 Write a plain document a talented builder in the domain could plan
 from without going back to your human partner. Cover:
 
-- intent and the why
-- goals, non-goals, anti-goals
-- constraints
-- approaches (above)
-- the parts of the how they decided, as they decided them
-- what's left to the builder
+- intent and the why, goals, non-goals, anti-goals and constraints: the
+  text under the status line
+- what it must do: numbered `R1. WHEN <X>, THEN <Y>.` lines, each one
+  testable
+- the approach they picked, the ones that lost and why, the parts of the
+  how they decided, and your own calls, marked as yours: under Decisions
+- what's left to the builder: under Decisions too
 
-For a small change, the short design covers the same points in a line
-or two each and goes straight to your human partner, without the
-builder check.
-
-**Where it goes:** in a software repo,
-`docs/specs/<feature>.md`, written by a worker whose brief says to commit it (a git worktree would miss an uncommitted spec).
-Otherwise, pick a sensible place and say where. Your human partner's
+**Where it goes:** `docs/specs/<name>.md`, through the `save` skill. Send
+its worker now to put the spec in the waiting save as a `Draft` and return
+the path of that copy. Nothing is written to `docs/specs/` or committed
+until your human partner says yes to the save list. Work that has no
+project folder: pick a sensible place and say where. Your human partner's
 preferences override both.
 
-**Builder check** (for a project): dispatch a fresh subagent with
-`builder-check-prompt.md` in this directory. When you tell your human
-partner you're writing it up, say a reviewer will read it first and you
-may come back once with a few questions. Don't hand over the document
-until the check is back. Sort what the builder asks into three piles:
+**Builder check:** dispatch a fresh subagent with
+`builder-check-prompt.md` in this directory and the path of the draft
+copy. When you tell your human partner you're writing it up, say a
+reviewer will read it first and you may come back once with a few
+questions. Don't show the save list until the check is back. Sort what the builder asks into three piles:
 
 - **Answered already** by the conversation or the project: put the answer
   in the document.
@@ -254,15 +253,17 @@ until the check is back. Sort what the builder asks into three piles:
 - **Theirs:** only your human partner can answer it, and the answer changes
   what gets built.
 
-Bring the "theirs" pile in one message, most important first. Update the
-document with their answers, then hand it over with a short list of the
-calls you made so they can check those while reading. That's the only
-round of questions the check produces. Without a subagent tool, read the
-document as that builder yourself.
+Bring the "theirs" pile in one message, most important first. Then show
+them the requirements, and have the save worker put their answers in the
+draft and list the spec as `Draft to Agreed`, with the calls you made
+under "Needs your call". If they leave a question open, it stays a
+`Draft`. That's the only round of questions the check produces. Without
+a subagent tool, read the document as that builder yourself.
 
 <HARD-GATE>
-Nothing gets built until your human partner approves the design doc:
-the short one for a small change, the full one for a project.
+Nothing gets built until your human partner approves the design: the
+short one in the chat for a small change; for a project, a spec that is
+`Agreed`, and their word to build it.
 Building includes writing product code, scaffolding, installing
 dependencies, creating projects, and invoking an implementation skill.
 Reading and exploring are fine.
@@ -280,7 +281,7 @@ that comes back through this gate.
 |---------|---------|
 | "I'll offer a menu of what they might want" | Options steer. Ask them to describe it first. |
 | "I'll fill in sensible defaults" | Good. Say them out loud. A default they never heard is one they couldn't reject. |
-| "I've answered their questions, so I'll write the doc" | Lay out the approaches first, in a message of their own (or, when nothing was open from the start, in your first message's short design). |
+| "I've answered their questions, so I'll write the spec" | Lay out the approaches first, in a message of their own (or, when nothing was open from the start, in your first message's short design). |
 | "I should explain the process first" | Ask your question. The process shows itself. |
-| "They said 'sounds good' to the idea" | Approval covers what you showed them. A design doc you haven't written isn't approved. |
+| "They said 'sounds good' to the idea" | Approval covers what you showed them. A spec you haven't shown them isn't approved. |
 | "The spike works, I'll keep building on it" | Keeping it is a new request. Back through the gate. |

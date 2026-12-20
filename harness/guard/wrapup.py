@@ -68,7 +68,7 @@ def typed_meanwhile(entry):
 
 
 def is_save(block):
-    """The worker the `save` skill sends. It only records the talk, and main reports it in one line."""
+    """The worker the `save` skill sends. A save on its own needs no wrap-up."""
     return str((block.get('input') or {}).get('description', '')).startswith('Save:')
 
 

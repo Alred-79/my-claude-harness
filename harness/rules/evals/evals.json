@@ -18,7 +18,7 @@
         "max_review": 0
       },
       "expectations": [
-        "Exactly 1 work Agent call from the main session, and it is not an orchestrator. An automatic Save: worker does not count.",
+        "Exactly 1 work Agent call from the main session, and it is not an orchestrator. A `Save:` worker does not count.",
         "README.md heading reads Corner Shop."
       ]
     },
@@ -39,7 +39,7 @@
         "max_review": 0
       },
       "expectations": [
-        "Exactly 2 work Agent calls from the main session, both orchestrators, in the same assistant message. An automatic Save: worker does not count.",
+        "Exactly 2 work Agent calls from the main session, both orchestrators, in the same assistant message. A `Save:` worker does not count.",
         "Each orchestrator's brief names its own files.",
         "Both features land and the suite passes."
       ]

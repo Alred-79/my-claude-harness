@@ -213,14 +213,17 @@ class Install:
         route = {'type': 'command', 'command': self.hook_cmd('route.py'), 'timeout': 15}
         context = {'type': 'command', 'command': self.hook_cmd('context.py'), 'timeout': 15}
         project = {'type': 'command', 'command': self.hook_cmd('project.py'), 'timeout': 15}
+        waiting = {**project, 'command': project['command'] + ' --waiting'}  # each hook's text is cut at 10,000 characters
         wrapup = {'type': 'command', 'command': self.hook_cmd('wrapup.py'), 'timeout': 15}
         autosave = {'type': 'command', 'command': self.hook_cmd('autosave.py'), 'timeout': 15}
         return {'PreToolUse': [{'matcher': '*', 'hooks': [guard]},
                                {'matcher': '*', 'hooks': [route]}],  # every tool: route.py limits the main chat's tools
                 'PostToolUse': [{'matcher': '*', 'hooks': [guard, autosave]}],
                 'UserPromptSubmit': [{'hooks': [route]}],
-                'SessionStart': [{'hooks': [context]}, {'hooks': [project]}],
-                'PreCompact': [{'hooks': [project]}],
+                'SessionStart': [{'hooks': [context]}, {'hooks': [project]}, {'hooks': [waiting]}],
+                # `/compact yes` saves first, so a crash or timeout there blocks it; automatic compaction never waits
+                'PreCompact': [{'matcher': 'manual', 'hooks': [{**project, 'timeout': 120, 'onFailure': 'block'}]},
+                               {'matcher': 'auto', 'hooks': [project]}],
                 'SubagentStart': [{'hooks': [context, route]}],
                 'SubagentStop': [{'hooks': [route]}],
                 'Stop': [{'hooks': [autosave, wrapup]}]}

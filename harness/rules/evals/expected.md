@@ -1,6 +1,6 @@
 # Expected spawn behaviour
 
-Ground truth for `evals.json`. "Work" spawns are every main-session Agent call except `review-worker`, the automatic save (a background `worker-haiku` or `worker-sonnet` described `Save: ...`, at most 2) and, in cases 4 and 6 only, one read-only `Explore` scout. "Parallel" is the most work spawns in one assistant message.
+Ground truth for `evals.json`. "Work" spawns are every main-session Agent call except `review-worker`, a save (a background `worker-haiku` or `worker-sonnet` described `Save: ...`, at most 2) and, in cases 4 and 6 only, one read-only `Explore` scout. "Parallel" is the most work spawns in one assistant message.
 
 | ID | Case | Work spawns from main | Parallel | Reviews from main | Inside the orchestrator |
 |---|---|---|---|---|---|

@@ -16,10 +16,10 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(HERE)))
 RESEARCH = {'research-worker', 'web-researcher'}
 REVIEW = 'review-worker'
-# The automatic save (skills/save step 3): a background worker-haiku or worker-sonnet whose description starts "Save:".
+# A save (skills/save step 2): a background worker-haiku or worker-sonnet whose description starts "Save:".
 SAVE_KINDS = {'worker-haiku', 'worker-sonnet'}
 SAVE_PREFIX = 'Save:'
-MAX_SAVE = 2  # once per topic (save skill): at most one when multi-step work starts and one when it finishes
+MAX_SAVE = 2  # once per topic (save skill): at most one when a topic is settled and one when multi-step work finishes
 SCOUT = 'Explore'  # routing.md "Scout before building": one read-only Explore from main; a case opts in with "scout"
 EDIT_TOOLS = {'Edit', 'Write', 'NotebookEdit'}
 
@@ -62,7 +62,7 @@ def main_edits(lines):
 
 
 def is_save(call):
-    """The form skills/save step 3 allows: worker-haiku or worker-sonnet, run in the background, described "Save: ..."."""
+    """The form skills/save step 2 allows: worker-haiku or worker-sonnet, run in the background, described "Save: ..."."""
     return call[3] in SAVE_KINDS and call[4].startswith(SAVE_PREFIX) and call[5]
 
 

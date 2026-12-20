@@ -12,7 +12,7 @@ The rules the installed harness adds live in `harness/rules/`; edit them there, 
 - Editing a skill or agent prompt gets one adversarial review round. Fix only what would make it take a wrong action.
 - Keep skills lean. Before adding a skill (one row in `SKILLS` in `harness/menus.py`), check that no existing one does the job; one skill per job.
 - After changing `agents/`, `harness/` or a skill's folder layout, run the installer into a temp dir and check it (see `docs/HARNESS.md`). Never test against your real `~/.claude`.
-- When a spec changes its architecture, leave a dated note in the spec saying what changed and why.
+- When a spec changes, replace the old text and give the new decision its date and why; git keeps the old one.
 
 ## Layout
 
