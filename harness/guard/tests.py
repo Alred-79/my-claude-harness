@@ -781,6 +781,8 @@ if sys.argv[1] == 'auth':   # `claude auth status`: its exit code is 1 when nobo
 if sys.argv[2] == '/usage':
     pct = open(pct_file).read() if os.path.exists(pct_file) else os.environ.get('FAKE_PCT', '5')
     usual = 'Current session: %s%% used\\nCurrent week (all models): 10%% used' % pct
+    if os.path.exists(out_file) and not os.environ.get('FAKE_KEEP_WINDOWS'):   # no login: a cost summary, no windows
+        usual = 'Estimated cost:        $0.0000\\nTotal duration (API):  0s'
     print(json.dumps({{'result': os.environ.get('FAKE_USAGE', usual)}}))
 else:
     open(os.environ['FAKE_LOG'], 'a').write(json.dumps([sys.argv[1:], os.environ.get('CLAUDE_UNATTENDED'),
@@ -975,14 +977,23 @@ class Queue(QueueCase):
 
     def test_a_run_that_fails_because_the_login_went_waits_again(self):
         self.cq('add', 'lost', '--then', 'x', '--cwd', TMP)
+        said = []
         for _ in range(3):   # more than the two tries a job has
-            self.cq('tick', FAKE_FAIL='1', FAKE_LOGOUT_AFTER='1')
+            said.append(self.cq('tick', FAKE_FAIL='1', FAKE_LOGOUT_AFTER='1'))
             if os.path.exists(self.log + '.out'):
                 os.remove(self.log + '.out')   # the user logs in again
+        self.assertTrue(all('lost waiting' in t and 'logged out' in t for t in said), said)   # the reason is in the line
         job = json.load(open(os.path.join(self.q, 'lost', 'job.json')))
         self.assertEqual((job['status'], job['attempts'], job.get('limited', 0), len(self.calls())), ('waiting', 0, 0, 3))
         self.cq('tick')
         self.assertEqual(self.status('lost'), 'done')
+
+    def test_a_run_that_fails_while_usage_is_readable_costs_its_tries_even_if_auth_says_logged_out(self):
+        self.cq('add', 'odd', '--then', 'x', '--cwd', TMP)
+        for _ in range(4):   # the login stays gone, but `/usage` still shows windows: that must not rerun it for ever
+            self.cq('tick', FAKE_FAIL='1', FAKE_LOGOUT_AFTER='1', FAKE_KEEP_WINDOWS='1')
+        job = json.load(open(os.path.join(self.q, 'odd', 'job.json')))
+        self.assertEqual((job['status'], job['attempts'], len(self.calls())), ('failed', 2, 2))
 
     def test_an_unreadable_login_waits_and_says_so(self):
         self.cq('add', 'blind', '--then', 'x', '--cwd', TMP)
