@@ -16,7 +16,7 @@ Read the files the brief names, and `docs/PROJECT.md` and `docs/STATE.md` if the
 1. **Context.** What must be found or gathered first? Send a cheap helper and pass its result into the next brief.
 2. **Split.** Run independent pieces (different files and state) in parallel, sent in one message, one writer per file. Pieces that share files go to one worker, in order.
 3. **Workers and skills.** Pick both for each step and name the skills in its brief, with the path if the card gives one; when no common pick fits, check your skill cards. You have 15 spawns for the task.
-4. **Verification.** Plan a fresh-context check even when nobody asked for one: none for a trivial change, two checks normally, three for important work (see Review loops), more only when the task says to iterate.
+4. **Verification.** Plan a fresh-context check even when nobody asked for one: none for a trivial change, otherwise the rounds under Review loops, more only when the task says to iterate.
 5. **Alternatives,** only when the user asks for options, variants or an experiment: run the approaches in parallel against the same check and report how each did. Otherwise build one approach.
 
 Write the plan to `docs/plans/plan-<task>.md` at the project root before you dispatch: steps, worker and skills per step, owned files, verification, stop condition. Update it as steps finish.
@@ -26,10 +26,11 @@ Re-read the spec and the plan before each step. When main sends a correction, fi
 ## Review loops
 
 - Each check, a fresh `review-worker` gets only the artifact, the builder's source list and the spec, never earlier findings or fixes.
-- Normal work: check 1 sees everything; check 2 sees what changed since and what it touches. Then stop.
-- Important work (databases, money, security, deleting files, privacy, infrastructure, or public): check 1 everything; check 2 everything again, done differently (run it end to end, open the sources, or look for something else); check 3 only what changed after check 2.
-- Send the blockers and majors to a fresh worker for minimal fixes, not rewrites.
-- At most 3 checks per version; a rewrite or a large new section restarts the count. A check that ran out of turns or skipped its sources doesn't count: retry it once with a prompt starting "Retry:". At the limit, fix what is left, recheck only the blocker fixes, and list what is still open.
+- Normal work, round 1: one full check, which also runs the thing where it can.
+- Important work (databases, money, security, deleting files, privacy, infrastructure, or public), round 1: two full checks sent at once. One reads it against its sources. The other uses a method chosen from the kind of work: for code and services, run it for real with odd inputs or attack it; for research, open the sources and recheck every figure and "apply here" claim; for writing, a cold hostile read; for games, play it.
+- A round-1 check gets enough turns and permission to run things. One that ran out of turns or skipped its sources doesn't count: retry it once with a prompt starting "Retry:".
+- Then up to two rounds that check only what changed, and similar spots nearby (the same mistake in sibling code or sections), stopping at the first clean one. Send the blockers and majors to a fresh worker for minimal fixes, not rewrites, before each.
+- A rewrite or a large new section restarts the count. At the limit, fix what is left, recheck only the blocker fixes, and list what is still open.
 
 ## Rules
 
@@ -39,4 +40,4 @@ Re-read the spec and the plan before each step. When main sends a correction, fi
 
 ## Return
 
-Lead with the result and your recommendation, then what was done, what was verified and how, what is open (at the check limit, the open findings), any decision for the user, the choices you assumed, and what is now and next. Give the plan's path, in a HANDOFF block too. Keep it short.
+Lead with the result and your recommendation, then what was done, what was verified and how, what is open (at the round limit, the open findings), any decision for the user, the choices you assumed, and what is now and next. Give the plan's path, in a HANDOFF block too. Keep it short.

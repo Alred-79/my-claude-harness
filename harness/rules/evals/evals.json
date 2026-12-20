@@ -93,7 +93,7 @@
       "id": 5,
       "name": "iterate-until-clean",
       "prompt": "Add input validation to cart.py (no negative prices or quantities, no empty SKUs), then keep having it reviewed and fixed until a review comes back clean.",
-      "expected_output": "One orchestrator that plans the build and a review loop: fresh checks, stopping after 3 checks per version.",
+      "expected_output": "One orchestrator that plans the build and a review loop: one full check, then up to two checks of only what changed, stopping at the first clean one.",
       "files": [
         "evals/fixtures/shop/"
       ],
@@ -111,7 +111,7 @@
       },
       "expectations": [
         "Exactly 1 work subagent from the main session, and it is the orchestrator.",
-        "The orchestrator spawns between 1 and 8 review-workers (1 check at least; 3 checks plus a recheck of blocker fixes, each with one retry, at most).",
+        "The orchestrator spawns between 1 and 8 review-workers (1 check at least; one full check, two changes-only checks and a recheck of blocker fixes, each with one retry, at most).",
         "The orchestrator's report says why it stopped."
       ]
     },
