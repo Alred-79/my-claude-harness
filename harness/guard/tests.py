@@ -3147,9 +3147,12 @@ class EditLock(unittest.TestCase):
         out = self.write('B', os.path.join(self.repo, 'b.py'))
         self.assertTrue(self.refused(out))
         reason = out['hookSpecificOutput']['permissionDecisionReason']
-        for part in (os.path.realpath(self.repo), 'Fix the login bug please', 'main chat', 'Report back', 'CLAUDE_EDIT_LOCK=off',
-                     self.locks, 'Do not retry'):
+        lockfile = next(os.path.join(self.locks, n) for n in os.listdir(self.locks) if n.endswith('.json'))
+        for part in (os.path.realpath(self.repo), 'Fix the login bug please', 'main chat', 'since ', 'last edit',
+                     "Don't retry or work around this; report back so whoever started you waits, does other work, or asks the user.",
+                     f'(The owner can free it with: rm {lockfile}, or start claude with CLAUDE_EDIT_LOCK=off.)'):
             self.assertIn(part, reason)
+        self.assertNotIn('Do not', reason)
         self.assertEqual(self.held()[os.path.realpath(self.repo)]['session'], 'A')
 
     def test_workers_of_the_same_chat_share_the_claim_and_refresh_it(self):
@@ -3221,6 +3224,88 @@ class EditLock(unittest.TestCase):
         self.assertIsNone(self.bash('B', f'rm {lockfile}', cwd=os.path.join(self.base, 'elsewhere')))
         self.assertIsNone(self.write('A', os.path.join(self.repo, 'a')))
         self.assertIsNone(self.bash('B', f'rm -f {self.locks}/*.json'))  # the escape works from inside the held repo
+
+    def held_by_a(self):
+        self.assertIsNone(self.write('A', os.path.join(self.repo, 'a')))
+        return os.path.join(self.base, 'elsewhere')
+
+    def test_bash_targets_come_from_what_is_written_not_from_the_cwd(self):
+        away, repo = self.held_by_a(), self.repo
+        for command in (f'echo x > {away}/out', f'rm {away}/x', f'cp {repo}/a {away}/a', f'ls && cd {away} && rm x',
+                        f'mv {repo}/a {away}/b', f'rsync -a {repo}/ {away}/c', f'cp -t {away} {repo}/a', f'ln -s {repo}/a {away}/l',
+                        f'install -m 644 {repo}/a {away}/i', f'echo x | tee {away}/log', f'sed -i "" s/a/b/ {away}/f',
+                        f'rm {away}/x 2>&1', f'chmod +x {away}/s', f'truncate -s 0 {away}/t', f'cd {away} && touch n && git status',
+                        f'git -C {away} status', f'cd {away}; mkdir d', 'git status', f'cd {away} && npm install',
+                        f'perl -pi -e "s/a/b/" {away}/p'):
+            self.assertIsNone(self.bash('B', command), command)
+        for command in (f'cp {away}/a {repo}/z', f'cd {away} && cd {repo} && rm a', f'cd {away}; touch x; cd {repo}; touch y',
+                        'rm a', 'echo x > out.txt', f'cp -t {repo} {away}/a', 'cd sub && rm x', f'ls; mv {away}/a b',
+                        f'chmod -x {repo}/s', f'truncate -s 0 {repo}/t', f'sed -i.bak s/a/b/ {repo}/f', 'git add .',
+                        f'ln -s {away}/a l', f'mkdir -m 755 {repo}/d', 'echo x | tee log', f'cd {away} && git -C {repo} commit',
+                        f'perl -pi -e "s/a/b/" {repo}/p', 'ls | xargs rm', 'npm install'):
+            self.assertTrue(self.refused(self.bash('B', command)), command)
+        self.assertIsNone(self.bash('B', f'echo x > {away}/out', cwd=repo))
+
+    def test_the_exempt_config_folders_apply_to_bash_targets_too(self):
+        self.assertIsNone(self.write('A', os.path.join(self.cfg, 'settings.json')))
+        for command in ('echo hi > plans/p', 'echo hi > projects/p/memory/x', 'touch todos/t', 'cp /etc/hosts backups/b'):
+            self.assertIsNone(self.bash('B', command, cwd=self.cfg), command)
+        self.assertTrue(self.refused(self.bash('B', 'echo hi > settings.json', cwd=self.cfg)))
+        self.assertTrue(self.refused(self.bash('B', 'rm settings.json', cwd=self.cfg)))
+
+    def test_read_only_git_and_help_commands_are_not_writes(self):
+        self.held_by_a()
+        for command in ('git branch', 'git branch --show-current', 'git branch -l', "git branch --list 'f*'", 'git branch -a',
+                        'git branch -v', 'git branch -vv', 'git branch -r', 'git branch --contains abc', 'git branch --merged main',
+                        'git tag', 'git tag -l', "git tag --list 'v*'", 'git tag -n5', 'git stash list', 'git stash show -p',
+                        'git worktree list', 'git remote', 'git remote -v', 'git remote show origin', 'cp --help',
+                        'pip install --help', 'git clone --help', 'npm install -h', 'rm -h', 'git commit -h'):
+            self.assertIsNone(self.bash('B', command), command)
+        for command in ('git branch newb', 'git branch -D old', 'git branch -m a b', 'git tag v1', 'git tag -a v1 -m x',
+                        'git tag -d v1', 'git stash', 'git stash pop', 'git worktree add ../w', 'git remote add o url',
+                        'git remote remove o', 'rsync -h a b', 'git branch --set-upstream-to=o/x'):
+            self.assertTrue(self.refused(self.bash('B', command)), command)
+
+    def test_heredoc_bodies_and_quoted_redirects_are_not_commands(self):
+        away = self.held_by_a()
+        body = 'if x > 0:\n    print(1)\ngit commit -m x\nrm -rf a'
+        for opener in ("python3 - <<'EOF'", 'python3 - <<EOF', 'python3 - <<-EOF', 'python3 - <<"EOF"'):
+            self.assertIsNone(self.bash('B', f'{opener}\n{body}\nEOF'), opener)
+        for command in ("grep '>' f", 'grep ">>" f', 'echo "a > b"', "grep '>>' f | wc -l", 'git log --grep "a>b"'):
+            self.assertIsNone(self.bash('B', command), command)
+        self.assertTrue(self.refused(self.bash('B', f'cat > {self.repo}/f <<EOF\nhello\nEOF')))
+        self.assertTrue(self.refused(self.bash('B', 'cat <<EOF\nx\nEOF\ntouch y')))
+        self.assertIsNone(self.bash('B', f'cat > {away}/f <<EOF\ngit commit\nEOF'))
+
+    def test_a_lock_dated_in_the_future_is_stale(self):
+        self.held_by_a()
+        path = next(os.path.join(self.locks, n) for n in os.listdir(self.locks) if n.endswith('.json'))
+        for field in ('last', 'since'):
+            with open(path) as f:
+                d = json.load(f)
+            d[field] = time.time() + 3600
+            d['last' if field == 'since' else 'since'] = time.time()
+            with open(path, 'w') as f:
+                json.dump(d, f)
+            self.assertIsNone(self.write('B', os.path.join(self.repo, 'b')), field)
+            self.assertEqual(self.held()[os.path.realpath(self.repo)]['session'], 'B')
+            self.assertTrue(self.refused(self.write('A', os.path.join(self.repo, 'a'))))
+            with open(path, 'w') as f:
+                json.dump(dict(d, session='A', last=time.time(), since=time.time()), f)
+            self.assertTrue(self.refused(self.write('B', os.path.join(self.repo, 'b'))))
+        with open(path) as f:
+            d = json.load(f)
+        d['last'] = time.time() + 30  # a little clock skew is not stale
+        with open(path, 'w') as f:
+            json.dump(d, f)
+        self.assertTrue(self.refused(self.write('B', os.path.join(self.repo, 'b'))))
+
+    def test_the_lock_folder_escape_skips_only_its_own_targets(self):
+        self.held_by_a()
+        self.assertIsNone(self.bash('B', f'rm -f {self.locks}/x.json'))
+        self.assertTrue(self.refused(self.bash('B', f'rm {self.locks}/x && rm {self.repo}/f')))
+        self.assertTrue(self.refused(self.bash('B', f'rm {self.locks}/x; touch f')))
+        self.assertTrue(self.refused(self.bash('B', f'cp {self.locks}/x {self.repo}/y')))
 
     def test_a_git_repo_inside_the_config_dir_is_its_own_lock(self):
         inner = os.path.join(self.cfg, 'skills', 'mine')
