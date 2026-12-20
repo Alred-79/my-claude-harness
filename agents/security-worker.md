@@ -4,6 +4,7 @@ description: Security review and vulnerability analysis of code, dependencies, c
 tools: Read, Grep, Glob, Bash, Write, Agent, ToolSearch
 model: opus
 maxTurns: 60
+effort: high
 autoCompactWindow: 200000
 ---
 

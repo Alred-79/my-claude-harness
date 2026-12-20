@@ -4,6 +4,7 @@ description: Runs any multi-step task for the main chat. Give it the task, the d
 tools: Agent, Read, Grep, Glob, Bash, Write, Edit, ToolSearch, Monitor, TaskStop
 model: opus
 maxTurns: 150
+effort: high
 autoCompactWindow: 200000
 ---
 

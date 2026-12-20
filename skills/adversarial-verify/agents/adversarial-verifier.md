@@ -9,6 +9,7 @@ tools:
   - WebSearch
   - WebFetch
 model: inherit
+effort: high
 color: red
 ---
 

@@ -4,6 +4,7 @@ description: Adversarial verification of a result before it is reported done: co
 tools: Read, Grep, Glob, Bash, Write, Agent, ToolSearch
 model: sonnet
 maxTurns: 40
+effort: high
 autoCompactWindow: 200000
 ---
 
