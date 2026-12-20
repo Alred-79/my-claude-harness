@@ -1325,10 +1325,17 @@ class Chat(JobCase):
         self.end = {'session': time.time() + 3600, 'week': time.time() + 90_000}
         self.path = self.transcript(self.asked('THE REQUEST'), self.replied('on it'))
 
+    AGE = 3600   # seconds old the reading is: too old for the usage line, so these tests look at the reserve only
+
     def used(self, session, week=10, end=None):
         self.end['session'] = end or self.end['session']
         burst.write('usage.json', {'session': {'pct': session, 'resets_at': self.end['session']},
-                                   'week': {'pct': week, 'resets_at': self.end['week']}, 'at': time.time()})
+                                   'week': {'pct': week, 'resets_at': self.end['week']}, 'at': time.time() - self.AGE})
+
+    def line_note(self):
+        """What a prompt now says about usage, when the reading on file is fresh enough for that; else nothing."""
+        line = burst.usage_line()
+        return guard.LINE_FOR + line if line else ''
 
     def reset(self, session=5, week=10):
         """The 5-hour window ended and a new one began."""
@@ -1473,7 +1480,7 @@ class ResetNote(Chat):
                 with open(usage.CACHE, 'w') as f:
                     f.write(text)
             with contextlib.redirect_stderr(io.StringIO()):
-                self.assertEqual(self.prompt(), '', text)
+                self.assertEqual(self.prompt(), self.line_note(), text)   # only half a reading can give the line
                 try:
                     self.assertEqual(self.told(), '', text)
                 except AttributeError:   # decide() has always failed open on these two
@@ -1907,7 +1914,7 @@ class Back(Chat):
         self.assertEqual(self.status(name), 'cancelled')
         for text in ('no longer queued', os.path.join(self.q, name, 'result.txt'), 'handoff.md'):
             self.assertIn(text, told)
-        self.assertEqual(self.prompt(), '')
+        self.assertEqual(self.prompt(), self.line_note())   # the ticks wrote a fresh reading
         self.cq('tick')
         self.assertEqual((self.status(name), len(self.calls())), ('cancelled', 1))
 
@@ -1920,7 +1927,7 @@ class Back(Chat):
         told = self.prompt()
         for text in (name, 'running since', os.path.join(self.q, name, 'result.txt'), 'Do not repeat'):
             self.assertIn(text, told)
-        self.assertEqual(self.prompt(), '')
+        self.assertEqual(self.prompt(), self.line_note())   # the tick wrote a fresh reading
         tick.wait()
         self.assertEqual(self.status(name), 'done')
         told = self.prompt()
@@ -1928,7 +1935,7 @@ class Back(Chat):
             self.assertIn(text, told)
         self.assertEqual(told.count('</result>'), 1)
         self.assertLess(len(told.partition('<result>')[2].partition('</result>')[0]), 2010)
-        self.assertEqual(self.prompt(), '')
+        self.assertEqual(self.prompt(), self.line_note())
 
     def test_blocked_and_failed_jobs_are_told_too(self):
         for status in ('blocked', 'failed'):
@@ -2097,6 +2104,249 @@ class Back(Chat):
             self.assertEqual(os.path.exists(os.path.join(self.q, name)), not cancelled)
             ends.add(cancelled)
         self.assertEqual(ends, {True, False})   # both orders came up
+
+
+def clock(epoch):
+    return time.strftime('%H:%M', time.localtime(epoch))
+
+
+class UsageLine(unittest.TestCase):
+    """The one line of usage that goes into a wrap-up's State now, from the cached reading and the history."""
+    def setUp(self):
+        self.state = own_state(self)
+        self.now = time.time()
+        self.at = self.now - 60                   # the reading, a minute old
+        self.end = self.at + 2250                 # the 5-hour reset: 18% + 12 per 30 min for 37.5 min is 33%
+        self.week_end = self.now + 90_000
+
+    def reading(self, session=18, week=48, history=((30, 6),), at=None, session_end=..., week_end=None, **more):
+        """Write the cache and the history. `history` is (minutes before the reading, percent) of the same window."""
+        at = at or self.at
+        end = self.end if session_end is ... else session_end
+        found = {'at': at}
+        if session is not None:
+            found['session'] = {'pct': session, 'resets_at': end}
+        if week is not None:
+            found['week'] = {'pct': week, 'resets_at': week_end or self.week_end}
+        found.update(more)
+        burst.write('usage.json', found)
+        burst.write('history.json', [{'at': at - m * 60, 'pct': p, 'end': self.end} for m, p in history]
+                    + [{'at': at, 'pct': session or 0, 'end': self.end}])
+        return found
+
+    def line(self):
+        return burst.usage_line()
+
+    def test_the_normal_line(self):
+        self.reading()
+        self.assertEqual(self.line(), f'Usage: 18% of 5 hours, +12 in 30 min, about 33% by the {clock(self.end)} reset; week 48%.')
+
+    def test_it_says_when_90_comes_before_the_reset(self):
+        self.end = self.at + 9000
+        self.reading(40, history=((30, 22),))     # 0.01 point a second: 90% in 5000 s
+        self.assertEqual(self.line(), f'Usage: 40% of 5 hours, +18 in 30 min, 90% at about {clock(self.at + 5000)}; week 48%.')
+
+    def test_at_90_already_it_only_gives_the_reset(self):
+        self.reading(91, history=((30, 70),))
+        self.assertEqual(self.line(), f'Usage: 91% of 5 hours, +21 in 30 min, resets {clock(self.end)}; week 48%.')
+
+    def test_no_speed_and_no_projection_when_the_history_does_not_allow_one(self):
+        flat = f'Usage: 18% of 5 hours, resets {clock(self.end)}; week 48%.'
+        for what, history in (('none', ()), ('too recent', ((19, 6),)), ('too old', ((41, 6),)), ('went down', ((30, 30),))):
+            self.reading(history=history)
+            self.assertEqual(self.line(), flat, what)
+        self.reading()
+        burst.write('history.json', [{'at': self.at - 1800, 'pct': 6, 'end': self.end + 3 * 3600}])   # another window
+        self.assertEqual(self.line(), flat)
+        burst.write('history.json', [{'at': self.at - 1800, 'pct': 30, 'end': self.end},
+                                     {'at': self.at - 2300, 'pct': 6, 'end': self.end}])   # the closest one decides
+        self.assertEqual(self.line(), flat)
+
+    def test_the_baseline_is_the_reading_closest_to_30_minutes_and_the_real_minutes_are_printed(self):
+        self.reading(history=((38, 2), (31, 6), (22, 12)))
+        self.assertIn('+12 in 31 min', self.line())
+        self.reading(history=((27, 6),))
+        self.assertIn('+12 in 27 min', self.line())
+
+    def test_no_reset_time_gives_no_speed_and_no_reset(self):
+        self.reading(session_end=None)
+        self.assertEqual(self.line(), 'Usage: 18% of 5 hours; week 48%.')
+
+    def test_only_the_week_known(self):
+        self.reading(session=None)
+        self.assertEqual(self.line(), 'Usage: week 48%.')
+        self.reading(week=None)
+        self.assertEqual(self.line(), f'Usage: 18% of 5 hours, +12 in 30 min, about 33% by the {clock(self.end)} reset.')
+
+    def test_a_window_that_reset_since_the_reading_is_left_out(self):
+        self.reading(session_end=self.now - 5)
+        self.assertEqual(self.line(), 'Usage: week 48%.')   # no 0%
+        self.reading(week_end=self.now - 5)
+        self.assertIn('18% of 5 hours', self.line())
+        self.assertNotIn('week', self.line())
+        self.reading(session_end=self.now - 5, week_end=self.now - 5)
+        self.assertEqual(self.line(), '')
+
+    def test_no_line_without_a_usable_reading(self):
+        self.assertEqual(self.line(), '')                                  # no file
+        self.reading(at=self.now - 301)
+        self.assertEqual(self.line(), '')                                  # stale
+        self.reading(at=self.now - 299)
+        self.assertNotEqual(self.line(), '')
+        burst.write('usage.json', {'at': self.now})
+        self.assertEqual(self.line(), '')                                  # pay per token: {} plus the time
+        with open(usage.CACHE, 'w') as f:
+            f.write('{broken')
+        self.assertEqual(self.line(), '')
+        for junk in ({'at': self.now, 'session': 'x', 'week': []}, {'session': {'pct': 5, 'resets_at': self.end}},
+                     {'at': self.now, 'session': {'pct': 'x', 'resets_at': self.end}}):
+            burst.write('usage.json', junk)
+            self.assertEqual(self.line(), '')                              # no time, or nothing to read in it
+
+    def test_a_corrupt_history_gives_no_speed_not_an_error(self):
+        self.reading()
+        burst.write('history.json', [{'at': 'x'}, 5, None])
+        self.assertEqual(self.line(), f'Usage: 18% of 5 hours, resets {clock(self.end)}; week 48%.')
+
+
+class LineDelivery(Chat):
+    """Where the line goes: each prompt, a long turn, and the request for a missing wrap-up."""
+    HEAD = 'For State now, if you write a wrap-up: '
+    AGE = 0
+
+    def setUp(self):
+        super().setUp()
+        self.asked_ps = []
+        p = unittest.mock.patch.object(burst, 'ancestors', lambda: self.asked_ps.append(1) or ['zsh', 'claude --resume x'])
+        p.start()
+        self.addCleanup(p.stop)
+
+    def fresh(self, session=18, week=10):
+        self.used(session, week)
+        return burst.usage_line()
+
+    def stale(self):
+        burst.write('usage.json', dict(burst.read('usage.json'), at=time.time() - 400))
+
+    def age_record(self, seconds, sid='chat'):
+        burst.write(f'line-{sid}.json', {'at': time.time() - seconds})
+
+    def test_every_prompt_gets_the_line_and_so_does_a_workers_report(self):
+        line = self.fresh()
+        self.assertTrue(line.startswith('Usage: 18% of 5 hours'))
+        for text in ('go on', '<task-notification>\n<summary>Agent "Build it" finished</summary>', '/quick go on'):
+            self.age_record(0)
+            self.assertEqual(self.prompt(text), self.HEAD + line, text)
+
+    def test_nothing_without_a_usable_reading(self):
+        self.assertEqual(self.prompt(), '')                                    # no file
+        self.fresh()
+        self.stale()
+        self.assertEqual([self.prompt(), self.told()], ['', ''])               # stale
+        self.assertEqual(self.asked_ps, [])                                    # and no `ps` for it
+
+    def test_a_subagent_a_queued_run_and_a_headless_run_hear_nothing(self):
+        self.fresh()
+        self.assertEqual(self.told(agent_id='w1'), '')
+        for env in ({'CLAUDE_UNATTENDED': '1'}, {'CLAUDE_UNATTENDED': 'read-only'}, {'CLAUDE_CODE_ENTRYPOINT': 'sdk-cli'}):
+            with unittest.mock.patch.dict(os.environ, env):
+                self.age_record(3600)
+                self.assertEqual([self.prompt(), self.told()], ['', ''], env)
+        with unittest.mock.patch.object(burst, 'ancestors', lambda: ['zsh', 'claude -p hi']):   # found only in the process list
+            self.age_record(3600)
+            self.assertEqual([self.prompt(), self.told()], ['', ''])
+
+    def test_a_headless_run_does_not_look_at_the_process_list_on_every_tool_call(self):
+        self.fresh()
+        looks = []
+        with unittest.mock.patch.object(burst, 'ancestors', lambda: looks.append(1) or ['zsh', 'claude -p hi']):
+            for _ in range(5):
+                self.assertEqual(self.told(), '')
+        self.assertEqual(len(looks), 1)
+
+    def test_the_prompt_speaks_and_the_tool_calls_after_it_do_not(self):
+        self.fresh()
+        self.assertIn('Usage:', self.prompt())
+        self.assertEqual([self.told(), self.told()], ['', ''])
+        self.assertEqual(len(self.asked_ps), 1)    # one look, when it spoke
+
+    def test_a_tool_call_speaks_again_after_10_minutes_and_not_before(self):
+        line = self.fresh()
+        self.age_record(590)
+        self.assertEqual(self.told(), '')
+        self.age_record(610)
+        self.assertEqual(self.told(), self.HEAD + line)
+        self.assertEqual(self.told(), '')
+        self.assertEqual(self.told(sid='chat2'), self.HEAD + line)   # each chat has its own record
+
+    def test_a_reading_too_old_at_the_prompt_is_picked_up_by_a_later_tool_call(self):
+        self.used(18)
+        self.stale()
+        self.assertEqual(self.prompt(), '')
+        self.assertEqual(self.told(), '')
+        line = self.fresh()
+        self.assertEqual(self.told(), self.HEAD + line)
+
+    def test_it_is_not_given_in_a_pre_tool_call(self):
+        self.fresh()
+        self.assertEqual(self.guard('PreToolUse', 'Bash'), {})
+
+    def test_the_request_for_a_missing_wrapup_carries_it(self):
+        line = self.fresh()
+        path = os.path.join(self.state, 'transcript.jsonl')
+        with open(path, 'w') as f:
+            f.writelines(json.dumps(e) + '\n' for e in (
+                Wrapup.PROMPT, {'type': 'assistant', 'message': {'content': [{'type': 'tool_use', 'name': 'Agent'}]}}))
+        stop = dict(hook_event_name='Stop', stop_hook_active=False, background_tasks=[], last_assistant_message='done',
+                    transcript_path=path, session_id='chat')
+        out = wrapup.decide(stop)
+        self.assertEqual(out['decision'], 'block')
+        self.assertTrue(out['reason'].startswith(wrapup.ASK))
+        self.assertIn(self.HEAD + line, out['reason'])
+        with unittest.mock.patch.dict(os.environ, {'CLAUDE_CODE_ENTRYPOINT': 'sdk-cli'}):
+            out = wrapup.decide(stop)
+            self.assertEqual(out['decision'], 'block')
+            self.assertNotIn(guard.LINE_FOR, out['reason'])
+        burst.remove('usage.json')
+        self.assertNotIn(guard.LINE_FOR, wrapup.decide(stop)['reason'])
+
+    def test_the_reset_note_and_the_line_arrive_together(self):
+        for ask in (self.prompt, self.told):
+            self.used(91, end=time.time() + 3600 + len(ask.__name__))
+            self.told()
+            self.reset()
+            self.age_record(3600)
+            told = ask()
+            self.assertIn('5-hour limit has reset', told)
+            self.assertTrue(told.endswith(self.HEAD + burst.usage_line()), told)
+
+    def test_a_failing_line_takes_nothing_else_with_it(self):
+        with unittest.mock.patch.object(burst, 'usage_line', side_effect=RuntimeError('boom')):
+            for ask in (self.prompt, self.told):
+                self.used(91, end=time.time() + 3600 + len(ask.__name__))
+                self.told()
+                self.reset()
+                self.assertIn('5-hour limit has reset', ask())
+            self.used(95)
+            self.assertIn('stopped to keep your reserve', self.stop())
+
+    def test_old_records_are_cleared_when_a_new_one_is_written(self):
+        burst.write('line-gone.json', {'at': 1})
+        os.utime(os.path.join(self.state, 'line-gone.json'), (time.time() - 8 * 86400,) * 2)
+        self.fresh()
+        self.prompt()
+        self.assertEqual(sorted(n for n in os.listdir(self.state) if n.startswith('line-')), ['line-chat.json'])
+
+    def test_a_record_that_vanishes_while_clearing_does_not_cost_the_line(self):
+        burst.write('line-gone.json', {'at': 1})
+        self.fresh()
+        real = os.path.getmtime
+        def vanishing(path):
+            if os.path.basename(path) == 'line-gone.json':
+                raise FileNotFoundError(path)
+            return real(path)
+        with unittest.mock.patch.object(os.path, 'getmtime', vanishing):
+            self.assertIn('Usage:', self.prompt())
 
 
 class Context(unittest.TestCase):

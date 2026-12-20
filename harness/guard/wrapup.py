@@ -42,6 +42,16 @@ EVERY = ' Cover each of these requests with its latest result:'
 RUNNING = ' Background work is in flight ({n} task(s)); say what it is doing under State now.'
 
 
+def usage_line(data):
+    """The usage line for State now, or '': guard.py decides who gets it, and no failure stops the request."""
+    try:
+        import guard
+        return guard.usage_note(data)
+    except Exception as e:
+        print(f'wrap-up usage line skipped: {e}', file=sys.stderr)
+        return ''
+
+
 def text_of(content):
     if isinstance(content, list):
         content = ' '.join(b.get('text', '') for b in content if isinstance(b, dict) and b.get('type') == 'text')
@@ -158,6 +168,8 @@ def decide(data):
     if (not agents and calls < MANY_CALLS) or fresh == 0:  # nothing, or only a save, since the last wrap-up
         return None
     reason = ASK + ' ' + wrapup_rule() + (RUNNING.format(n=len(live) or 1) if running else '')
+    line = usage_line(data)
+    reason += f' {line}' if line else ''
     if len(requests) > 1:
         reason += EVERY + ''.join(f'\n- {r[:100]}' for r in requests[-12:])
     return {'decision': 'block', 'reason': reason}

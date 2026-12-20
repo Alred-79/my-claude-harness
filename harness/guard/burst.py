@@ -24,6 +24,7 @@ AT_ONCE = 8
 LONG = 1800                   # seconds
 WINDOW = 5 * 3600
 CHECK_EVERY = 30              # seconds between checks made from hooks
+READING = 300                 # seconds a reading may be old for the usage line of a wrap-up
 LOCK_WAIT = 5                 # seconds an Agent call or /heavy waits for a check that is running
 PRICE = {'fable': (10, 50), 'opus': (5, 25), 'sonnet': (3, 15), 'haiku': (1, 5)}   # $ per million tokens in, out
 # Flags that can stand before -p without making the command line ambiguous: these take one word, the others none.
@@ -202,6 +203,52 @@ def rise(data):
     if end - WINDOW >= now - SPAN:
         seen.append(0)   # the window itself is younger than SPAN
     return pct - min(seen + [pct])
+
+
+def usage_line(data=None):
+    """The line for a wrap-up's State now, from the cached reading and the history (no probe), or ''. Whole percentages,
+    local 24-hour times. Speed and projection need an earlier reading of this window 20 to 40 minutes back."""
+    data = usage.cached() if data is None else data
+    now = time.time()
+    at = data.get('at') if isinstance(data, dict) else None
+    if not isinstance(at, (int, float)) or now - at > READING:
+        return ''
+
+    def window(key):   # (percent, reset time or None), or None if unknown or reset since the reading
+        w = data.get(key)
+        if not isinstance(w, dict) or not isinstance(w.get('pct'), (int, float)):
+            return None
+        end = w.get('resets_at') if isinstance(w.get('resets_at'), (int, float)) else None
+        return None if end and end <= now else (w['pct'], end)
+
+    def clock(epoch):
+        return time.strftime('%H:%M', time.localtime(epoch))
+
+    parts, five, week = [], window('session'), window('week')
+    if five:
+        pct, end = five
+        text = f'{pct:.0f}% of 5 hours'
+        if end:
+            try:
+                near = [s for s in read('history.json', []) if 1200 <= at - s['at'] <= 2400 and abs(s['end'] - end) < 900]
+                base = min(near, key=lambda s: abs(at - s['at'] - 1800), default=None)
+                base = base and base['pct'] <= pct and base   # a percentage that went down is no speed
+            except (TypeError, KeyError):
+                base = None
+            if base:
+                speed = (pct - base['pct']) / (at - base['at'])   # points a second
+                text += f', +{pct - base["pct"]:.0f} in {(at - base["at"]) / 60:.0f} min'
+                projected = pct + speed * (end - at)
+                if pct < 90 and projected >= 90:
+                    text += f', 90% at about {clock(at + (90 - pct) / speed)}'
+                elif pct < 90:
+                    text += f', about {projected:.0f}% by the {clock(end)} reset'
+            if not base or pct >= 90:
+                text += f', resets {clock(end)}'
+        parts.append(text)
+    if week:
+        parts.append(f'week {week[0]:.0f}%')
+    return f'Usage: {"; ".join(parts)}.' if parts else ''
 
 
 def recent_spend():

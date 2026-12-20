@@ -18,6 +18,8 @@ HARD = {'session': 95, 'week': 98}
 UNATTENDED_STOP = {'session': 93, 'week': 97}
 CQ = os.path.join(usage.HERE, 'cq')
 AGAIN = 'Send another message to carry on.'
+LINE_EVERY = 600   # seconds between the usage lines that tool calls of one chat may give
+LINE_FOR = 'For State now, if you write a wrap-up: '
 
 
 def over(data, limits):
@@ -192,6 +194,33 @@ def reset_note(hook):
     return text
 
 
+# --- the usage line: for State now in a wrap-up
+
+def usage_note(hook):
+    """The usage line, as a note for the main chat, or ''. A prompt or the Stop request always gets it; a tool call only if
+    this chat heard none in the last 10 minutes. Not for a subagent, a queued run or a headless run."""
+    if hook.get('agent_id') or os.environ.get('CLAUDE_UNATTENDED'):
+        return ''
+    name = f"line-{safe(hook.get('session_id'))}.json"
+    if hook.get('hook_event_name') == 'PostToolUse':
+        last = burst.read(name)
+        last = last.get('at') if isinstance(last, dict) else None
+        if isinstance(last, (int, float)) and 0 <= time.time() - last < LINE_EVERY:
+            return ''
+    line = burst.usage_line()
+    if not line:
+        return ''
+    for old in os.listdir(usage.STATE):   # chats that ended
+        if old.startswith('line-'):
+            try:
+                if time.time() - os.path.getmtime(burst.state_file(old)) > 7 * 86400:
+                    burst.remove(old)
+            except OSError:   # gone between listdir and getmtime
+                pass
+    burst.write(name, {'at': time.time()})   # also for a headless run, so that it does not look at `ps` again at once
+    return '' if burst.unattended() else LINE_FOR + line   # ps last
+
+
 # --- the queue: the rest of a stopped chat's work
 
 def auto_prefix(session):
@@ -261,7 +290,7 @@ def user_back(hook):
 def prompted(hook):
     """UserPromptSubmit, from route.py: what the chat should hear about its queued work and a reset."""
     said = []
-    for part in (reset_note,) if is_report(hook.get('prompt')) else (user_back, reset_note):
+    for part in ((reset_note,) if is_report(hook.get('prompt')) else (user_back, reset_note)) + (usage_note,):
         try:
             said.append(part(hook))
         except Exception as e:
@@ -295,6 +324,10 @@ def main():
         if hook.get('hook_event_name') == 'PostToolUse' and not unattended:
             try:
                 out = add_context(out, 'PostToolUse', reset_note(hook))
+            except Exception as e:
+                print(f'usage guard: {e}', file=sys.stderr)
+            try:
+                out = add_context(out, 'PostToolUse', usage_note(hook))
             except Exception as e:
                 print(f'usage guard: {e}', file=sys.stderr)
     if out:
