@@ -23,6 +23,7 @@ What is true now; anything reversed is taken out.
 - Small jobs (one build plus its checks) skip the orchestrator; the main chat runs rounds 2-3 for a single-worker job. (assumed, 2026-12-20)
 - Not adopted: an 8-workers-per-orchestrator cap, and "don't start on something still being changed" (snapshots are fine). Keep cheap-agent. (you, 2026-12-20)
 - Bloat cuts done (plugins off, not uninstalled; only `grilling` copied in; compaction bug fixed): specs/checking-and-cost-rules.md. (agreed, 2026-12-20)
+- Cleanup after a change of direction: the orchestrator lists what earlier steps created that is now unused, has a worker remove what this run created, and lists in its report anything it is unsure of or did not create. Lives in agents/orchestrator.md (Rules), not the hook text, which sits near its 10,000-character limit. (agreed, 2026-12-20)
 
 ## How we work
 - Maps and visuals come as private artifacts with the link. Compacting handles topic changes; no new chat per topic. (you, 2026-12-20)
@@ -30,4 +31,4 @@ What is true now; anything reversed is taken out.
 ## Later
 Not agreed work. Do not build or design for these.
 - Cold-start check, from icm-architect: a fresh agent reads only PROJECT.md and STATE.md and says where things stand, what is next and what is open. Parked 2026-12-20: try it once during the trial week; not adopting icm-architect itself (unproven, fixed stages, approval step, a second notes layout). Revisit if the trial week is over.
-- Cross-chat lock: an orchestrator claims a repo or folder through a hook so other chats' edits there are refused, code edits happen in worktrees merged at the end, plus a cleanup step that lists and removes code left unused after a change of direction. Proposed 2026-12-20: awaiting the owner's yes. Revisit when the owner agrees.
+- Cross-chat lock: an orchestrator claims a repo or folder through a hook so other chats' edits there are refused, code edits happen in worktrees merged at the end. Proposed 2026-12-20: awaiting the owner's yes. Revisit when the owner agrees.
