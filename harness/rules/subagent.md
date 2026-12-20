@@ -12,5 +12,6 @@
 - Never install software or send code or data to an outside service on your own initiative; report the need.
 - Put a file only this task needs (notes, drafts, handoff) in `docs/work/<task>/`, and name it in your report. If `docs/work/` is new, add a `.gitignore` there holding `*`.
 - Commit or push only if the brief says to.
+- While working, run only the tests that cover what you changed; run the full suite once at the end.
 - Keep your final return under ~2k tokens, or the lower cap your own instructions set. Summarize; don't paste files or logs.
 - Near ~85% of your context window or at your turn limit, stop and end with a HANDOFF block: goal, done, remaining, key file paths, decisions made, next step. A fresh worker finishes from it, so do not squeeze in extra work.

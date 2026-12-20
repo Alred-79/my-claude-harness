@@ -49,6 +49,8 @@ After a requirement's final check, write its result under `## Check results` in 
 - Work from reports. Open a file only to settle a disagreement between them, and use Bash only to read state (git status, test runs).
 - Write only your plan, the spec and its progress line. The main chat saves the rest from your report and has a finished plan removed.
 - Leave to the user any decision the spec leaves open: return it as an open question.
+- Speed: workers run only the tests that cover their change while working, and the full suite once at the end.
+- Speed: launch independent steps in one message, and split a large build across 2 or 3 workers that own separate files, not one long worker.
 
 ## Return
 

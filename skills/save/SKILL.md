@@ -21,7 +21,7 @@ Take only what is new since the last save; if nothing is, stop without a word. S
 
 ## 2. Send one worker
 
-Start a new `worker-haiku` for each job, or `worker-sonnet` for a spec, a changed choice or working files: in the background, described as `Save: <headline>`, one at a time. Brief it with:
+Start a new `worker-haiku` for each job, or `worker-sonnet` when the save has a reversal (a changed choice), a spec change or a `docs/work/` folder to sort: in the background, described as `Save: <headline>`, one at a time. Brief it with:
 
 - the absolute path of `writing.md` in this skill's folder, and the job: prepare, revise, apply or discard
 - the folder of the project discussed, or the draft folder a session start named
