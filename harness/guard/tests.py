@@ -193,6 +193,13 @@ class Burst(unittest.TestCase):
             self.assertEqual(burst.is_headless(command), want, command)
         self.assertEqual([burst.seconds(t) for t in ('05:01', '1:00:00', '01-02:00:00')], [301, 3600, 93600])
 
+    def test_a_run_resumed_by_hand_is_paused_again(self):
+        self.used((20, 10), (0, 50))
+        self.running('41 05:00 claude -p go')
+        burst.watch()
+        burst.watch()
+        self.assertEqual((self.kills, len(burst.read('paused.json'))), ([(41, 'SIGSTOP')] * 2, 1))
+
     def test_a_reused_pid_is_not_resumed(self):
         burst.write('paused.json', [{'pid': 9, 'start': time.time() - 5000}])
         self.running('9 00:30 claude -p other')

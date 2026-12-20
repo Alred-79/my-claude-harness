@@ -182,10 +182,10 @@ def signal_run(run, sig):
 
 def pause(runs):
     paused = read('paused.json', [])
-    new = [r for r in runs if not any(same(r, p) for p in paused) and signal_run(r, signal.SIGSTOP)]
+    stopped = [r for r in runs if signal_run(r, signal.SIGSTOP)]   # every check, so one resumed by hand stops again
+    new = [r for r in stopped if not any(same(r, p) for p in paused)]
     if new:
         write('paused.json', paused + new)
-    return len(new)
 
 
 def resume():
