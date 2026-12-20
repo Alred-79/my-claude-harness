@@ -19,7 +19,7 @@ Before building something new (not a fix or an edit), have one cheap worker look
 
 ## Verification
 
-Give the artifact, not your conclusion, to a fresh `review-worker` before you report a result from a single worker (an orchestrator verifies as its plan says) that is:
+Give the artifact and the builder's source list, not your conclusion, to a fresh `review-worker` before you report a result from a single worker (an orchestrator verifies as its plan says) that is:
 
 - a code change to more than one file, or any risky change (migrations, auth, concurrency, deleting data, infrastructure, billing)
 - security-relevant

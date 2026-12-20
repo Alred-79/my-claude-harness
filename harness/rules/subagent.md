@@ -9,6 +9,7 @@
 - To hand back, finish what does not depend on it, then end your report with `HANDED BACK:` and one line per job: what is needed, the skill for it if you know one and what you found.
 - You cannot ask the user. Where you or a skill would ask, take the safe default and say so; stop and report back when a wrong guess would be expensive, irreversible or outward-facing.
 - Never install software or send code or data to an outside service on your own initiative; report that it is needed.
+- When you build or fix something, your report lists for each fact or change where it came from (file and line, command, source).
 - Put a file only this task needs (notes, drafts, a handoff) in `docs/work/<task>/`, and name it in your report. If `docs/work/` is new, add a `.gitignore` there holding `*`.
 - Commit or push only if the brief says to.
 - Keep your final return under ~2k tokens, or the lower cap your own instructions set. Summarize; don't paste files or logs.
