@@ -16,7 +16,7 @@ What it touches, all recorded in <config>/harness/manifest.json so uninstall can
                               a plugin this installer added that the list no longer names is uninstalled
 It never loads the scheduler; the summary says how to.
 """
-import argparse, datetime, json, os, re, shlex, shutil, subprocess, sys
+import argparse, datetime, json, os, re, shlex, shutil, stat, subprocess, sys
 
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(REPO, 'harness'))
@@ -26,6 +26,7 @@ BEGIN = '<!-- coding-harness:begin (managed by mySkillsPublic install.py; edits 
 END = '<!-- coding-harness:end -->'
 ABSENT = '__absent__'
 MAIN_WINDOW = 433000  # Claude Code compacts about 33,000 below this, so at about 400,000
+OLD_WINDOW = 400000  # what versions set that did not record it in the manifest
 # The only skills the main chat loads itself (rules/main.md), so the only ones whose description it needs. The rest are
 # listed by name only: it names them in a brief and the worker reads them by path. /<name> still runs any of them.
 # /quick, /think and /heavy are only ever typed by the user, so they need no card.
@@ -52,21 +53,27 @@ def load_json(path, default):
 
 
 def write_json(path, data):
-    tmp = path + '.tmp'
-    with open(tmp, 'w') as f:
-        json.dump(data, f, indent=2)
-        f.write('\n')
-    os.replace(tmp, path)
+    write_text(path, json.dumps(data, indent=2) + '\n')
 
 
 def write_text(path, text):
-    """Written whole or not at all, so an interruption never leaves the user's file cut short."""
-    with open(path + '.tmp', 'w') as f:
+    """Written whole or not at all, so an interruption never leaves the user's file cut short.
+
+    A symlink stays one: its target is written. The file keeps its permissions, since settings can hold keys.
+    """
+    path = os.path.realpath(path)
+    mode = stat.S_IMODE(os.stat(path).st_mode) if os.path.exists(path) else None
+    if os.path.exists(path + '.tmp'):
+        os.remove(path + '.tmp')
+    with open(path + '.tmp', 'w', opener=lambda p, flags: os.open(p, flags, 0o666 if mode is None else 0o600)) as f:
         f.write(text)
+    if mode is not None:
+        os.chmod(path + '.tmp', mode)
     os.replace(path + '.tmp', path)
 
 
 def put_back(original, path):
+    path = os.path.realpath(path)
     shutil.copy2(original, path + '.tmp')
     os.replace(path + '.tmp', path)
 
@@ -350,14 +357,20 @@ class Install:
     def settings(self):
         path = os.path.join(self.cfg, 'settings.json')
         s = load_json(path, None) or {}
-        prev = self.m['settings_prev']
-        if 'autoCompactWindow' not in prev:
-            prev['autoCompactWindow'] = s.get('autoCompactWindow', ABSENT)
-        s['autoCompactWindow'] = MAIN_WINDOW
-        if 'statusLine' not in s:
+        prev, window = self.m['settings_prev'], s.get('autoCompactWindow', ABSENT)
+        # On a rerun, change a value only while it is still the one set here. window_set is recorded once settings.json is
+        # written, so without it an older version installed this, or a first run stopped before writing.
+        merged = 'window_set' in self.m
+        if (window == self.m['window_set'] if merged
+                else window in (OLD_WINDOW, prev.setdefault('autoCompactWindow', window))):
+            s['autoCompactWindow'] = MAIN_WINDOW
+            log(f'  settings.json: autoCompactWindow {MAIN_WINDOW}')
+        else:
+            log('  autoCompactWindow: kept yours')
+        if 'statusLine' not in s and not (merged and self.m['statusline_added']):
             s['statusLine'] = {'type': 'command', 'command': self.hook_cmd('statusline.py')}
             self.m['statusline_added'] = True
-        elif self.m['statusline_added']:
+        elif self.m['statusline_added'] and os.path.join(self.h, 'guard') in json.dumps(s.get('statusLine', '')):
             s['statusLine']['command'] = self.hook_cmd('statusline.py')
         else:
             log('  status line: kept yours (the usage guard does not need it)')
@@ -377,7 +390,9 @@ class Install:
             hooks.setdefault(event, []).extend(groups)
         self.save()  # what settings.json held before, recorded before it changes
         write_json(path, s)
-        log(f'  settings.json: hooks, status line and autoCompactWindow {MAIN_WINDOW} merged')
+        self.m['window_set'] = MAIN_WINDOW
+        self.save()
+        log('  settings.json: hooks and status line merged')
 
     def set_aside_copies(self, hooks):
         """Hooks that run a hand-installed copy of these scripts would run twice; uninstall puts them back."""
@@ -527,6 +542,8 @@ def uninstall(cfg):
         if not s.get('hooks'):
             s.pop('hooks', None)
         for key, value in m['settings_prev'].items():
+            if s.get(key) != m.get('window_set', OLD_WINDOW):
+                continue  # changed since: the user's
             if value == ABSENT:
                 s.pop(key, None)
             else:

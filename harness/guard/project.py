@@ -270,7 +270,8 @@ def before(root, names):
         elif name in MARKERS and not marked(root, name):
             status = 'foreign'
         else:
-            status = 'uncommitted' if code or out else 'clean'
+            tracked = git(root, 'ls-files', '--error-unmatch', '--', name)[0] == 0  # not so for a file git ignores
+            status = 'clean' if tracked and not (code or out) else 'uncommitted'
         lines.append(f'{status}\t{name}')
     why = no_commit(root, names)
     return lines + [f'commit: no, {why}' if why else 'commit: yes' + (f', including earlier uncommitted edits in {", ".join(dirty)}' if dirty else '')]

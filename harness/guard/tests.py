@@ -1181,6 +1181,8 @@ class Project(unittest.TestCase):
         self.put('.gitignore', 'docs/\n')
         self.assertEqual(self.cli('--before', self.root, 'docs/PROJECT.md')[1].splitlines()[-1],
                          'commit: no, git ignores docs/PROJECT.md')
+        self.doc('HISTORY.md')
+        self.assertIn('uncommitted\tdocs/HISTORY.md', self.cli('--before', self.root, 'docs/HISTORY.md')[1])
 
     def test_state_says_when_many_commits_have_passed_it_by(self):
         self.repo()
@@ -1352,6 +1354,64 @@ class Installer(unittest.TestCase):
         return {os.path.relpath(os.path.join(d, f), self.cfg): open(os.path.join(d, f)).read()
                 for d, _, names in os.walk(self.cfg) for f in names
                 if not os.path.relpath(d, self.cfg).startswith('backups')}
+
+    def settings_now(self, **change):
+        path = os.path.join(self.cfg, 'settings.json')
+        with open(path) as f:
+            s = json.load(f)
+        if change:
+            s = {k: v for k, v in {**s, **change}.items() if v is not None}
+            with open(path, 'w') as f:
+                json.dump(s, f)
+        return s
+
+    def test_a_rerun_keeps_what_the_user_set_since(self):
+        self.put('settings.json', '{"autoCompactWindow": 250000}')
+        self.assertEqual(self.install('--skip-plugins').returncode, 0)
+        self.assertEqual(self.settings_now()['autoCompactWindow'], 433000)
+        mine = {'type': 'command', 'command': 'my-line'}
+        for window, line in ((300000, mine), (250000, None), (None, mine)):
+            self.settings_now(autoCompactWindow=window, statusLine=line)
+            self.assertEqual(self.install('--skip-plugins').returncode, 0)
+            s = self.settings_now()
+            self.assertEqual((s.get('autoCompactWindow'), s.get('statusLine')), (window, line))
+        self.settings_now(autoCompactWindow=300000)
+        self.assertEqual(self.install('--uninstall').returncode, 0)
+        self.assertEqual(self.settings_now(), {'autoCompactWindow': 300000, 'statusLine': mine})
+
+    def test_an_older_install_moves_to_the_new_window(self):
+        self.put('settings.json', '{"model": "x"}\n')
+        before = self.files()
+        self.assertEqual(self.install('--skip-plugins').returncode, 0)
+        path = os.path.join(self.cfg, 'harness', 'manifest.json')
+        with open(path) as f:
+            m = json.load(f)
+        del m['window_set']
+        with open(path, 'w') as f:
+            json.dump(m, f)
+        self.settings_now(autoCompactWindow=400000)
+        self.assertEqual(self.install('--skip-plugins').returncode, 0)
+        self.assertEqual(self.settings_now()['autoCompactWindow'], 433000)
+        self.assertEqual(self.install('--uninstall').returncode, 0)
+        self.assertEqual(self.files(), before)
+
+    def test_linked_settings_stay_linked_and_private(self):
+        dots = os.path.join(self.base, 'dotfiles')
+        os.makedirs(dots)
+        for name, text in (('settings.json', '{"env": {"KEY": "secret"}}\n'), ('CLAUDE.md', 'mine\n')):
+            with open(os.path.join(dots, name), 'w') as f:
+                f.write(text)
+            os.chmod(os.path.join(dots, name), 0o600)
+            os.symlink(os.path.join(dots, name), os.path.join(self.cfg, name))
+        for args, has in ((('--skip-plugins',), True), (('--uninstall',), False)):
+            self.assertEqual(self.install(*args).returncode, 0)
+            for name, ours in (('settings.json', 'route.py'), ('CLAUDE.md', 'coding-harness:begin')):
+                self.assertTrue(os.path.islink(os.path.join(self.cfg, name)))
+                target = os.path.join(dots, name)
+                with open(target) as f:
+                    self.assertEqual(ours in f.read(), has, name)
+                self.assertEqual(stat.S_IMODE(os.stat(target).st_mode), 0o600)
+            self.assertEqual(sorted(os.listdir(dots)), ['CLAUDE.md', 'settings.json'])
 
     def test_interrupted_first_install_can_still_restore(self):
         self.put('skills/adversarial-verify/SKILL.md', 'USER ORIGINAL')
