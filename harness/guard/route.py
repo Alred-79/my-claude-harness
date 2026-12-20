@@ -1,13 +1,15 @@
 #!/usr/bin/env python3
 """PreToolUse hook: send work to the cheaper agent, and keep spawning bounded.
 
-1. `general-purpose` (or no subagent_type) is rerouted to `worker-sonnet`: Sonnet, its own tool list and a turn cap.
-   The exception is a job for a connected app (Gmail, Drive, Vercel), which no shipped worker has the tools for: with a
-   description that starts `Apps:` it stays `general-purpose`, on Sonnet.
+1. `general-purpose` (or no subagent_type) is sent back for `worker-sonnet` or a better fit: its own tool list and a turn
+   cap. The exception is a job for a connected app (Gmail, Drive, Vercel), which no shipped worker has the tools for: with
+   a description that starts `Apps:` and `model: "sonnet"` it starts.
 2. Web search/fetch from an Opus or Fable main thread is refused in favour of `web-researcher` (Sonnet).
-3. The two web agents always run on Sonnet, whatever model the caller passed.
+3. The two web agents always run on Sonnet: a call that passes a bigger model is sent back.
+   Rules 1 and 3 never change a call (`updatedInput`). Auto mode reviews a call before this hook's change, so it gives no
+   verdict on a changed one and the agent does not start.
 4. Agent calls are capped: subagents running at once per parent (RUNNING), spawns per orchestrator task
-   (ORCHESTRATOR_SPAWNS), no orchestrator inside an orchestrator, and no second copy of a brief that is still running.
+   (ORCHESTRATOR_SPAWNS), no orchestrator inside an orchestrator, and no second copy of a brief whose agent is running.
    burst.py's limits across all chats are applied here too, so that only a call that may start is recorded.
 5. The main conversation discusses and commissions: it may use only MAIN_TOOLS, plus reading a skill's files
    and reading and writing plan-mode plans. Any other tool is refused with the worker to send it to. At the usage guard's soft limit,
@@ -19,7 +21,8 @@
 
 Running children are tracked per session. An allowed Agent call is recorded; SubagentStart binds it to the
 child's agent_id (the oldest unbound call of that type, since no hook field names a child's parent) and
-SubagentStop marks it done. A call that never starts stops counting after START_GRACE, and a child whose
+SubagentStop marks it done. A call that never starts (auto mode or the user denied it) does not block the same call sent
+again, but it keeps its slot until START_GRACE, so denials gain no extra agents. A child whose
 SubagentStop never arrives stops counting after RUN_TTL. Nesting depth is left to Claude Code: three layers
 below the main conversation by default (CLAUDE_CODE_MAX_SUBAGENT_SPAWN_DEPTH changes it).
 """
@@ -123,7 +126,7 @@ def check_spawn(hook, kind, prompt, description='', full=None):
                     'Stop dispatching and return to main with what is done, the open items and your recommendation.')
         if not text.lower().startswith(RETRY):
             for s in mine:
-                if s['type'] == kind and now - s['t'] < DUPLICATE_WINDOW and s['prompt'] == text:
+                if s.get('child') and s['type'] == kind and now - s['t'] < DUPLICATE_WINDOW and s['prompt'] == text:
                     return (f'Already delegated: a `{kind}` subagent you started {int(now - s["t"]) // 60} min ago '
                             'with the same prompt is still running. Wait for its report (you are notified '
                             'when it finishes) instead of spawning it again. If that run ended without a report, '
@@ -163,6 +166,21 @@ def start_spawn(hook, kind, args):
             print(f'burst guard: {e}', file=sys.stderr)
             full = None
         return check_spawn(hook, kind, args.get('prompt'), args.get('description'), full)
+
+
+def send_back(kind, args):
+    """What to send instead of this Agent call, or None when it may go as it is."""
+    model = str(args.get('model') or '')
+    if kind == 'general-purpose':
+        if not str(args.get('description') or '').strip().lower().startswith(APPS):
+            return ('Not started: `general-purpose` is only for the user\'s connected apps. Send this again with the '
+                    '`subagent_type` that fits it best, `worker-sonnet` if none does. If it does need a connected app, '
+                    'start the description with "Apps:" and pass `model: "sonnet"`.')
+        if 'sonnet' not in model:
+            return 'Not started: connected-app jobs run on Sonnet. Send the same call again with `model: "sonnet"`.'
+    if kind in ('web-researcher', 'research-worker') and re.search(r'opus|fable|mythos', model):
+        return f'Not started: `{kind}` runs on Sonnet. Send the same call again without `model`.'
+    return None
 
 
 def child_event(hook):
@@ -238,7 +256,7 @@ def main_tool_limit(tool, args):
         return None
     if tool.startswith('mcp__'):
         to = ('`browser-worker` for browser tools, otherwise `general-purpose` with a description that starts "Apps:" '
-              '(the only agent with the connected apps)')
+              'and the parameter `model: "sonnet"` (the only agent with the connected apps)')
     else:
         to = SEND_TO.get(tool, 'a worker whose tools include it')
     return (f'The main chat discusses and commissions; it does not use {tool} itself. Send this to {to}, with a brief '
@@ -288,19 +306,9 @@ def decide(hook):
         if reason:
             return deny(reason)
     if tool in ('Agent', 'Task'):
-        new = dict(args)
-        if args.get('subagent_type', 'general-purpose') == 'general-purpose':
-            if str(args.get('description') or '').strip().lower().startswith(APPS):
-                new.update(subagent_type='general-purpose', model='sonnet')
-            else:
-                new['subagent_type'] = 'worker-sonnet'
-        if new['subagent_type'] in ('web-researcher', 'research-worker') and re.search(
-                r'opus|fable|mythos', args.get('model') or ''):
-            new['model'] = 'sonnet'
-        reason = start_spawn(hook, new['subagent_type'], args)
-        if reason:
-            return deny(reason)
-        return {'hookSpecificOutput': {'hookEventName': 'PreToolUse', 'updatedInput': new}} if new != args else None
+        kind = args.get('subagent_type') or 'general-purpose'
+        reason = send_back(kind, args) or start_spawn(hook, kind, args)
+        return deny(reason) if reason else None
     if tool in ('WebSearch', 'WebFetch') and not hook.get('agent_id'):
         if re.search(r'opus|fable|mythos', main_model(hook['transcript_path'])):
             return deny('Internet searches run on Sonnet here: spawn the '

@@ -518,30 +518,42 @@ class Route(unittest.TestCase):
         open(p, 'w').write('{"message":{"model":"%s"}}\n' % model)
         return p
 
-    def test_general_purpose_is_rerouted(self):
-        for i, args in enumerate(({'prompt': 'x'}, {'prompt': 'x', 'subagent_type': 'general-purpose', 'model': 'opus'})):
-            new = route.decide(pre('Agent', f'gp{i}', tool_input=args))['hookSpecificOutput']['updatedInput']
-            self.assertEqual((new['subagent_type'], new.get('model')), ('worker-sonnet', args.get('model')))
-        self.assertIsNone(route.decide(pre('Agent', 'gp2', tool_input={'subagent_type': 'worker-opus'})))
+    def agent(self, sid, **args):
+        """What the router says to an Agent call: None when it passes as sent, else the reason it is refused. It may never
+        change the call: auto mode gives no verdict on a call that a hook changed after its review."""
+        out = route.decide(pre('Agent', sid, tool_input=dict(args, prompt='find the invoice')))
+        if out is None:
+            return None
+        self.assertEqual(sorted(out['hookSpecificOutput']),
+                         ['hookEventName', 'permissionDecision', 'permissionDecisionReason'], args)
+        self.assertEqual(out['hookSpecificOutput']['permissionDecision'], 'deny', args)
+        return out['hookSpecificOutput']['permissionDecisionReason']
 
-    def test_only_connected_app_jobs_keep_general_purpose(self):
-        def sent(i, **args):
-            args = dict(args, prompt=f'find the invoice {i}')
-            out = route.decide(pre('Agent', f'apps{i}', tool_input=args))
-            new = out['hookSpecificOutput']['updatedInput'] if out else args
-            return new['subagent_type'], new.get('model')
-        gp = {'subagent_type': 'general-purpose'}
-        self.assertEqual(sent(1, description='Apps: find the invoice', model='opus', **gp), ('general-purpose', 'sonnet'))
-        self.assertEqual(sent(2, description='Apps: find the invoice'), ('general-purpose', 'sonnet'))
-        self.assertEqual(sent(3, description='Find apps: the invoice', **gp), ('worker-sonnet', None))
-        self.assertEqual(sent(4, description='Apps: find it', subagent_type='worker-haiku'), ('worker-haiku', None))
+    def test_general_purpose_is_sent_back_for_a_worker(self):
+        for i, args in enumerate(({}, {'subagent_type': 'general-purpose', 'model': 'opus'},
+                                  {'subagent_type': 'general-purpose', 'description': 'Find apps: the invoice'})):
+            reason = self.agent(f'gp{i}', **args)
+            self.assertIn('`worker-sonnet`', reason)
+            self.assertIn('Apps:', reason)
+        self.assertIsNone(self.agent('gp9', subagent_type='worker-opus'))
+
+    def test_connected_app_jobs_start_as_sent_on_sonnet(self):
+        gp = {'subagent_type': 'general-purpose', 'description': 'Apps: find the invoice'}
+        self.assertIsNone(self.agent('apps0', model='sonnet', **gp))
+        self.assertIsNone(self.agent('apps1', model='sonnet', description='apps: find the invoice'))
+        for i, model in enumerate(({}, {'model': 'opus'}, {'model': 'haiku'})):
+            self.assertIn('`model: "sonnet"`', self.agent(f'apps2{i}', **gp, **model))
+        self.assertIsNone(self.agent('apps3', description='Apps: find it', subagent_type='worker-haiku'))
         reason = route.decide(pre('mcp__mail__search', 'apps5'))['hookSpecificOutput']['permissionDecisionReason']
         self.assertIn('Apps:', reason)
+        self.assertIn('`model: "sonnet"`', reason)
 
     def test_web_agents_stay_on_sonnet(self):
-        out = route.decide(pre('Agent', 'web0', tool_input={'subagent_type': 'research-worker', 'model': 'opus'}))
-        self.assertEqual(out['hookSpecificOutput']['updatedInput']['model'], 'sonnet')
-        self.assertIsNone(route.decide(pre('Agent', 'web1', tool_input={'subagent_type': 'frontend-worker', 'model': 'opus'})))
+        for i, kind in enumerate(('web-researcher', 'research-worker')):
+            self.assertIn('without `model`', self.agent(f'web{i}', subagent_type=kind, model='opus'))
+            self.assertIsNone(self.agent(f'web{i}', subagent_type=kind))
+            self.assertIsNone(self.agent(f'web{i}b', subagent_type=kind, model='sonnet'))
+        self.assertIsNone(self.agent('web9', subagent_type='frontend-worker', model='opus'))
 
     def test_web_search_only_blocked_for_big_main_models(self):
         opus, sonnet = self.transcript('claude-opus-5-5'), self.transcript('claude-sonnet-5-5')
@@ -707,6 +719,7 @@ class Spawns(unittest.TestCase):
     def test_duplicate_of_a_running_task_is_denied(self):
         brief = 'Fix the failing test in src/app.py and report the cause.'
         self.assertFalse(self.denied(self.spawn(prompt=brief)))
+        self.event('SubagentStart', 'c1')
         out = self.spawn(prompt='  Fix the failing test in\n src/app.py   and report the cause.')  # same after whitespace
         self.assertTrue(self.denied(out))
         self.assertIn('Already delegated', self.reason(out))
@@ -736,10 +749,30 @@ class Spawns(unittest.TestCase):
         self.event('SubagentStop', 'r1', 'review-worker')
         self.assertFalse(self.denied(self.spawn('review-worker', prompt=brief)))  # the next loop round
 
-    def test_rerouted_spawns_are_tracked_under_their_new_type(self):
-        out = route.decide(pre('Agent', self.sid, tool_input={'prompt': 'one brief'}))
-        self.assertEqual(out['hookSpecificOutput']['updatedInput']['subagent_type'], 'worker-sonnet')
-        self.assertTrue(self.denied(route.decide(pre('Agent', self.sid, tool_input={'prompt': 'one brief'}))))
+    def test_a_call_sent_back_to_be_corrected_takes_no_slot(self):
+        for _ in range(route.ORCHESTRATOR_SPAWNS + 1):
+            self.assertTrue(self.denied(self.spawn('general-purpose', parent='o1', parent_type='orchestrator')))
+        self.assertFalse(self.denied(self.spawn(parent='o1', parent_type='orchestrator')))
+
+    def test_a_start_that_was_denied_does_not_block_the_same_call(self):
+        self.assertIsNone(self.spawn(prompt='one brief'))  # allowed here, then denied by auto mode: it never starts
+        self.assertIsNone(self.spawn(prompt='one brief'))
+        self.event('SubagentStart', 'c1')
+        self.assertIn('Already delegated', self.reason(self.spawn(prompt='one brief')))
+
+    def test_denied_starts_give_no_extra_workers(self):
+        for parent, kind in ((None, None), ('o1', 'orchestrator'), ('w1', 'engineering-worker')):
+            own_state(self)
+            cap = route.RUNNING[kind if kind == 'orchestrator' else 'other' if kind else 'main']
+            passed = sum(not self.denied(self.spawn(prompt='one brief', parent=parent, parent_type=kind))
+                         for _ in range(cap + 3))
+            self.assertEqual(passed, cap)  # each counts as running until START_GRACE, started or not
+        own_state(self)
+        passed, now = 0, time.time()
+        for i in range(route.ORCHESTRATOR_SPAWNS + 3):
+            with unittest.mock.patch('time.time', return_value=now + i * (route.START_GRACE + 1)):
+                passed += not self.denied(self.spawn(prompt='one brief', parent='o1', parent_type='orchestrator'))
+        self.assertEqual(passed, route.ORCHESTRATOR_SPAWNS)
 
     def test_without_a_session_nothing_is_tracked(self):
         for _ in range(route.RUNNING['main'] + 2):
