@@ -70,7 +70,7 @@ Both last for one prompt, and only you can start them. `/quick` has the main cha
 | 8 subagents and `claude -p` runs are going, across all chats | The next one is refused until you agree |
 | One has been going for 30 minutes | You are told once, with the usage so far. It is not stopped |
 
-Typing `/heavy`, before or after, lifts the first two until the window resets and resumes what was paused; so does the reset itself. A headless or queued run cannot type it, and tool calls that would type it or write its mark are refused. That stops a shortcut, not a determined program.
+Typing `/heavy`, before or after, lifts the first two until the window resets and resumes what was paused; so does the reset itself. A headless or queued run cannot type it, and tool calls that would type it, touch the guard's marks or resume a paused run are refused. That stops a shortcut, not a determined program.
 
 A `claude -p` run started without your settings has no hooks, so it is found in the process list instead: by each tool call in your chats, and every 5 minutes by `cq tick` if you load the scheduler. Without the scheduler, nothing checks while every chat is idle. A burst inside those minutes can overshoot, a script that starts runs is only seen once they are going, and a paused run whose own script has a time limit may still be stopped by it. The numbers are fixed: in one week of one user's logs, about 95% of active half hours used under about 20 points, and three windows lost to test runs reached 50 to 65. The limit of 8 is a guess.
 

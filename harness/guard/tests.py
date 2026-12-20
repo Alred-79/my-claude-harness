@@ -155,9 +155,13 @@ class Burst(unittest.TestCase):
         self.assertIsNone(burst.in_force('heavy.json'))
         for tool, args in (('CronCreate', {'prompt': ' /heavy'}), ('Bash', {'command': 'claude "/heavy"'}),
                            ('Write', {'file_path': burst.state_file('heavy.json')}),
-                           ('Bash', {'command': f'echo > {burst.state_file("heavy.json")}'})):
+                           ('Write', {'file_path': burst.state_file('usage.json')}),
+                           ('Bash', {'command': 'cd state && echo > heavy.json'}), ('Bash', {'command': 'rm x/burst.json'}),
+                           ('Bash', {'command': 'kill -CONT 41'}), ('Bash', {'command': 'kill -s SIGCONT 41'})):
             self.assertIn('Only the user', self.gate(tool, tool_input=args), args)
-        self.assertIsNone(self.gate('Bash', tool_input={'command': 'cat ~/.claude/skills/heavy/SKILL.md'}))
+        for tool, args in (('Bash', {'command': 'cat ~/.claude/skills/heavy/SKILL.md'}), ('Bash', {'command': 'kill 1800'}),
+                           ('Write', {'file_path': '/w/state/notes.md'})):
+            self.assertIsNone(self.gate(tool, tool_input=args), args)
 
     def test_the_ninth_at_once_needs_the_user(self):
         for chat in 'ab':

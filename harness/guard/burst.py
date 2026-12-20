@@ -260,13 +260,18 @@ def typed(hook):
 
 
 def forges_heavy(tool, args):
-    """Whether a tool call would type /heavy, or write its mark, in the user's place."""
+    """Whether a tool call would lift the limits in the user's place: type /heavy, touch the marks or resume a paused run.
+
+    It stops the shortcuts, not a program written to get around it: anything that runs as the user can write these files.
+    """
     if tool == 'Bash':
         command = str(args.get('command'))
         return bool(re.search(r'\bclaude["\']?\s[^;|&]*["\'\s]/heavy\b|UserPromptSubmit.*/heavy\b', command, re.S)
-                    or os.path.join(usage.STATE, 'heavy.json') in command)
-    if tool in ('Write', 'Edit'):
-        return os.path.realpath(str(args.get('file_path'))) == os.path.realpath(state_file('heavy.json'))
+                    or re.search(r'\b(heavy|burst|paused)\.json\b', command)
+                    or re.search(r'\bkill\s+(-s\s*)?-?(SIG)?(CONT|18|19)\b', command))
+    if tool in ('Write', 'Edit', 'NotebookEdit'):
+        path = os.path.realpath(os.path.expanduser(str(args.get('file_path') or args.get('notebook_path'))))
+        return path.startswith(os.path.realpath(usage.STATE) + os.sep)
     return any(isinstance(v, str) and v.lstrip().startswith('/heavy') for k, v in args.items() if k == 'prompt')
 
 
