@@ -1,0 +1,9 @@
+# Spec: /save flow
+
+Status: decided for branch save-specs, not in force until merged (agreed 2026-12-20). Moved here from PROJECT.md to keep it under its limit.
+
+- `/save` shows a short numbered list before writing: Needs your call (each with a recommended option), Decided (with "Changed: was X, now Y"), Specs, Dropped (why), For later, Also saved. The user can approve, deny, edit or ask about each item; `yes` takes the recommended options. `/compact yes` saves, then compacts; plain `/compact` or automatic compaction keeps the list as unconfirmed and asks again afterwards. Why: "fastest case scenario they just say compact yes which takes the reccomended options". Not: saving without asking. (agreed, 2026-12-20)
+- If another chat saved after a list was shown, nothing is written and a fresh list is made; notes from different chats are never merged. Not: per-entry merging (built, then removed as too much code). (agreed, 2026-12-20)
+- No checkpoint feature: the "Saved" line ends with the save's commit id, and a new chat in the project folder loads the latest notes. (agreed, 2026-12-20)
+- A save turn ends with the save's own output only (the numbered list, or the Saved / Removed / Clash / Not saved lines with the commit id), never a `## Wrap-up`. Save turns: the user typed `/save`, answered a save list, or typed `/compact yes`, or the turn ends when a `Save:` worker returns or with a save list shown. Every other turn keeps its wrap-up. Why: "when save is hit the wrap up doesn't come, save and wrapup are different". Not: a wrap-up after a save. (you, 2026-12-20)
+- Specs start as Draft or Agreed and are built only when Agreed. Requirements are numbered R1..Rn, each a testable WHEN/THEN line. STATE has a progress line per active spec. A changed requirement reopens the finished work that cites it. Small requests, fixes and refactors skip the spec. (agreed, 2026-12-20)
