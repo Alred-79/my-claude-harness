@@ -21,12 +21,12 @@ Before building something new (not a fix or an edit), have one cheap worker look
 
 Give the artifact and the builder's source list, not your conclusion, to a fresh `review-worker` before you report a result from a single worker (an orchestrator verifies as its plan says) that is:
 
-- a code change to more than one file, or any risky change (migrations, auth, concurrency, deleting data, infrastructure, billing)
+- a code change to more than one file, or any risky change (migrations, auth, concurrency, deleting data, infrastructure, billing, privacy)
 - security-relevant
 - research someone will act on
 - about to be published or shared
 
-One round is normal: send what would take a wrong action or state something false to one fresh worker, list the rest, and report what was and was not verified. When the change is risky, a fresh `review-worker` then checks only those fixes; fix what it finds and stop there, saying what was not checked again. The main chat starts an `orchestrator` for more rounds only when the user asked to iterate.
+Normal work gets two checks: all of it, then what changed since and what it touches. Important work (the risky, security and published items above) gets three: all of it; all of it again, done differently (run it end to end, open the sources, or look for something else); then only what changed since. A fresh worker fixes blockers and majors in between. At most 3 checks per version (a rewrite or large new section restarts it); a check that ran out of turns or skipped its sources doesn't count. At the limit, fix what is left, recheck the blocker fixes, list what is open. More checks only when the user asked to iterate.
 
 ## Handoffs
 

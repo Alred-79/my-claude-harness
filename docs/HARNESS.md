@@ -16,11 +16,11 @@ Everything is recorded in `<config>/harness/manifest.json`. On the first run, `s
 | Where | What |
 |---|---|
 | `agents/` | 13 workers, the orchestrator and, from skill folders, agents with frontmatter (adversarial-verifier). A file of yours with the same name is moved to the backup and put back on uninstall. |
-| `skills/` | The 14 skills in this repo (10 with `evals/` folders, which are left out, and `save`, `quick`, `think` and `heavy`), plus the 8 in `skills/third-party/`. |
+| `skills/` | The 14 skills in this repo (10 with `evals/` folders, which are left out, and `save`, `quick`, `think` and `heavy`), plus the 9 in `skills/third-party/`. |
 | `harness/` | Usage guard, routing and rules hooks (router, rules, project files), `rules/`, the `cq` job queue, `menus.py`, `bin/cheap-agent` (low-cost chat, about 3k tokens) with its `cheap-agent-prompt.md`, and a launchd plist for the queue (written, never loaded). |
 | `settings.json` | PreToolUse and PostToolUse hooks for the guard and router (the router sees every tool call, to limit the main chat's tools), SessionStart hooks that add the rules and the project files, a PreCompact hook that asks the summary to list what is not saved yet, a SubagentStart hook that adds the worker rules, SubagentStart and SubagentStop hooks that let the router count running subagents, a Stop hook that asks, once per turn end, for a cumulative wrap-up after a long run (even while work is still running; a save on its own does not count) and gives the usage line for its State now, a status line showing model and usage (only if you have none), PostToolUse and Stop hooks that ask the main chat to save before a compaction, a UserPromptSubmit hook that spots `/quick` and `/heavy` and gives the main chat the usage line, `autoCompactWindow: 433000`, and `skillOverrides` that list every skill by name only except `brainstorming`, `save`, `quick`, `think` and `heavy` (a setting you already made wins). Your other keys and hooks are kept. |
 | `CLAUDE.md` | One marked block holding `harness/rules/shared.md`, the working style that sessions and workers both need. Text outside the block is untouched. |
-| Plugins | The plugins in `harness/plugins.json`, installed from their own marketplaces with `claude plugin install`. Failures are reported and skipped. A plugin an earlier run of this installer added that the list no longer names (such as superpowers) is uninstalled. |
+| Plugins | The plugins in `harness/plugins.json`, installed from their own marketplaces with `claude plugin install`. Failures are reported and skipped. A plugin an earlier run of this installer added that the list no longer names (such as superpowers) is uninstalled. The author's own install also keeps superpowers, mattpocock-skills, fp-check, understand-anything, sharp-edges and six claude-design-skillstack packs turned off (`enabledPlugins` false in `settings.json`), not uninstalled; the installer does not do that. |
 
 After installing, `menus.py` writes each worker's skill cards to `harness/cards/<worker>.md`, and a hook adds them when that worker starts: two sentences per installed skill, when to use it and how it fits with the others. One table, `SKILLS` in that file, holds the cards and says which workers get each; [SKILLS.md](SKILLS.md) is generated from it. Builders (engineering-worker, worker-sonnet, worker-opus) get the cards for planning, building, migrations, library choice, production and checking, specialists get only their own, and the orchestrator gets all of them (about 1,000 tokens with every plugin installed), because it names skills in its workers' briefs. `Explore`, `web-researcher`, `worker-haiku` and `adversarial-verifier` get none. Cards do not always work, so a brief should name the skill it needs. A worker opens a skill only when its card fits a step. A worker hands back unrelated extra parts, and changes to shared things its brief did not mention, under a `HANDED BACK:` line; the orchestrator or main chat sends each to a fresh worker.
 Claude Code cuts a hook's text to a 2,000 character preview when it is over 10,000 characters, so a test keeps every agent's text under that.
@@ -38,7 +38,7 @@ Each rule is written in one place, the file that reaches exactly the agents that
 | `rules/shared.md` | the block in `CLAUDE.md` | sessions, and workers except `Explore` and `web-researcher` | how to work and report, what waits for the user, queueing long jobs |
 | `rules/main.md` | SessionStart hook | the main chat | understand, commission, steer, decide, save; its two skills; the wrap-up format, which `guard/wrapup.py` also reads from here, and the instruction to copy the hook's `Usage:` line into State now |
 | `rules/routing.md` | SessionStart hook, and SubagentStart for `orchestrator` | the main chat, the `orchestrator`, and queued runs with `--edits` | who does what, briefs, scouting, when to verify, handoffs |
-| `rules/subagent.md` | SubagentStart hook | workers except `Explore` and `web-researcher`, and the `orchestrator` | reading the brief's files and skills, matching steps to the skill cards, what to hand back, not being able to ask, short returns, the HANDOFF block |
+| `rules/subagent.md` | SubagentStart hook, and SessionStart after a subagent compacts (the hook input then has an `agent_id`) | workers except `Explore` and `web-researcher`, and the `orchestrator` | reading the brief's files and skills, matching steps to the skill cards, what to hand back, not being able to ask, listing where each fact or change came from, short returns, the HANDOFF block |
 | `agents/<name>.md` | Claude Code | that agent | only what makes it different |
 | `cards/<name>.md` | SubagentStart hook | that agent | when to use each of its skills; written by `menus.py` |
 
@@ -46,7 +46,7 @@ Limits that a hook enforces are explained in the hook's refusal and not in the r
 
 ## How work flows
 
-You talk only to the main chat. One step goes to one worker. Anything with more steps goes to an `orchestrator` (Opus), which plans it fresh, adds the helpers and verification it needs, and reports back; independent pieces get one orchestrator each. A correction goes straight to the orchestrator, which records it in the spec and re-reads the spec before each step. Its review loops follow the elephant and goldfish pattern of Google's [elephant-goldfish-model](https://github.com/google/elephant-goldfish-model) plugin: each round's reviewer sees only the artifact and the spec.
+You talk only to the main chat. One step, or one build plus one check (one fix, then its review), goes to one worker, then one `review-worker`. Anything with more pieces than that, gathering before building, or several rounds goes to an `orchestrator` (Opus), which plans it fresh, adds the helpers and verification it needs, and reports back; independent pieces get one orchestrator each. A correction goes straight to the orchestrator, which records it in the spec and re-reads the spec before each step. Its checks follow the elephant and goldfish pattern of Google's [elephant-goldfish-model](https://github.com/google/elephant-goldfish-model) plugin: each reviewer sees only the artifact, the builder's source list and the spec. Normal work gets two checks: the first sees everything, the second what changed since and what it touches. Important work (databases, money, security, deleting files, privacy, infrastructure, public) gets three: everything, everything again done a different way (run it end to end, open the sources, or look for something else), then only what changed after the second. There are at most 3 checks per version, a rewrite or a large new section restarts the count, and a check that ran out of turns or skipped its sources does not count. At the limit the rest is fixed, only blocker fixes are rechecked, and what is still open is listed. More checks run only when you ask to iterate.
 
 ### Tool limit
 
@@ -134,7 +134,7 @@ Both asks were run live once with smaller limits, and the decision was saved. Th
 ## Context caps
 
 The main session compacts at 400k tokens (the setting says 433,000, because Claude Code compacts about 33,000 below it), which needs a model whose context window is larger than 400k. Subagent windows are set in each worker's frontmatter: Haiku 100k, Sonnet 120k to 150k, Opus, the orchestrator and review-worker 200k. The agent inside a skill (adversarial-verifier) sets none, so it gets the session's 400k.
-An agent's `autoCompactWindow` can only lower the session's window.
+An agent's `autoCompactWindow` can only lower the session's window. A subagent that compacts fires SessionStart with an `agent_id`, and `guard/context.py` then gives it `rules/subagent.md` (plus `routing.md` for the orchestrator and its cards), not the main chat's rules; `Explore` and `web-researcher` get nothing.
 
 ## Spawn limits
 
@@ -151,7 +151,7 @@ An agent's `autoCompactWindow` can only lower the session's window.
 
 Each refusal tells the model what to do instead. Each spawn is counted against the `agent_id` of the agent that made the call (the main session has none). No hook field names a child's parent, so an allowed spawn is matched to the next SubagentStart of its kind and freed at its SubagentStop. A spawn that never starts (auto mode or you denied it) does not block the same call sent again, but keeps its slot for 5 minutes and stays in the 15, so denials gain no extra agents. Two identical calls sent before the first has started both run, and both count. One that never reports a stop stops counting after an hour, so a missed event costs a slot for a while rather than for good. The limit of 8 across all chats (see Fast usage) is checked in the same step, under one lock for all chats, and a refused spawn is not counted. The counts live in `harness/guard/state/spawns-<session>.json`, under a file lock (none on Windows).
 
-Why these numbers: Anthropic's multi-agent research system runs 3-5 subagents in parallel, and refinement loops give diminishing returns after the first rounds, so the caps are fixed rather than tuned per task. The router sets no `effort` on subagents; each runs at its model's default. Nothing here was measured (see `docs/ACCURACY.md`).
+Why these numbers: Anthropic's multi-agent research system runs 3-5 subagents in parallel, and refinement loops give diminishing returns after the first rounds, so the caps are fixed rather than tuned per task. Checkers run on Sonnet; `review-worker` takes Opus only for security, risky changes (databases, money, deleting data, infrastructure, privacy) or public work, and a private artifact is not public. A builder lists where each fact or change came from, and the checker opens those places and whatever else it needs, against the real files, instead of re-deriving everything. The router sets no `effort` on subagents; each runs at its model's default. Nothing here was measured (see `docs/ACCURACY.md`).
 
 ## Requirements and limits
 
@@ -168,7 +168,7 @@ Why these numbers: Anthropic's multi-agent research system runs 3-5 subagents in
 | Piece | Source | Licence |
 |---|---|---|
 | The 14 skills, agents, harness scripts | This repo | MIT |
-| `codebase-design`, `prototype`, `writing-for-agents` | Copied into `skills/third-party/` from mattpocock/skills | MIT |
+| `codebase-design`, `prototype`, `writing-for-agents`, `grilling` | Copied into `skills/third-party/` from mattpocock/skills. `grilling` is unchanged and has no worker card: the installed `loop-me` skill runs `/grilling`, and only the main chat gets its description | MIT |
 | `database-migrations` | Copied into `skills/third-party/` from affaan-m/everything-claude-code | MIT |
 | `brainstorming`, `test-driven-development`, `verification-before-completion`, `writing-plans` | Copied into `skills/third-party/` from obra/superpowers (commit and edits in `skills/third-party/README.md`), with its LICENSE | MIT |
 | frontend-design, playwright, context7 | anthropics/claude-plugins-official | Apache-2.0 (marketplace); see each plugin |
@@ -176,12 +176,13 @@ Why these numbers: Anthropic's multi-agent research system runs 3-5 subagents in
 
 ### Left out on purpose
 
-- The rest of superpowers: it is no longer installed as a plugin, so its session-start prompt and the skills nothing here uses are gone (the copied `test-driven-development` still mentions `writing-skills`, which does not resolve). `fix-issue` covers debugging.
-- The rest of mattpocock-skills: the plugin installs whole, and its tdd and diagnosing-bugs duplicate the copied test-driven-development and this repo's fix-issue.
+- The rest of superpowers: the plugin is turned off (not uninstalled) in the author's install, so its session-start prompt and the skills nothing here uses are gone (the copied `test-driven-development` still mentions `writing-skills`, which does not resolve). `fix-issue` covers debugging.
+- The rest of mattpocock-skills: the plugin installs whole and is turned off in the author's install, once `grilling` was copied; its tdd and diagnosing-bugs duplicate the copied test-driven-development and this repo's fix-issue.
 - superpowers' `dispatching-parallel-agents`: the orchestrator does this job.
-- insecure-defaults, supply-chain-risk-auditor, sharp-edges and agentic-actions-auditor (Trail of Bits): three short checks in `agents/security-worker.md` ask about unsafe defaults, vulnerable dependencies and outside text reaching an agent in CI. No check replaces sharp-edges (APIs that are easy to misuse).
-- fp-check (Trail of Bits): its Stop and SubagentStop hooks run a model check on every stop of every session.
-- understand-anything, taste-skill, gsap-skills, claude-design-skillstack, ui-ux-pro-max, warp, ralph-loop, conductor: not needed by any worker, or only useful in one terminal or workflow.
+- insecure-defaults, supply-chain-risk-auditor, sharp-edges and agentic-actions-auditor (Trail of Bits): three short checks in `agents/security-worker.md` ask about unsafe defaults, vulnerable dependencies and outside text reaching an agent in CI. No check replaces sharp-edges (APIs that are easy to misuse), and it is turned off in the author's install.
+- fp-check (Trail of Bits): its Stop and SubagentStop hooks run a model check on every stop of every session; turned off in the author's install.
+- understand-anything, taste-skill, gsap-skills, ui-ux-pro-max, warp, ralph-loop, conductor: not needed by any worker, or only useful in one terminal or workflow. understand-anything is turned off in the author's install.
+- The six claude-design-skillstack packs (react-three-fiber, threejs-webgl, lightweight-3d-effects, animated-component-libraries, web3d-integration-patterns, modern-web-design): turned off in the author's install, since the harness's own `frontend-worker` and `3d-ui-optimizer` cover 3D and motion.
 - Account-synced skills (deep-research, docx, pptx, xlsx, pdf, browser and computer use): they come with a claude.ai account, not from a public source.
 - Career and resume skills: not part of a coding harness.
 

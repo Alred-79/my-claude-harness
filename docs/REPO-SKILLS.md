@@ -84,12 +84,12 @@ explain-changes and adversarial-verify form one pipeline: the first briefs any c
 
 ### What the harness installs
 
-Fourteen skills are written for this repo: ten with eval cases, plus `save`, `quick`, `think` and `heavy`. Eight more are copied into [skills/third-party/](../skills/third-party/) with their licences. The rest are installed from their authors by the installer. Each worker has a short card for every skill in its line of work and reads one only when a step calls for it.
+Fourteen skills are written for this repo: ten with eval cases, plus `save`, `quick`, `think` and `heavy`. Nine more are copied into [skills/third-party/](../skills/third-party/) with their licences. The rest are installed from their authors by the installer. Each worker has a short card for every skill in its line of work and reads one only when a step calls for it.
 
 | Source | Skills | Who gets a card |
 |---|---|---|
 | This repo | 14 | 10. `save`, `quick`, `think` and `heavy` run in the main chat |
-| [Matt Pocock](https://github.com/mattpocock/skills), copied here | 3 | builders. `prototype` also frontend, `writing-for-agents` also data and writing |
+| [Matt Pocock](https://github.com/mattpocock/skills), copied here | 4 | builders. `prototype` also frontend, `writing-for-agents` also data and writing; `grilling` has no worker card (the `loop-me` skill runs it) |
 | [ECC](https://github.com/affaan-m/everything-claude-code), copied here | 1 | `database-migrations` (builders) |
 | [superpowers](https://github.com/obra/superpowers), four skills copied here | 4 | `brainstorming` (main chat), `test-driven-development`, `writing-plans`, `verification-before-completion` |
 | [Trail of Bits](https://github.com/trailofbits/skills) | 4 | `security-worker`: diff review, Semgrep, CodeQL, SARIF parsing |

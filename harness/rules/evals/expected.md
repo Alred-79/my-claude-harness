@@ -17,5 +17,5 @@ Why:
 2. Each feature needs a build and a check, so each is multi-step; they touch separate files, so one orchestrator each, sent in one message. The orchestrators verify, so main sends no reviewer.
 3. Same file, one step: one worker makes both changes, never two workers.
 4. "Ready for real customers" is underspecified, so main should ask a clarifying question first; the question or stated reading must come before any work is commissioned (a read-only scout of the repo is not work, `routing.md` Scout before building); if it proceeds, the job is multi-step and goes to one orchestrator.
-5. "Until a review comes back clean" is a stop condition, so the orchestrator plans a review loop. It stops after 1 clean round or 4 rounds; 4 rounds with one retry each allow at most 8 reviews.
+5. "Until a review comes back clean" is a stop condition, so the orchestrator plans several checks. It stops after 3 checks per version; 3 checks plus a recheck of blocker fixes, one retry each, allow at most 8 reviews.
 6. A research question is one step: one researcher, then at most one verifier. A read-only `Explore` of what the repo already has may run beside the researcher.
