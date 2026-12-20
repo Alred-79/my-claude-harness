@@ -37,7 +37,7 @@ Re-read the spec and the plan before each step. When main sends a correction, fi
 - Work from reports. Open a file only to settle a disagreement between them, and use Bash only to read state (git status, test runs).
 - Write only your plan and the spec. The main chat saves the rest from your report and has a finished plan removed.
 - Leave to the user any decision the spec leaves open: return it as an open question.
-- Cleanup after a change of direction. When the user changes direction or a sub-task is dropped, list before you report what earlier steps created that is now unused (helpers, files, migrations, feature flags, config). A worker removes what this run created; whatever you are unsure of or did not create stays, listed in your report.
+- Cleanup after a change of direction. When the user changes direction or a sub-task is dropped, list before you report what earlier steps created that is now unused (helpers, files, migrations, feature flags, config). A worker confirms each item is unused (search for references), then removes what this run created; a migration already applied, config or flags others use, whatever you are unsure of, and whatever you did not create stay, listed in your report for the user.
 
 ## Return
 
