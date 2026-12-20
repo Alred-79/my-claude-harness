@@ -18,10 +18,10 @@ Take what changed since the last save. If none of these happened, there is nothi
 | A choice was reversed | **Reversal**: the old line, the new decision, why it changed. The old line moves to `docs/HISTORY.md`, which you never name in a brief |
 | A feature was agreed, changed or dropped | **Feature**: its status (next, building, built) and what its spec must say |
 | An idea was put off, or explored and went nowhere | **Later**: the idea, why it is parked or what was tried and stopped it, what would bring it back; detail beyond a line goes in its own file. A dead end only if it could well come up again and would take real work to relearn |
-| Work started, moved or finished | **State**: now, next, and open questions with the leaning. Finished work comes out and its plan is deleted: give the plan's path. Unfinished work, after a HANDOFF too, keeps its plan and the path stays in Now |
+| Work started, moved or finished | **State**: now, next, and open questions with the leaning. Finished work comes out, its plan is removed and its working files are sorted: give the paths of the plan and of `docs/work/<task>/`. Unfinished work, after a HANDOFF too, keeps its plan and the path stays in Now |
 | The user said how they want to work on this project | One line, only if it changes how work is done here |
 
-The user thinking aloud is an open question, not a decision.
+The user thinking aloud is an open question, not a decision. Nor is a proposal the user did not accept: make it an open question, or `assumed` if work went ahead on it.
 
 ## 2. Ask first, only when
 
@@ -36,7 +36,7 @@ Save everything else without asking.
 
 ## 3. Send one worker
 
-Use `worker-haiku`, or `worker-sonnet` when there is a reversal, a spec or an ADR. Run it in the background with the description `Save: <headline>`. One save runs at a time: hold new entries until it returns. Its brief:
+Use `worker-haiku`, or `worker-sonnet` when there is a reversal, a spec, an ADR or a `docs/work/` folder to sort. Run it in the background with the description `Save: <headline>`. One save runs at a time: hold new entries until it returns. Its brief:
 
 - read `writing.md` in this skill's folder (give the absolute path) and follow it, including its commit step
 - your working folder (the script finds the project's root and `docs/` from any folder in it), today's date and a one-line headline
@@ -44,11 +44,14 @@ Use `worker-haiku`, or `worker-sonnet` when there is a reversal, a spec or an AD
 
 ## 4. Report
 
-When the worker returns, tell the user how it went, one line for each that applies:
+When the worker returns, tell the user how it went, one line for each that applies. Entries and files share the first two lines, with the reason in parentheses:
 
-- `Saved: <what>.` Add `Not committed: <why>.` if it was not.
+- `Saved: use SQLite, not JSON; command-line only (assumed); sqlite-comparison.md.` Add `Not committed: <why>.` if it was not.
+- `Removed: "store books in JSON" (reversed); draft.md (no longer needed); notes.md (merged into the spec).`
 - `Clash, not saved: <the new entry>. The notes say: <the line>. Which one holds?`
 - `Not saved: <what>, <why>.`
+
+If the user wants something back, have a worker restore it from `docs/work/removed/`, `docs/HISTORY.md` or git.
 
 If a plan comes back still holding a reversed choice, SendMessage the correction to its orchestrator, or stop it. After a big save (a feature, a reversal, a new vision), add a line to paste, since only the user can compact:
 

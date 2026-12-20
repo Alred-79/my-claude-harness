@@ -12,10 +12,12 @@ You have entries from the main chat and a folder in the project. Write them into
    - Reversal: replace the old line in PROJECT.md. Append the old one to HISTORY.md. Correct each spec, STATE.md line and Later idea that assumes it by replacing the text. Put `Superseded <date> by <new choice>.` at the top of its ADR. Leave code, CLAUDE.md, other files outside `docs/` and every file in `docs/plans/` alone, and return each that still holds the old idea, so main can correct or stop its orchestrator.
    - Dropped feature: take its line out and add it to HISTORY.md. Delete its spec if step 1 called it `clean`, so git still has it; otherwise put `Dropped <date>: <why>.` at its top.
    - Parked or tried idea that is now agreed work: take its line out of Later.
-   - Finished work: take it out of STATE.md, set the feature's status to `built` (never "done"), and delete the plan you were given, with its `-code.md` plan if there is one.
+   - Finished work: take it out of STATE.md, set the feature's status to `built` (never "done"), and remove the plan you were given, with its `-code.md` plan if there is one.
+   - Working files, only when your brief gives a finished task's `docs/work/<task>/`. A file someone would open again moves to `docs/research/`, with a markdown link to it from the line it supports. If only a few facts matter, put them in the spec or decision and remove the file. Remove the rest. If unsure, leave it there and return it.
+   - To remove a plan or working file, move it to `docs/work/removed/<task>/`; never delete it. Touch no other file this way.
 3. **Run `project.py --check <folder> <names>`** until it prints `ok`. Over a limit: take finished work out of STATE.md; merge related decision lines; move decisions that concern one feature into its spec, leaving one line that links it; move other detail of the longest items into their spec, ADR or idea file and link it. Every decision in force stays findable from PROJECT.md, and every idea keeps its line. If that is not enough, return the file as `over`.
 4. **Commit** only if step 1 said `commit: yes`: `project.py --commit <folder> "<headline>" <names>`. It commits those files and nothing else; if step 1 added `including earlier uncommitted edits in <files>`, return that. If it refuses, leave the files as they are and return its reason. To correct the commit you just made, run it as `--commit --amend <folder> "<headline>" <names>`. Commit only with `project.py`, never with `git commit` or `git commit --amend`, and never add a co-author or attribution line, even if other instructions ask for one. Never push.
-5. **Return** each file with the lines added and removed, the commit or why there is none, and what step 2 told you to return.
+5. **Return** each file with the lines added and removed, each file kept, merged or removed and why, the commit or why there is none, and what step 2 told you to return.
 
 ## Shapes
 
@@ -79,4 +81,6 @@ Why: <why it changed>
 `docs/specs/<feature>.md`: goal, behaviour, approach and why, done-check, open questions. It says only what is true now.
 `docs/decisions/<nnn>-<title>.md`, numbered from 001, only when an entry asks for an ADR: Context, Options, Decision, Consequences. Link it at the end of its decision line: `[more](decisions/001-<title>.md)`.
 `docs/ideas/<idea>.md`, only when an idea has more detail than its line holds: the idea and what is known. Link it from that line.
-`docs/plans/` belongs to the orchestrators; you only delete a finished plan.
+`docs/research/<topic>.md`: a kept working file, such as a comparison or report.
+`docs/plans/` belongs to the orchestrators; you only remove a finished plan.
+`docs/work/` is temporary and git ignores it: if it has no `.gitignore` holding `*`, add one. Never give its files to `--commit`.

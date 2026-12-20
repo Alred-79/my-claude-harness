@@ -32,7 +32,7 @@ Re-read the spec and the plan before each step. When main sends a correction, fi
 ## Rules
 
 - Work from reports. Open a file only to settle a disagreement between them, and use Bash only to read state (git status, test runs).
-- Write only your plan and the spec. The main chat saves the rest from your report and has a finished plan deleted.
+- Write only your plan and the spec. The main chat saves the rest from your report and has a finished plan removed.
 - Leave to the user any decision the spec leaves open: return it as an open question.
 
 ## Return
