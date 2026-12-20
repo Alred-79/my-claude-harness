@@ -11,7 +11,8 @@
 5. The main conversation discusses and commissions: it may use only MAIN_TOOLS, plus reading a skill's files
    and reading and writing plan-mode plans. Any other tool is refused with the worker to send it to. At the usage guard's soft limit,
    where no subagent may start, the limit is lifted so main can write its handoff note and queue the rest. CLAUDE_MAIN_TOOLS=all lifts this (rule 2 still applies); queue runs (CLAUDE_UNATTENDED) are exempt.
-6. A prompt that starts with /quick turns rules 2 and 5 off until the next prompt, and refuses subagents other than a save.
+6. A read-only queue run may start web-researcher only, and neither it nor the searcher may change files.
+7. A prompt that starts with /quick turns rules 2 and 5 off until the next prompt, and refuses subagents other than a save.
 
 Running children are tracked per session. An allowed Agent call is recorded; SubagentStart binds it to the
 child's agent_id (the oldest unbound call of that type, since no hook field names a child's parent) and
@@ -28,6 +29,7 @@ START_GRACE = 300  # seconds an allowed spawn counts as running before its Subag
 RUN_TTL = 3600  # seconds a started child counts as running if its SubagentStop never arrives
 
 # Tools the main conversation keeps: delegating, steering, asking, skills (so /save runs) and plan mode.
+CHANGES = {'Write', 'Edit', 'NotebookEdit', 'Bash'}
 MAIN_TOOLS = {'Agent', 'Task', 'SendMessage', 'TaskStop', 'TaskOutput', 'TaskCreate', 'TaskUpdate', 'TaskList',
               'TaskGet', 'TodoWrite', 'ToolSearch', 'AskUserQuestion', 'Skill', 'ExitPlanMode', 'EnterPlanMode'}
 SEND_TO = {
@@ -232,6 +234,11 @@ def decide(hook):
             return deny('The user typed /quick: do this yourself, without subagents. Your tool limit is off for this prompt.')
         if tool not in ('Agent', 'Task'):
             return None
+    if os.environ.get('CLAUDE_UNATTENDED') == 'read-only':  # also holds for the searcher, whose hooks run here too
+        if tool in CHANGES:
+            return deny(f'This queued job is read-only, so {tool} is off.')
+        if tool in ('Agent', 'Task') and args.get('subagent_type') != 'web-researcher':
+            return deny('This queued job is read-only. The only agent it may start is `web-researcher`.')
     if not hook.get('agent_id'):
         reason = main_tool_limit(tool, args)
         if reason:

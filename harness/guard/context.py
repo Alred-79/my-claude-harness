@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Add the harness rules that only one side needs: main.md and routing.md to a session, subagent.md to a worker.
 A queued run (CLAUDE_UNATTENDED) does its job itself, so it gets routing.md without main.md, and neither when it is
-read-only and so has no subagents.
+read-only, where the only subagent is web-researcher.
 
 The orchestrator subagent gets routing.md and subagent.md: it routes work like the main chat but is a worker.
 A subagent also gets its own skill cards, which menus.py writes to cards/<agent>.md. They are added here and not kept in

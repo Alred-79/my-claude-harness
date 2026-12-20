@@ -130,6 +130,20 @@ class Route(unittest.TestCase):
         prompt('/quickly, please')
         self.assertTrue(refused('Bash'))
 
+    def test_a_read_only_queue_run_gets_only_the_searcher(self):
+        def refused(tool, env='read-only', agent=None, **args):
+            with unittest.mock.patch.dict(os.environ, CLAUDE_UNATTENDED=env):
+                hook = pre(tool, 'ro-' + env, tool_input=args, transcript_path=self.transcript('claude-opus-5-5'))
+                out = route.decide(dict(hook, agent_id=agent) if agent else hook)
+            return (out or {}).get('hookSpecificOutput', {}).get('permissionDecision') == 'deny'
+        self.assertFalse(refused('Agent', subagent_type='web-researcher', prompt='a'))
+        for kind in ('worker-haiku', 'orchestrator', 'general-purpose'):
+            self.assertTrue(refused('Agent', subagent_type=kind, prompt=kind), kind)
+        self.assertTrue(refused('Agent', prompt='no type given'))
+        for tool in ('Write', 'Edit', 'Bash'):
+            self.assertTrue(refused(tool) and refused(tool, agent='searcher'), tool)
+        self.assertFalse(refused('Write', env='1') or refused('WebSearch', agent='searcher'))
+
     def transcript(self, model):
         p = os.path.join(TMP, model + '.jsonl')
         open(p, 'w').write('{"message":{"model":"%s"}}\n' % model)
@@ -466,7 +480,10 @@ else:
         self.cq('tick')
         argv = self.calls()[0][0]
         tools = argv[argv.index('--tools') + 1].split(',')
-        self.assertFalse({'Bash', 'Write', 'Edit', 'NotebookEdit', 'Agent', 'Monitor', 'default'} & set(tools), tools)
+        self.assertFalse({'Bash', 'Write', 'Edit', 'NotebookEdit', 'Monitor', 'default'} & set(tools), tools)
+        self.assertIn('Agent', tools)  # for web-researcher only: see Route
+        self.assertEqual(argv[argv.index('--disallowedTools') + 1], 'Write,Edit,NotebookEdit,Bash')
+        self.assertEqual(argv[argv.index('--allowedTools') + 1], 'WebSearch,WebFetch')  # dontAsk refuses them otherwise
         self.assertIn('--strict-mcp-config', argv)
         self.assertIn('--disable-slash-commands', argv)
         self.cq('add', 'rw', '--then', 'x', '--cwd', TMP, '--edits')
