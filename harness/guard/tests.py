@@ -3133,6 +3133,21 @@ class Save(ProjectCase):
         self.apply()
         self.assertEqual(os.stat(os.path.join(self.root, 'docs/STATE.md')).st_mode & 0o777, 0o600)
 
+    def test_a_link_planted_at_the_old_temporary_name_is_not_written_through(self):
+        self.notes()
+        outside = os.path.join(TMP, 'outside.txt')
+        with open(outside, 'w') as f:
+            f.write('not yours\n')
+        os.symlink(outside, os.path.join(self.root, 'docs/STATE.md.tmp'))
+        self.simple()
+        self.apply()
+        with open(outside) as f:
+            self.assertEqual(f.read(), 'not yours\n')
+        with open(os.path.join(self.root, 'docs/STATE.md')) as f:
+            self.assertNotEqual(f.read(), 'not yours\n')
+        self.assertFalse(os.path.islink(os.path.join(self.root, 'docs/STATE.md')))
+        self.assertEqual([n for n in os.listdir(os.path.join(self.root, 'docs')) if n.endswith('.tmp')], ['STATE.md.tmp'])
+
     def test_single_answers_are_revised_into_a_list_of_what_is_still_open(self):
         self.repo()
         self.notes()

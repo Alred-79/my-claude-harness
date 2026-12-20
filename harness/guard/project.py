@@ -21,7 +21,7 @@ A save is a record in the guard's state, outside every repo, so a cloned one can
 docs/work/save-<id>/, which git ignores. Sealing puts their text in the record, and only that text is ever applied, only
 onto the notes it was made from: when they changed since, nothing is written and the list is made again.
 """
-import contextlib, datetime, glob, hashlib, html, json, os, re, secrets, shlex, shutil, subprocess, sys, time
+import contextlib, datetime, glob, hashlib, html, json, os, re, secrets, shlex, shutil, subprocess, sys, tempfile, time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
@@ -298,6 +298,12 @@ def raw(root, name):
         return None
 
 
+def umask():
+    mask = os.umask(0)
+    os.umask(mask)
+    return mask
+
+
 def put(root, name, text):
     """Write or, for None, remove a file in one step."""
     no_links(root, name)
@@ -307,11 +313,19 @@ def put(root, name, text):
             os.remove(path)
         return
     os.makedirs(os.path.dirname(path), exist_ok=True)
-    with open(path + '.tmp', 'w', encoding='utf-8', errors='surrogateescape', newline='') as f:
-        f.write(text)
-    if os.path.exists(path):
-        shutil.copymode(path, f.name)
-    os.replace(f.name, path)
+    fd, tmp = tempfile.mkstemp(dir=os.path.dirname(path), prefix=f'.{os.path.basename(path)}.', suffix='.tmp')
+    try:  # a new file with a random name, so nothing planted beside the target is written through
+        with open(fd, 'w', encoding='utf-8', errors='surrogateescape', newline='') as f:
+            f.write(text)
+        if os.path.exists(path):
+            shutil.copymode(path, tmp)
+        else:
+            os.chmod(tmp, 0o666 & ~umask())
+        os.replace(tmp, path)
+    except BaseException:
+        with contextlib.suppress(OSError):
+            os.remove(tmp)
+        raise
 
 
 def no_links(root, name):
