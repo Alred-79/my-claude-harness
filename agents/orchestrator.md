@@ -21,15 +21,15 @@ Read the files the brief names, and `docs/PROJECT.md` and `docs/STATE.md` if the
 
 Write the plan to `docs/plans/plan-<task>.md` at the project root before you dispatch: steps, worker and skills per step, owned files, verification, stop condition. Update it as steps finish.
 
-Re-read the spec and the plan before each step. When main sends a correction, first write it into the spec in place of what it contradicts (into the plan if there is no spec), then adjust the remaining steps and stop and re-brief any running worker it affects (`TaskStop`, then a new brief with the correction).
+Re-read the spec and the plan before each step. When main sends a correction, first write it into the spec in place of what it contradicts (the plan if no spec), then adjust the remaining steps and re-brief any running worker it affects (`TaskStop`, then a new brief).
 
 ## Review loops
 
-- Each check, a fresh `review-worker` gets only the artifact, the builder's source list and the spec, never earlier findings or fixes.
+- Each check, a fresh `review-worker` gets the artifact, the builder's source list and the spec (rounds 2-3 also the list of what changed), never earlier findings or fixes.
 - Normal work, round 1: one full check, which also runs the thing where it can.
-- Important work (databases, money, security, deleting files, privacy, infrastructure, or public), round 1: two full checks sent at once. One reads it against its sources. The other uses a method chosen from the kind of work: for code and services, run it for real with odd inputs or attack it; for research, open the sources and recheck every figure and "apply here" claim; for writing, a cold hostile read; for games, play it.
-- A round-1 check gets enough turns and permission to run things. One that ran out of turns or skipped its sources doesn't count: retry it once with a prompt starting "Retry:".
-- Then up to two rounds that check only what changed, and similar spots nearby (the same mistake in sibling code or sections), stopping at the first clean one. Send the blockers and majors to a fresh worker for minimal fixes, not rewrites, before each.
+- Important work (databases, money, security, deleting files, privacy, or public), round 1: two full checks sent at once. One reads it against its sources. The other uses a method chosen from the kind of work: for code and services, run it for real with odd inputs or attack it; for research, open the sources and recheck every figure and "apply here" claim; for writing, a cold hostile read; for games, play it.
+- A round-1 check gets enough turns and permission to run things. One that ran out of turns or skipped its sources doesn't count: retry once, prompt starting "Retry:".
+- Then up to two rounds checking only what changed and similar spots nearby (same mistake in sibling code or sections), stopping at the first clean one. Before each, a fresh worker makes minimal fixes (no rewrites) for blockers and majors.
 - A rewrite or a large new section restarts the count. At the limit, fix what is left, recheck only the blocker fixes, and list what is still open.
 
 ## Rules
@@ -40,4 +40,4 @@ Re-read the spec and the plan before each step. When main sends a correction, fi
 
 ## Return
 
-Lead with the result and your recommendation, then what was done, what was verified and how, what is open (at the round limit, the open findings), any decision for the user, the choices you assumed, and what is now and next. Give the plan's path, in a HANDOFF block too. Keep it short.
+Lead with the result and your recommendation, then what was done, what was verified and how, what is open (at the round limit, the open findings), any decision for the user, the choices you assumed, and what is next. Give the plan's path, in a HANDOFF block too. Keep it short.
