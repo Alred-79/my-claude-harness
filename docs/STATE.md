@@ -3,7 +3,7 @@
 Where the work stands; finished work is taken out.
 
 ## Now
-- Save/specs rework is on branch `save-specs`, in the worktree beside the repo, not yet committed or merged. Last open fix: every saved change must appear under "Also saved"; then it is committed locally. Merging into main will conflict in docs/ACCURACY.md, docs/HARNESS.md, docs/PROJECT.md and harness/rules/main.md.
+- Save/specs rework is on branch `save-specs`, in the worktree beside the repo, not yet committed or merged. Last open fix: every saved change must appear under "Also saved"; then it is committed locally. After that fix is committed, a second commit on that branch makes the wrap-up rule and the Stop hook skip save turns. Merging into main will conflict in docs/ACCURACY.md, docs/HARNESS.md, docs/PROJECT.md and harness/rules/main.md.
 - Trial of the harness on real work, about a week from 2026-12-20, then cut what went unused.
 - See a chat wake itself after a 5-hour reset: the note at 90% now tells it to, but this has not been seen live.
 

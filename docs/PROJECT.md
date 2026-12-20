@@ -18,6 +18,7 @@ What is true now; anything reversed is taken out.
 - No spec-driven tool is adopted (OpenSpec, Spec Kit, BMAD, Kiro, Tessl, GSD, cc-sdd). Why: "none of them seem anything worth to take from". Research: research/spec-driven-tools-2026-12-20/REPORT.md, kept outside the repo. (you, 2026-12-20)
 - `/think` stays the single-review version. Not: a looping version, which took over 40 minutes and bloated the answer. (you, 2026-12-19)
 - Decided for branch save-specs, not yet in force: the notes layout becomes PROJECT.md, STATE.md, specs/, plans/ (same name as the spec, removed when done) and notes/ (only when PROJECT.md is full), replacing decisions/ (ADRs), ideas/ and HISTORY.md. Why: fewer places to look; the user found the decisions folder confusing. Takes effect when the branch is merged; until then the current layout stays. (agreed, 2026-12-20)
+- A save turn ends with the save's own output only (the numbered list, or the Saved / Removed / Clash / Not saved lines with the commit id), never a `## Wrap-up`. Save turns: the user typed `/save`, answered a save list, or typed `/compact yes`, or the turn ends when a `Save:` worker returns or with a save list shown. Every other turn keeps its wrap-up. Why: "when save is hit the wrap up doesn't come, save and wrapup are different". Not: a wrap-up after a save. (you, 2026-12-20)
 
 ## Later
 Not agreed work. Do not build or design for these.
