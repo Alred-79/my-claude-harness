@@ -4,6 +4,7 @@ description: Data analysis and ML: exploring datasets, statistics, evaluation, t
 tools: Read, Grep, Glob, Bash, Write, Edit, Agent, Monitor, TaskStop, ToolSearch
 model: sonnet
 maxTurns: 50
+effort: medium
 autoCompactWindow: 150000
 ---
 

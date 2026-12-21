@@ -4,6 +4,7 @@ description: Drafting and editing prose: posts, docs, reports, READMEs. Sonnet; 
 tools: Read, Grep, Glob, Bash, Write, Edit, Agent
 model: sonnet
 maxTurns: 30
+effort: medium
 autoCompactWindow: 150000
 ---
 

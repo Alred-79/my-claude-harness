@@ -4,6 +4,7 @@ description: Frontend and UI work: components, pages, styling, animation, 3D. So
 tools: Read, Grep, Glob, Bash, Write, Edit, Agent, ToolSearch
 model: sonnet
 maxTurns: 60
+effort: medium
 autoCompactWindow: 150000
 ---
 
