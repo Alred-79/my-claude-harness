@@ -4,13 +4,13 @@ Where the work stands; finished work is taken out.
 
 ## Now
 - Explainer update running (main-chat tool ban, save mechanic, more features); link in PROJECT.md.
-- save-specs has the save/specs rework and speed rules committed (latest 94e5c63, 272 tests pass). Not merged or installed.
+- save-specs (save/specs rework, speed rules) merged into main 2026-12-21; not installed.
 - Trial week: the harness on real work from 2026-12-20, then cut what went unused.
 - AgentView building on branch `agentview`; one review follows, then a local commit (no push or install).
 
 ## Next
 1. The user signs in to Vercel (`claude --agent vercel-worker`, then `/mcp`); then a background-reuse test, then block claude.ai Vercel (about 8.6k more), per specs/checking-and-cost-rules.md.
-2. Merge save-specs (needs the user's yes; conflicts in docs/ACCURACY.md, docs/HARNESS.md, docs/PROJECT.md and harness/rules/main.md), then install (needs the user's yes).
+2. Install the merged save-specs work (needs the user's yes).
 3. Trial week: restart open chats so they load the lock; see one real lock refusal, a SessionEnd release and a wake-up after a reset.
 
 ## Open

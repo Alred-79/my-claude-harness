@@ -22,7 +22,7 @@ SOURCE = {
 }
 MAIN_CHAT = {
     'brainstorming': 'Before designing something new. It needs your answers.',
-    'save': 'When something is settled, reversed, parked or ruled out, or when you type /save.',
+    'save': 'When a topic is settled, changed, dropped or parked, or when you type /save. It shows you a list first.',
     'quick': 'Only when you type /quick: the main chat does this one prompt itself, without subagents.',
     'think': 'Only when you type /think: three different directions at once, compared, one recommended.',
     'heavy': 'Only when you type /heavy: lifts the limits on fast usage and many agents until the 5-hour window resets.',
