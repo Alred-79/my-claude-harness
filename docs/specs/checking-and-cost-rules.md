@@ -24,8 +24,12 @@ Status: built (commits 7d55b3a..c0f1f3e, local, not pushed). Agreed 2026-12-20.
 ## Start-load cuts (done, f9f3284; effort 4ccb747)
 - Canva and Gamma blocked in Claude Code only, through `deniedMcpServers`. The Calendar and Claude Docs connectors stay on (the owner named only Canva and Gamma).
 - Every skill except save, brainstorming and grilling is name-only through `skillOverrides`. Plugin skills cannot be hidden, so the earlier 39-45k estimate was wrong.
-- `vercel-worker` has its own Vercel connection, loaded only for that agent. claude.ai Vercel gets blocked only after a passing signed-in test; until then Vercel work falls back to the Apps: worker. Next: the owner signs in with /mcp, then a read-only test.
-- Result: a fresh chat in an empty project starts at about 57.8k tokens, down from about 59.9k.
+- `vercel-worker` has its own Vercel connection, loaded only for that agent. claude.ai Vercel gets blocked only after a passing signed-in test; until then Vercel work falls back to the Apps: worker. Next: the owner signs in (`claude --agent vercel-worker`, then `/mcp`), then a background-reuse test.
+- Result: a fresh chat in an empty project started at about 59.9k tokens, then 57.8k after the cuts above; with the plugin skills moved out (below) it is about 48.1k (measured 2026-12-21, was 57.9k).
+- Plugin skills out of the main chat, kept for workers (you, 2026-12-21; commits 43fbd4d, fa450eb, 462ab19). 14 plugins are off, not uninstalled: figma, gsap-skills, taste-skill, frontend-design, skill-creator, conductor, telegram and the 7 trailofbits plugins. `syncClaudeAiSkills` is false. Their skills are copied to `~/.claude/harness/skill-library/`, which Claude Code does not auto-load; the installer builds it from the local plugin cache, so no third-party content is in the repo (licences).
+- Library readers: frontend-worker reads gsap and taste; writing-worker, data-worker and worker-sonnet read the pdf, docx, xlsx, pptx and docs skills; security-worker and review-worker read trailofbits. Kept on: playwright, context7, ralph-loop, code-review, security-guidance, warp.
+- Rejected: `skillOverrides` for plugin skills (it does not apply to marketplace plugin skills).
+- Figma removed from the harness entirely (you, 2026-12-21; commit 43fbd4d): plugin off, claude.ai Figma in `deniedMcpServers`, every harness mention removed.
 - Rejected: Vercel as a normal user-level server (loads in the main chat); `disable-model-invocation` (blocks preloading).
 - Effort per agent: Opus workers at medium through the global modelSettings. Orchestrator, review-worker, security-worker and adversarial-verifier have `effort: high` in their frontmatter. Sonnet stays high.
 
