@@ -90,7 +90,7 @@ Fourteen skills are written for this repo: ten with eval cases, plus `save`, `qu
 |---|---|---|
 | This repo | 14 | 10. `save`, `quick`, `think` and `heavy` run in the main chat |
 | [Matt Pocock](https://github.com/mattpocock/skills), copied here | 4 | builders. `prototype` also frontend, `writing-for-agents` also data and writing; `grilling` has no worker card (the `loop-me` skill runs it) |
-| [ECC](https://github.com/affaan-m/everything-claude-code), copied here | 1 | `database-migrations` (builders) |
+| [ECC](https://github.com/affaan-m/ECC), copied here | 1 | `database-migrations` (builders) |
 | [superpowers](https://github.com/obra/superpowers), four skills copied here | 4 | `brainstorming` (main chat), `test-driven-development`, `writing-plans`, `verification-before-completion` |
 | [Trail of Bits](https://github.com/trailofbits/skills) | 4 | `security-worker`: diff review, Semgrep, CodeQL, SARIF parsing |
 | [Anthropic](https://github.com/anthropics/claude-plugins-official) | 1 | `frontend-design` |

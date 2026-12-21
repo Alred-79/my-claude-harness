@@ -37,4 +37,4 @@ Built (commits 7d55b3a..c0f1f3e, local, not pushed). Agreed 2026-12-20.
 - Effort per agent: Opus workers at medium through the global modelSettings. Orchestrator, review-worker, security-worker and adversarial-verifier have `effort: high` in their frontmatter. Sonnet stays high.
 
 ## Open
-- Stale wording still to fix: docs/HARNESS.md:49 omits the changed-list reviewers get; routing.md dropped "well trodden"; docs/ACCURACY.md:120-121 old round wording; docs/assets/flow-light.svg and flow-dark.svg say "loops review until clean"; orchestrator hook text is at 9,989 of 10,000 characters.
+- Stale wording still to fix: docs/HARNESS.md:49 omits the changed-list reviewers get; routing.md dropped "well trodden"; docs/ACCURACY.md:120-121 old round wording; orchestrator hook text is at 9,989 of 10,000 characters.

@@ -8,7 +8,7 @@ Copied unchanged from their authors, except where noted below. Each folder carri
 | `prototype` | github.com/mattpocock/skills | skills/engineering/prototype | 8497ce4 | MIT, Matt Pocock |
 | `writing-for-agents` | github.com/mattpocock/skills | skills/productivity/writing-for-agents | 8497ce4 | MIT, Matt Pocock |
 | `grilling` | github.com/mattpocock/skills | skills/productivity/grilling | 49dd158 (v1.3.1) | MIT, Matt Pocock |
-| `database-migrations` | github.com/affaan-m/everything-claude-code | skills/database-migrations | 4adeee6 | MIT, Affaan Mustafa |
+| `database-migrations` | github.com/affaan-m/ECC | skills/database-migrations | 4adeee6 | MIT, Affaan Mustafa |
 | `brainstorming` | github.com/obra/superpowers | skills/brainstorming | 22f0b46 (v7.0.2) | MIT, Jesse Vincent |
 | `test-driven-development` | github.com/obra/superpowers | skills/test-driven-development | 22f0b46 (v7.0.2) | MIT, Jesse Vincent |
 | `verification-before-completion` | github.com/obra/superpowers | skills/verification-before-completion | 22f0b46 (v7.0.2) | MIT, Jesse Vincent |

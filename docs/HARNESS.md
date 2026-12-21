@@ -181,7 +181,7 @@ Not caught: your own edits outside Claude Code; writes the command does not show
 |---|---|---|
 | The 14 skills, agents, harness scripts | This repo | MIT |
 | `codebase-design`, `prototype`, `writing-for-agents`, `grilling` | Copied into `skills/third-party/` from mattpocock/skills. `grilling` is unchanged and has no worker card: the installed `loop-me` skill runs `/grilling`, and only the main chat gets its description | MIT |
-| `database-migrations` | Copied into `skills/third-party/` from affaan-m/everything-claude-code | MIT |
+| `database-migrations` | Copied into `skills/third-party/` from affaan-m/ECC | MIT |
 | `brainstorming`, `test-driven-development`, `verification-before-completion`, `writing-plans` | Copied into `skills/third-party/` from obra/superpowers (commit and edits in `skills/third-party/README.md`), with its LICENSE | MIT |
 | frontend-design, playwright, context7 | anthropics/claude-plugins-official | Apache-2.0 (marketplace); see each plugin |
 | differential-review, static-analysis (semgrep, codeql, sarif-parsing) | trailofbits/skills | CC-BY-SA-4.0 |
@@ -196,7 +196,6 @@ Not caught: your own edits outside Claude Code; writes the command does not show
 - understand-anything, ui-ux-pro-max, warp, ralph-loop, conductor: not needed by any worker, or only useful in one terminal or workflow. understand-anything, ralph-loop and code-review are turned off in the author's install, and the installer does not list ralph-loop or code-review. taste-skill and gsap-skills are off too, but `frontend-worker` reads their copies in `skill-library/`.
 - The six claude-design-skillstack packs (react-three-fiber, threejs-webgl, lightweight-3d-effects, animated-component-libraries, web3d-integration-patterns, modern-web-design): turned off in the author's install, since the harness's own `frontend-worker` and `3d-ui-optimizer` cover 3D and motion.
 - Account-synced skills (deep-research, docx, pptx, xlsx, pdf, browser and computer use): they come with a claude.ai account, not from a public source.
-- Career and resume skills: not part of a coding harness.
 
 ### Optional companions with an unconfirmed source
 

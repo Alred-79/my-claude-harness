@@ -20,7 +20,7 @@ fetches and places the chosen skills after confirmation, defaulting to project s
 ## Honest positioning (this is the rigorous version, not the first)
 
 An adversarial review corrected the original "nobody does this" claim. A live incumbent,
-`affaan-m/everything-claude-code/skill-scout`, already searches local + marketplace +
+`affaan-m/ECC/skill-scout`, already searches local + marketplace +
 GitHub + web, ranks by relevance and trust, and reads external `SKILL.md` files for shell
 and credential patterns before installing, with project-default scope. A second, OneWave-AI
 `scout`, is adjacent. So the delta is narrower than novelty. skill-sourcer's real

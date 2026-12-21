@@ -19,6 +19,6 @@ Where the work stands; finished work is taken out.
 - Pushing the local commits to GitHub waits for the owner's word.
 - The guard's state files (project.py, route.py, install.py) use fixed `.tmp` names; leaning fix in a separate small change.
 - ralph-loop and code-review plugins are off in the author's install (owner's call); the installer does not list them.
-- The explainer (private, final version 1797877489-83f7) describes the ed16c43 snapshot. Out of date at HEAD: save shows a list first, no wrap-up on save turns, claude.ai Vercel blocked (start about 39.2k), orchestrator builds only from an Agreed spec. Rebuild it or keep it as a dated snapshot; leaning keep.
+- The explainer (private) describes the ed16c43 snapshot. Out of date at HEAD: save shows a list first, no wrap-up on save turns, claude.ai Vercel blocked (start about 39.2k), orchestrator builds only from an Agreed spec. Rebuild it or keep it as a dated snapshot; leaning keep.
 - context7 shows "Needs authentication"; the user must fix it in /mcp.
 - Notes check flags orphan specs/save-flow.md, specs/explain-changes.md, specs/cost-optimizer.md; leaning link them from PROJECT.md or HARNESS.md in a later save.
