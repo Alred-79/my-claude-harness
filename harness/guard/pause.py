@@ -2,7 +2,7 @@
 """/pause and /unpause: hold every subagent in every chat at its next tool call, and let them go again.
 
 One flag file, state/hold.json ({"since": <epoch>}), for every chat on the machine. route.py answers the typed
-commands (pause() and unpause()) and refuses a main chat's new agents while it is set. As a PreToolUse hook on every
+commands (pause() and unpause(); the command line has --unpause only, so no command pauses) and refuses a main chat's new agents while it is set. As a PreToolUse hook on every
 tool, this script waits while the flag is set, reading it every POLL seconds, when the call comes from a subagent (the
 hook input has an agent_id); a main chat returns at once. A pause lapses after LAPSE, inside the hook's timeout.
 Everything fails open: a missing, unreadable or corrupt flag, or any error, holds nothing. Spec: docs/specs/pause.md."""
@@ -35,23 +35,32 @@ def since(now=None, state=None):
 def forges(tool, args):
     """Whether a tool call from an agent would set or clear the pause in the user's place (route.py refuses it).
 
-    Bash: a command that runs this script with --pause or --unpause, imports it, or names the flag file. Reading stays free:
-    one grep or one git commit -m passes, as in burst.forges_heavy. Other tools: a write aimed at the flag file. It stops the
-    shortcuts, not a program written to get around it: anything that runs as the user can write the file. A typed command or a
-    skill's ! injection is not a tool call, and a terminal has no hook in front of it, so none of them reach this."""
+    The first defence is that no command line pauses: only route.py, on a typed /pause, sets the flag. This is the second layer,
+    for code that sets it anyway. Bash: a command that runs this script with --unpause, runs or imports the module (`-m pause`,
+    `import pause`, `__import__`, importlib) or names the flag file. Reading stays free: one grep or one git commit -m passes, as
+    in burst.forges_heavy. Other tools: a write aimed at the flag file, in any letter case, under any argument whose name ends in
+    path. It stops the ordinary ways, not a program written to get around it: anything that runs as the user can write the file."""
     if not isinstance(args, dict):
         return False
     if tool == 'Bash':
         command = str(args.get('command'))
         sys.path.insert(0, HERE)
         import burst
-        return bool((re.search(r'\bhold\.json\b', command) or re.search(r'\b(?:import|from)\s+pause\b', command)
+        word = r'\bpause\b'
+        return bool((re.search(r'\bhold\.json\b', command, re.I) or re.search(r'\b(?:import|from)\s+pause\b', command)
+                     or re.search(r'-m\s*pause\b', command)
+                     or (re.search(r'__import__|importlib|import_module', command) and re.search(word, command))
                      or (re.search(r'\bpause\.py\b', command) and re.search(r'--(?:un)?pause\b', command)))
                     and not burst.PLAIN.fullmatch(command))
     if tool in ('Read', 'Grep', 'Glob'):
         return False
-    return any(isinstance(args.get(k), str) and os.path.basename(os.path.realpath(os.path.expanduser(args[k]))) == 'hold.json'
-               for k in ('file_path', 'notebook_path', 'path'))
+    flag = os.path.realpath(flag_path()).casefold()   # macOS: HOLD.JSON is hold.json
+    for key, value in args.items():
+        if isinstance(key, str) and key.lower().endswith('path') and isinstance(value, str):
+            real = os.path.realpath(os.path.expanduser(value)).casefold()
+            if real == flag or os.path.basename(real) == 'hold.json':
+                return True
+    return False
 
 
 def plural(n, word):
@@ -157,10 +166,11 @@ def hold(hook, state=None, sleep=time.sleep, clock=time.time):
 
 if __name__ == '__main__':
     try:
-        if sys.argv[1:] == ['--pause']:
-            print(pause())
-        elif sys.argv[1:] == ['--unpause']:
+        if sys.argv[1:] == ['--unpause']:   # a terminal's way out; no command line pauses, only a typed /pause
             print(unpause())
+        elif sys.argv[1:]:
+            print('Usage: pause.py --unpause. Pausing is done by typing /pause in a chat.')
+            sys.exit(2)
         else:
             hook = json.load(sys.stdin)
             if isinstance(hook, dict):

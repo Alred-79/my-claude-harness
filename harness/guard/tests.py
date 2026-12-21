@@ -4085,11 +4085,15 @@ class Installer(unittest.TestCase):
     def test_pause_is_installed_with_its_commands_and_a_hook_that_outlasts_it(self):
         self.assertEqual(self.install('--skip-plugins').returncode, 0)
         self.assertTrue(os.path.exists(os.path.join(self.cfg, 'harness', 'guard', 'pause.py')))
-        for name, arg in (('pause', '--pause'), ('unpause', '--unpause')):
+        for name in ('pause', 'unpause'):
             with open(os.path.join(self.cfg, 'skills', name, 'SKILL.md')) as f:
                 text = f.read()
             self.assertIn('disable-model-invocation: true', text)
-            self.assertIn('${CLAUDE_SKILL_DIR}/../../harness/guard/pause.py" ' + arg, text)
+            if name == 'pause':   # nothing a model or a skill load can run sets the flag
+                self.assertNotIn('!`', text)
+                self.assertNotIn('pause.py', text)
+            else:
+                self.assertIn('${CLAUDE_SKILL_DIR}/../../harness/guard/pause.py" --unpause', text)
         groups = self.settings_now()['hooks']['PreToolUse']
         held = [(g['matcher'], h) for g in groups for h in g['hooks'] if 'pause.py' in h['command']]
         self.assertEqual([m for m, _ in held], ['*'])
@@ -4657,13 +4661,20 @@ class Pause(unittest.TestCase):
         self.assertIn('/unpause', out)
         self.assertEqual(pause.since(now=self.now), self.now - 300)
 
-    def test_the_skill_fallback_runs_the_same_script(self):
+    def test_the_script_clears_from_a_terminal_but_no_command_line_pauses(self):
         env = dict(os.environ, CLAUDE_GUARD_STATE=self.state)
-        for arg, want in (('--pause', 'Paused 0 agents in 0 chats. ' + self.HOW),
-                          ('--unpause', 'Resumed 0 agents in 0 chats (paused 0 min).')):
-            done = subprocess.run([sys.executable, os.path.join(HERE, 'pause.py'), arg], env=env, cwd=TMP, capture_output=True,
-                                  text=True, timeout=20)
-            self.assertEqual((done.returncode, done.stdout.strip(), done.stderr), (0, want, ''), arg)
+
+        def run(*args):
+            return subprocess.run([sys.executable, os.path.join(HERE, 'pause.py'), *args], env=env, cwd=TMP, capture_output=True,
+                                  text=True, timeout=20, input='')
+        pause.pause()
+        done = run('--unpause')
+        self.assertEqual((done.returncode, done.stdout.strip(), done.stderr), (0, 'Resumed 0 agents in 0 chats (paused 0 min).', ''))
+        for args in (('--pause',), ('-m', 'pause'), ('--pause', '--unpause')):
+            done = run(*args)
+            self.assertNotEqual(done.returncode, 0, args)
+            self.assertIsNone(pause.since(), args)
+            self.assertFalse(os.path.exists(pause.flag_path(self.state)), args)
 
     # R2
     def test_a_subagent_waits_at_its_next_tool_call_until_the_flag_clears(self):
@@ -4833,12 +4844,26 @@ class Pause(unittest.TestCase):
         flag = os.path.expanduser('~/.claude/harness/guard/state/hold.json')
         for command in (f'python3 {script} --pause', f'python3 "{script}" --unpause', f'cd /x && python3 pause.py --pause',
                         f'echo \'{{"since": 1}}\' > {flag}', f'rm -f {flag}', f'python3 -c "import pause; pause.pause()"',
-                        f'cat <<EOF > {flag}\n{{}}\nEOF'):
+                        f'cat <<EOF > {flag}\n{{}}\nEOF',
+                        'cd harness/guard && python3 -m pause --pause', 'python3 -m  pause', 'PYTHONPATH=/x python3 -m pause --pause',
+                        'python3 -c "__import__(\'pause\').pause()"', 'python3 -c "import importlib; importlib.import_module(\'pause\')"',
+                        'python3 -c "from pause import pause; pause()"', 'echo {} > state/HOLD.JSON',
+                        'cp x $STATE/Hold.Json'):
             self.assertTrue(self.refused_for_hold(self.agent_pre('Bash', command=command)), command)
         for tool, key in (('Write', 'file_path'), ('Edit', 'file_path'), ('MultiEdit', 'file_path'),
                           ('NotebookEdit', 'notebook_path')):
             for path in (flag, os.path.join(self.state, 'hold.json'), os.path.join(self.state, '..', 'state', 'hold.json')):
                 self.assertTrue(self.refused_for_hold(self.agent_pre(tool, **{key: path})), (tool, path))
+
+    def test_the_flag_is_the_same_file_in_any_letter_case_and_under_any_path_key(self):
+        upper = os.path.join(self.state, 'HOLD.JSON')
+        for args in ({'file_path': upper}, {'file_path': os.path.join(self.state.upper(), 'Hold.Json')},
+                     {'target_path': pause.flag_path(self.state)}, {'filePath': upper}, {'new_path': upper},
+                     {'path': upper}, {'notebook_path': upper}):
+            self.assertTrue(self.refused_for_hold(self.agent_pre('Write', **args)), args)
+        for args in ({'file_path': os.path.join(self.state, 'other.json')}, {'content': upper}, {'target_path': 5},
+                     {'file_path': os.path.join(self.state, 'hold.json.bak')}):
+            self.assertIsNone(self.agent_pre('Write', **args), args)
 
     def test_the_refusal_leaves_the_user_paths_and_ordinary_work_alone(self):
         self.assertIsNone(self.agent_pre('Bash', command='git add harness/guard/pause.py && git status'))   # develop pause.py

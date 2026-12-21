@@ -6,6 +6,4 @@ disable-model-invocation: true
 
 # pause
 
-The line below was printed by a script that has already paused the agents. Reply with it exactly as it is and add nothing. Start no agent and call no tool until the user types /unpause.
-
-!`python3 "${CLAUDE_SKILL_DIR}/../../harness/guard/pause.py" --pause`
+Typing /pause is answered by the harness hook (route.py, UserPromptSubmit) before this skill loads, so the prompt never reaches the model. This skill only makes the command exist. It runs nothing: no command line pauses, so an agent has no ordinary way to set the flag. If you are reading this, the hook did not run, so nothing is paused. Say so, and start no agent. /unpause lets the agents go.
