@@ -193,7 +193,7 @@ Not caught: your own edits outside Claude Code; writes the command does not show
 - superpowers' `dispatching-parallel-agents`: the orchestrator does this job.
 - insecure-defaults, supply-chain-risk-auditor, sharp-edges and agentic-actions-auditor (Trail of Bits): three short checks in `agents/security-worker.md` ask about unsafe defaults, vulnerable dependencies and outside text reaching an agent in CI. No check replaces sharp-edges (APIs that are easy to misuse), and it is turned off in the author's install.
 - fp-check (Trail of Bits): its Stop and SubagentStop hooks run a model check on every stop of every session; turned off in the author's install.
-- understand-anything, taste-skill, gsap-skills, ui-ux-pro-max, warp, ralph-loop, conductor: not needed by any worker, or only useful in one terminal or workflow. understand-anything is turned off in the author's install.
+- understand-anything, taste-skill, gsap-skills, ui-ux-pro-max, warp, ralph-loop, conductor: not needed by any worker, or only useful in one terminal or workflow. understand-anything, ralph-loop and code-review are turned off in the author's install.
 - The six claude-design-skillstack packs (react-three-fiber, threejs-webgl, lightweight-3d-effects, animated-component-libraries, web3d-integration-patterns, modern-web-design): turned off in the author's install, since the harness's own `frontend-worker` and `3d-ui-optimizer` cover 3D and motion.
 - Account-synced skills (deep-research, docx, pptx, xlsx, pdf, browser and computer use): they come with a claude.ai account, not from a public source.
 - Career and resume skills: not part of a coding harness.

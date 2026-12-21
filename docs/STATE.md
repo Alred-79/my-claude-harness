@@ -24,6 +24,6 @@ Where the work stands; finished work is taken out.
 - When to push the local commits to GitHub; leaning only on the owner's word.
 - The guard's state files (project.py, route.py, install.py) still use fixed `.tmp` names, the pattern just fixed in the notes writer; leaning fix in a separate small change.
 - Speed research and a check of github.com/anthropics/rattle are running.
-- Keep or turn off ralph-loop and code-review (4 command entries in the main chat)? No leaning; the owner decides.
+- ralph-loop and code-review plugins: turned off in the author's install (2026-12-21, owner's call); the installer does not list them, so a new install starts without them.
 - Raise the 10,000-character hook limit so Apps: briefs can carry the file-skill pointer? Leaning: leave it.
 - frontend-worker, security-worker and review-worker library pointers don't say paths are relative to the skill folder; leaning: a small fix later.
