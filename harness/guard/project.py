@@ -8,7 +8,8 @@ Hook (JSON on stdin):
                  other compaction goes on; its summary carries what is not saved yet.
 Commands for the save worker. ROOT is any folder in the project, or the draft folder itself:
   --draft ROOT NAME...        copies of these files (such as docs/STATE.md) to edit; run again, it keeps the edits
-  --ready ROOT HEADLINE       checks the copies and list.md, seals both and prints the list to show
+  --ready ROOT HEADLINE       checks the copies and list.md, seals both and prints the list to show, then any note warnings
+                              (a path or option that is gone, a broken [[link]], an orphan note, an ADR not marked superseded)
   --apply ROOT                puts the sealed copies in place and commits those files and nothing else; never pushes
   --discard ROOT              the user turned the list down
   --progress ROOT SPEC TEXT   sets an Agreed spec's line under Progress in docs/STATE.md; it does not commit
@@ -36,10 +37,19 @@ MARKERS = {'docs/PROJECT.md': 'What is true now; anything reversed is taken out.
 LIMITS = {'docs/PROJECT.md': 6000, 'docs/STATE.md': 2500}
 LATER = 'Not agreed work. Do not build or design for these.'
 LATER_MAX = 7
+COMMANDS = ('--draft', '--ready', '--apply', '--discard', '--progress', '--trust')
 STALE_COMMITS = 10  # commits outside docs/ since STATE.md was last committed; one task often takes several
 LIST_MAX, SHOWN_MAX = 2500, 9000  # characters: what the worker writes, and with the lines added below it
 
 LINK = re.compile(r'\]\(([^)\s]+)\)|(?<![\w/.(-])((?:docs/)?(?:specs|notes|decisions|ideas|plans)/[^\s)\]`]+?\.md)\b')
+WIKILINK = re.compile(r'\[\[([^\]|#\n]+)(?:#[^\]|\n]*)?(?:\|[^\]\n]*)?\]\]')
+# Bounded, and starting only where a word starts, so a long token costs linear time.
+TICKED = re.compile(r'`([^`\s/]{1,200}/[^`\s]{0,300}\.\w{1,40})`')  # a path in code font
+SCRIPT_FLAG = re.compile(r'(?<![\w./-])([\w./-]{1,300}\.(?:py|sh|js|mjs))\s+(--[a-z][\w-]*)')
+SUPERSEDED = re.compile(r'(?im)^[\s>*_-]*superseded\b[^\n]*\bby\b')
+NOT_NOTES = ('docs/plans/', 'docs/work/', 'docs/HISTORY.md')  # never scanned, and never need a link
+NOTE_DIRS = tuple(f'docs/{d}/' for d in ('specs', 'notes', 'decisions', 'ideas'))
+WARNED_MAX = 10
 # A credit in the headline: a trailer such as Co-Authored-By, or a tool's signature.
 CREDIT = re.compile(r'\bco-?authored[- ]by\b|\b(?:signed-off|assisted|generated|written|made)-by\s*:|'
                     r'\b(?:generated|written|made|created) (?:with|by) \[?claude\b|\U0001F916', re.I)
@@ -515,6 +525,96 @@ def unchecked(base, new):
     return [n for n in old if old[n] != now.get(n) and any(re.search(rf'\b{n}\b', line) for line in kept)]
 
 
+def doc_texts(root, files):
+    """Every docs/ note as it stands, with the save's files laid over: {name: text}, without plans, working files and HISTORY."""
+    found = {}
+    for path in glob.glob(os.path.join(glob.escape(root), 'docs', '**', '*.md'), recursive=True):
+        found[os.path.relpath(path, root)] = raw(root, os.path.relpath(path, root)) or ''
+    found.update((name, text) for name, text in files.items() if name.startswith('docs/'))
+    return {name: text for name, text in found.items() if text is not None and not name.startswith(NOT_NOTES)}
+
+
+def reached(name, text):
+    """Where a note's links and wikilinks lead: (paths from the project root it could mean, note names in [[ ]])."""
+    paths = set()
+    for target, bare_path in LINK.findall(text):
+        target = (target or bare_path).split('#')[0]
+        if target and not re.match(r'[a-zA-Z][\w+.-]*:|/|#', target):
+            paths |= {os.path.normpath(os.path.join(os.path.dirname(name), target)), os.path.normpath(os.path.join('docs', target)),
+                      os.path.normpath(target)}
+    return paths, [w.strip() for w in WIKILINK.findall(text)]
+
+
+def wiki_target(docs, word):
+    """The doc a [[word]] means: its path from docs/ or its file name, with or without .md."""
+    word = re.sub(r'\.md$', '', word.strip().casefold())
+    return [n for n in docs if re.sub(r'\.md$', '', n[len('docs/'):].casefold()) == word or
+            re.sub(r'\.md$', '', os.path.basename(n).casefold()) == word]
+
+
+def scripts_in(root):
+    """{file name: [paths]} of the scripts in the project."""
+    found = {}
+    for here, dirs, names in os.walk(root):
+        dirs[:] = [d for d in dirs if d not in ('.git', 'node_modules', '.venv', '__pycache__', 'work')]
+        for n in names:
+            if n.endswith(('.py', '.sh', '.js', '.mjs')):
+                found.setdefault(n, []).append(os.path.join(here, n))
+    return found
+
+
+def note_warnings(root, docs):
+    """What looks wrong in the notes: a file path or script option that is gone, a [[link]] no note answers to, a note nothing
+    links to. `docs` is {name: text}. These are guesses, so the caller warns and never refuses."""
+    found, scripts, linked = [], None, set()
+    notes = {n: t for n, t in docs.items() if n in LIMITS or n.startswith(NOTE_DIRS)}
+    wikis = []
+    for name, text in docs.items():
+        paths, words_ = reached(name, text)
+        linked |= paths - {name}
+        wikis += [(name, w) for w in words_]
+    for source, word in wikis:
+        linked |= set(wiki_target(docs, word)) - {source}
+    for name, text in notes.items():
+        for ref in dict.fromkeys(TICKED.findall(text) + [(t or b).split('#')[0] for t, b in LINK.findall(text)]):
+            ref = ref[2:] if ref.startswith('./') else ref
+            if not ref or re.search(r'[<>*{}$~:]', ref) or ref.startswith(('/', 'docs/work/')):
+                continue
+            exists = any(os.path.exists(os.path.join(root, p, ref)) for p in ('', 'docs', os.path.dirname(name)))
+            if not exists and any(os.path.isdir(os.path.join(root, p, ref.split('/')[0])) for p in ('', 'docs')):
+                found.append(f'{name} names {ref}, which does not exist')
+        for script, flag in dict.fromkeys(SCRIPT_FLAG.findall(text)):
+            scripts = scripts or scripts_in(root)
+            direct = os.path.join(root, script)
+            hits = [direct] if os.path.isfile(direct) else scripts.get(os.path.basename(script), [])
+            try:
+                gone = len(hits) == 1 and not re.search(r'(?<![\w-])' + re.escape(flag) + r'(?![\w-])', read(hits[0]))
+            except OSError:  # a dangling link or a script it may not read: no guess
+                continue
+            if gone:
+                found.append(f'{name} runs {script} {flag}, but {script} has no such option')
+        for word in dict.fromkeys(w.strip() for w in WIKILINK.findall(text)):
+            if not wiki_target(docs, word):
+                found.append(f'{name} links [[{word}]], which no note is called')
+    found += [f'{name} is linked from no other note, so nothing leads a reader to it'
+              for name in notes if name.startswith(NOTE_DIRS) and name not in linked]
+    return found
+
+
+def reversed_without_adr_line(docs, removed):
+    """A decision line this save takes out that links an ADR in docs/decisions/, when that ADR does not say it was superseded."""
+    found = []
+    for source, old in removed:
+        if REQUIREMENT.match(old) or any(d.startswith(f'{choice(old)} ') for d in (words(i) + ' ' for i in items(docs.get(source)))):
+            continue  # a requirement, or the choice stands and only its reason changed
+        for target, bare_path in LINK.findall(old):
+            adr = os.path.normpath(os.path.join('docs', (target or bare_path).split('#')[0]))
+            text = docs.get(adr)
+            if adr.startswith('docs/decisions/') and text is not None and not SUPERSEDED.search(text):
+                found.append(f'{adr} has no "Superseded <date> by <new choice>." line, but {source} no longer holds the decision it records')
+    return found
+
+
 # ---- the save worker's commands
 def status_of(root, name):
     if not os.path.exists(os.path.join(root, name)):
@@ -569,6 +669,15 @@ def draft(start, names):
     return 0, lines
 
 
+def note_check(root, files, removed):
+    """Warnings this save brings to the notes, each worded as a line: what is wrong after it that was not before."""
+    now = doc_texts(root, {name: f['new'] for name, f in files.items()})
+    before = set(note_warnings(root, doc_texts(root, {})))
+    found = [w for w in note_warnings(root, now) if w not in before] + reversed_without_adr_line(now, removed)
+    found = list(dict.fromkeys(found))
+    return [f'- {w}' for w in found[:WARNED_MAX]] + ([f'- and {len(found) - WARNED_MAX} more'] if len(found) > WARNED_MAX else [])
+
+
 def ready(start, headline):
     root = project_root(start)
     headline = (headline.strip().split('\n') or [''])[0].strip()
@@ -598,6 +707,10 @@ def ready(start, headline):
             problems.append('list.md needs numbered items (`1. `), each number once')
         if len(own) > LIST_MAX:
             problems.append(f'list.md is {len(own):,} characters, {len(own) - LIST_MAX:,} over its limit of {LIST_MAX:,}')
+        try:
+            warnings = note_check(root, files, removed)
+        except Exception as e:  # a warning never stops the save
+            warnings = [f'- the note checks did not run: {e}']
         final = own + (f'\n\n{ADDED}' + ''.join(f'\n- {name}: {d}' for name, d in added) if added else '')
         if removed:  # already in the notes, so each may be cut to fit
             cut = max(40, min(400, (SHOWN_MAX - len(final) - 40) // len(removed) - max(len(name) for name, _ in removed) - 8))
@@ -610,7 +723,7 @@ def ready(start, headline):
             put(root, draft_name(rec, f'new/{name}'), f['new'])
         rec.update(files=files, headline=headline, own=own, list=final, sealed=time.time(), others=others(root, rec))
         keep(rec)
-    return 0, [final]
+    return 0, [final] + (['', 'Note warnings (not part of the list; fix what this save caused, return the rest):'] + warnings if warnings else [])
 
 
 def no_commit(root):
@@ -856,10 +969,14 @@ def command(args):
 
 
 def main(args):
-    if args and args[0] in ('--draft', '--ready', '--apply', '--discard', '--progress', '--trust'):
+    if args and args[0] in COMMANDS:
         code, lines = command(args)
         print('\n'.join(lines))
         return code
+    if args not in ([], ['--waiting']):  # an old or mistyped command must not fall through to the hook, which waits on stdin for its JSON
+        unknown = [a for a in args if a != '--waiting']
+        print(f'unknown option {unknown[0]}; commands: {", ".join(COMMANDS)}', file=sys.stderr)
+        return 2
     try:
         data = json.load(sys.stdin)
         if data.get('hook_event_name') == 'PreCompact':

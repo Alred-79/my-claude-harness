@@ -2693,6 +2693,28 @@ class ProjectCase(unittest.TestCase):
 
 
 class Project(ProjectCase):
+    def test_an_unknown_option_is_refused_and_never_waits_for_a_hook_message(self):
+        """--check went when the save flow was rebuilt; it fell through to the hook, which waits on stdin for JSON."""
+        for flag in ('--check', '--before', '--commit', '--nonsense', '-x', 'check'):
+            p = subprocess.Popen([sys.executable, project.__file__, flag, self.root], stdin=subprocess.PIPE,
+                                 stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)  # stdin stays open, as in a terminal
+            try:
+                p.wait(timeout=10)  # not communicate(), which would close stdin and so end the wait
+            except subprocess.TimeoutExpired:
+                p.kill()
+                p.wait()
+                self.fail(f'{flag} waits for input')
+            finally:
+                out, err = p.stdout.read(), p.stderr.read()
+                p.stdin.close(), p.stdout.close(), p.stderr.close()
+            self.assertEqual((p.returncode, out), (2, ''))
+            self.assertIn(f'unknown option {flag}', err)
+            self.assertIn('--ready', err)  # names what exists
+        for args in ([], ['--waiting']):  # how the hooks call it: the JSON comes on stdin
+            r = subprocess.run([sys.executable, project.__file__, *args], input=json.dumps({'hook_event_name': 'SessionStart',
+                               'source': 'startup', 'cwd': self.root, 'session_id': 'S1'}), capture_output=True, text=True)
+            self.assertEqual((r.returncode, r.stderr), (0, ''), args)
+
     def test_both_files_load_from_the_git_root_and_history_never_does(self):
         self.assertIsNone(self.added())
         self.repo()
@@ -2909,7 +2931,8 @@ class Save(ProjectCase):
         self.assertEqual(self.lines[1:], ['clean\tdocs/PROJECT.md', 'new\tdocs/specs/login.md'])
         self.edit(at, 'docs/PROJECT.md', lambda t: t.replace('## Later', '- Add a login. Why: asked.\n\n## Later'))
         self.edit(at, 'docs/specs/login.md', SPEC)
-        shown = self.ready('1. Add a login. Why: asked.', 'Add a login')
+        shown, warned = self.ready('1. Add a login. Why: asked.', 'Add a login').split('\n\nNote warnings', 1)  # nothing links the new spec
+        self.assertIn('docs/specs/login.md is linked from no other note', warned)
         self.assertEqual(shown, '1. Add a login. Why: asked.\n\nAlso saved, not listed above:' + ''.join(
             f'\n- docs/specs/login.md: {line}' for line in re.findall(r'(?m)^- (R\d\. .*)', SPEC))
             + ''.join(f'\n- docs/specs/login.md: {line}' for line in ('# Login', 'Status: Agreed 2026-12-01', '## Requirements',
@@ -3025,6 +3048,116 @@ class Save(ProjectCase):
         at = self.draft('docs/specs/login.md')
         self.edit(at, 'docs/specs/login.md', lambda t: t + 'More.\n')
         self.ready('1. x')
+
+    # ---- note checks: warnings under the list, never a refusal
+    def warned(self, items='1. x'):
+        """What --ready prints below the list."""
+        out = self.ready(items)
+        return out.split('Note warnings', 1)[1] if 'Note warnings' in out else ''
+
+    def test_a_note_naming_a_file_or_flag_that_is_gone_is_warned_about(self):
+        self.repo()
+        self.put('harness/tool.py', "ARGS = ('--go',)\n")
+        self.git('add', 'harness'), self.git('commit', '-qm', 'tool')
+        self.notes()
+        at = self.draft('docs/STATE.md')
+        self.edit(at, 'docs/STATE.md', lambda t: t + '- Fix `harness/tool.py`, run `harness/tool.py --go`.\n')
+        self.assertEqual(self.warned(), '')  # all there
+        self.cli('--discard', self.root)
+        at = self.draft('docs/STATE.md')
+        self.edit(at, 'docs/STATE.md', lambda t: t + '- Fix `harness/gone.py` and `harness/old/more.md`, run `harness/tool.py --check`, or `tool.py --go`.\n')
+        warned = self.warned()
+        self.assertIn('docs/STATE.md names harness/gone.py, which does not exist', warned)
+        self.assertIn('docs/STATE.md names harness/old/more.md, which does not exist', warned)
+        self.assertIn('docs/STATE.md runs harness/tool.py --check, but harness/tool.py has no such option', warned)
+        self.assertNotIn('tool.py --go', warned)
+        self.assertTrue(self.apply().startswith('Saved'))  # a warning does not stop the save
+
+    def test_an_unreadable_script_or_a_longer_flag_never_stops_the_save(self):
+        self.repo()
+        self.put('harness/tool.py', "ARGS = ('--go-now',)\n")
+        os.symlink(os.path.join(self.root, 'nowhere.py'), os.path.join(self.root, 'harness', 'dead.py'))
+        os.chmod(self.put('harness/shut.py', "ARGS = ('--go',)\n"), 0)
+        self.addCleanup(os.chmod, os.path.join(self.root, 'harness', 'shut.py'), 0o644)
+        self.git('add', 'harness/tool.py'), self.git('commit', '-qm', 'tool')
+        self.notes()
+        at = self.draft('docs/STATE.md')
+        self.edit(at, 'docs/STATE.md', lambda t: t + '- Run `tool.py --go`, `dead.py --go` and `shut.py --go`.\n')
+        warned = self.warned()  # exits 0 although two scripts cannot be read
+        self.assertIn('docs/STATE.md runs tool.py --go, but tool.py has no such option', warned)  # --go-now is another flag
+        self.assertTrue(self.apply().startswith('Saved'))
+
+    def test_a_long_token_in_a_note_does_not_slow_the_checks(self):
+        self.repo()
+        self.notes()
+        self.put('docs/specs/big.md', '# Big\n\nStatus: Draft\n\n`' + 'a/' * 50000 + '\n\n' + 'a.py' * 25000 + '\n')
+        self.commit('big')
+        at = self.draft('docs/STATE.md')
+        self.edit(at, 'docs/STATE.md', lambda t: t + '- Next thing.\n')
+        began = time.time()
+        self.warned()
+        self.assertLess(time.time() - began, 5)
+
+    def test_a_stale_reference_already_in_the_notes_is_not_blamed_on_this_save(self):
+        self.repo()
+        self.notes()
+        self.doc('STATE.md', '## Now\n- The entry form, see `harness/gone.py`.')
+        self.commit('old')
+        at = self.draft('docs/STATE.md')
+        self.edit(at, 'docs/STATE.md', lambda t: t + '- Next thing.\n')
+        self.assertEqual(self.warned(), '')
+
+    def test_broken_wikilinks_and_orphan_notes_are_warned_about(self):
+        self.repo()
+        self.notes(spec='# Login\n\nStatus: Draft\n\nSee [[nowhere]].\n')
+        self.put('docs/specs/other.md', '# Other\n\nStatus: Draft\n')
+        self.commit('more')
+        at = self.draft('docs/STATE.md', 'docs/specs/login.md', 'docs/specs/linked.md', 'docs/specs/lone.md', 'docs/plans/p.md', 'docs/HISTORY.md')
+        self.edit(at, 'docs/STATE.md', lambda t: t + '- See [[login]] and [[linked|the linked one]] and [[ghost#heading]].\n')
+        self.edit(at, 'docs/specs/login.md', lambda t: t + 'Also [[other]].\n')
+        self.put(os.path.join(at, 'new', 'docs/specs/linked.md'), '# Linked\n\nStatus: Draft\n')
+        self.put(os.path.join(at, 'new', 'docs/specs/lone.md'), '# Lone\n\nStatus: Draft\n')
+        self.put(os.path.join(at, 'new', 'docs/plans/p.md'), '# Plan\n\nNothing links here, and plans are not notes.\n')
+        self.put(os.path.join(at, 'new', 'docs/HISTORY.md'), f'# History\n\n{project.MARKERS["docs/HISTORY.md"]}\n\n[[lone]] does not count.\n')
+        warned = self.warned()
+        self.assertIn('docs/STATE.md links [[ghost]], which no note is called', warned)
+        self.assertIn('docs/specs/lone.md is linked from no other note', warned)
+        self.assertNotIn('nowhere', warned)  # was broken before this save
+        for fine in ('login.md', 'linked.md', 'other.md', 'docs/plans', 'HISTORY'):
+            self.assertNotIn(f'{fine} is linked', warned)
+        self.assertNotIn('docs/plans/p.md', warned)
+
+    def test_a_save_that_cuts_the_last_link_to_a_note_leaves_it_orphaned(self):
+        self.repo()
+        self.notes(spec='# Login\n\nStatus: Draft\n')
+        self.doc('STATE.md', '## Now\n- The entry form. See specs/login.md.')
+        self.commit('linked')
+        at = self.draft('docs/STATE.md')
+        self.edit(at, 'docs/STATE.md', lambda t: t.replace(' See specs/login.md.', ''))
+        self.assertIn('docs/specs/login.md is linked from no other note', self.warned())
+
+    def test_a_reversed_decision_needs_a_superseded_line_in_its_adr(self):
+        self.repo()
+        self.notes()
+        adr = '# 001 Storage\n\nContext: x.\n\nDecision: SQLite.\n'
+        self.doc('PROJECT.md', f'## Decisions\n- Use SQLite for storage. Why: one user. [more](decisions/001-storage.md) (agreed, 2026-12-01)\n- Keep: yes. (agreed, 2026-12-01)')
+        self.put('docs/decisions/001-storage.md', adr)
+        self.commit('adr')
+        at = self.draft('docs/PROJECT.md', 'docs/decisions/001-storage.md')
+        self.edit(at, 'docs/PROJECT.md', lambda t: t.replace('- Use SQLite for storage. Why: one user. [more](decisions/001-storage.md) (agreed, 2026-12-01)',
+                                                             '- Use Postgres for storage. Why: many users. [more](decisions/001-storage.md) (agreed, 2026-12-21)'))
+        warned = self.warned('1. Use Postgres for storage. Why: many users.')
+        self.assertIn('docs/decisions/001-storage.md has no "Superseded <date> by <new choice>." line', warned)
+        self.cli('--discard', self.root)
+        at = self.draft('docs/PROJECT.md', 'docs/decisions/001-storage.md')
+        self.edit(at, 'docs/PROJECT.md', lambda t: t.replace('- Use SQLite for storage. Why: one user. [more](decisions/001-storage.md) (agreed, 2026-12-01)',
+                                                             '- Use Postgres for storage. Why: many users. [more](decisions/001-storage.md) (agreed, 2026-12-21)'))
+        self.edit(at, 'docs/decisions/001-storage.md', lambda t: t.replace('# 001 Storage\n', '# 001 Storage\n\nSuperseded 2026-12-21 by Postgres for storage.\n'))
+        self.assertEqual(self.warned('1. Use Postgres for storage. Why: many users.'), '')
+        self.cli('--discard', self.root)
+        at = self.draft('docs/PROJECT.md')  # only the reason changes: the choice stands
+        self.edit(at, 'docs/PROJECT.md', lambda t: t.replace('Why: one user.', 'Why: one user, and it is simple.'))
+        self.assertEqual(self.warned('1. Use SQLite for storage. Why: one user, and it is simple.'), '')
 
     def test_ready_checks_the_list_and_the_headline(self):
         self.repo()
