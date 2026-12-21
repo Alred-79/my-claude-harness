@@ -35,25 +35,29 @@ def since(now=None, state=None):
 def forges(tool, args):
     """Whether a tool call from an agent would set or clear the pause in the user's place (route.py refuses it).
 
-    The first defence is that no command line pauses: only route.py, on a typed /pause, sets the flag. This is the second layer,
-    for code that sets it anyway. Bash: a command that runs this script with --unpause, runs or imports the module (`-m pause`,
-    `import pause`, `__import__`, importlib) or names the flag file. Reading stays free: one grep or one git commit -m passes, as
-    in burst.forges_heavy. Other tools: a write aimed at the flag file, in any letter case, under any argument whose name ends in
-    path. It stops the ordinary ways, not a program written to get around it: anything that runs as the user can write the file."""
+    The first defence is that pause.py has no --pause: only route.py, on a typed /pause, sets the flag. This is the second layer.
+    Bash, in any letter case: a command that types /pause or /unpause into the user's hooks (burst.types_command), runs this
+    script with --unpause, runs or imports the module (`-m pause`, `import os, pause`, `__import__`, importlib, runpy) or names
+    the flag file. Reading stays free: one grep or one git commit -m passes, as in burst.forges_heavy. Other tools: a prompt that
+    starts with /pause or /unpause, or a write aimed at the flag file, in any letter case, under any argument whose name ends in
+    path. It refuses the known ways in, not every way: anything that runs as the user can write the file."""
     if not isinstance(args, dict):
         return False
     if tool == 'Bash':
         command = str(args.get('command'))
         sys.path.insert(0, HERE)
         import burst
-        word = r'\bpause\b'
-        return bool((re.search(r'\bhold\.json\b', command, re.I) or re.search(r'\b(?:import|from)\s+pause\b', command)
-                     or re.search(r'-m\s*pause\b', command)
-                     or (re.search(r'__import__|importlib|import_module', command) and re.search(word, command))
-                     or (re.search(r'\bpause\.py\b', command) and re.search(r'--(?:un)?pause\b', command)))
+        def has(pattern):   # any letter case: macOS opens PAUSE.PY as pause.py
+            return re.search(pattern, command, re.I)
+        return bool((burst.types_command(command, '(?:un)?pause') or has(r'\bhold\.json\b')
+                     or has(r'\b(?:import|from)\s+(?:[\w.]+\s*,\s*)*pause\b') or has(r'-m\s*pause\b')
+                     or (has(r'__import__|importlib|import_module|runpy|run_path|run_module') and has(r'\bpause\b'))
+                     or (has(r'\bpause\.py\b') and has(r'--(?:un)?pause\b')))
                     and not burst.PLAIN.fullmatch(command))
     if tool in ('Read', 'Grep', 'Glob'):
         return False
+    if any(k == 'prompt' and isinstance(v, str) and re.match(r'\s*/(?:un)?pause\b', v) for k, v in args.items()):
+        return True   # a subagent told to type it, as burst.forges_heavy refuses /heavy
     flag = os.path.realpath(flag_path()).casefold()   # macOS: HOLD.JSON is hold.json
     for key, value in args.items():
         if isinstance(key, str) and key.lower().endswith('path') and isinstance(value, str):
