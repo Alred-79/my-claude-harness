@@ -234,6 +234,10 @@ def regenerate(cfg, agents):
         if own:
             with open(os.path.join(folder, agent + '.md'), 'w') as f:
                 f.write(own)
+    files = os.path.join(library_dir(cfg), 'anthropic-skills')
+    if os.path.isdir(files):  # for an `Apps:` job's general-purpose agent, which has no agent file of its own
+        with open(os.path.join(folder, 'general-purpose.md'), 'w') as f:
+            f.write(f'- File skills (pdf, docx, xlsx, pptx, docs): {shown(files)}/<name>/SKILL.md. Skip if missing.\n')
     return {s[0] for s in SKILLS} - set(dirs)
 
 

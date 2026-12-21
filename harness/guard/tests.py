@@ -5118,6 +5118,19 @@ class Installer(unittest.TestCase):
         if os.environ.get("SHOW_SIZES"):
             print('\n' + '\n'.join(f'{n:6,}  {a}' for a, n in sorted(sizes.items(), key=lambda x: -x[1])))
 
+    def test_an_apps_worker_is_told_where_the_file_skills_are_when_the_library_has_them(self):
+        sys.path.insert(0, os.path.join(ROOT, 'harness'))
+        import menus
+        cfg = tempfile.mkdtemp(dir=TMP)
+        menus.regenerate(cfg, [])
+        card = os.path.join(cfg, 'harness', 'cards', 'general-purpose.md')
+        self.assertFalse(os.path.exists(card))  # no document skills on this machine
+        os.makedirs(os.path.join(cfg, 'harness', 'skill-library', 'anthropic-skills', 'pdf'))
+        menus.regenerate(cfg, [])
+        with open(card) as f:
+            self.assertEqual(f.read(), '- File skills (pdf, docx, xlsx, pptx, docs): '
+                             f'{menus.shown(cfg)}/harness/skill-library/anthropic-skills/<name>/SKILL.md. Skip if missing.\n')
+
     def test_the_skill_list_in_the_docs_is_current(self):
         sys.path.insert(0, os.path.join(ROOT, 'harness'))
         import skills_doc
