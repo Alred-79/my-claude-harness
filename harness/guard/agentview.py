@@ -9,7 +9,7 @@ import collections, glob, hashlib, json, os, re, shlex, statistics, sys, time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
-import burst, route, usage
+import burst, pause, route, usage
 
 PROJECTS = os.path.join(os.environ.get('CLAUDE_CONFIG_DIR') or os.path.expanduser('~/.claude'), 'projects')
 IDLE = 600            # R2: no activity for this long (seconds)
@@ -301,13 +301,14 @@ def tokens_text(n):
     return str(n) if n < 1000 else f'{n // 1000}k' if n < 1_000_000 else f'{n / 1_000_000:.1f}M'
 
 
-def agents(now, state):
+def agents(now, state, paused=None):
     """One dict per running agent, from the spawn logs, with what its transcript shows."""
     found, children = [], {}
+    ref = min(now, paused) if paused else now   # a held agent does not age out while paused
     for path in glob.glob(os.path.join(state, 'spawns-*.json')):
         sid = os.path.basename(path)[len('spawns-'):-len('.json')]
         try:
-            if now - os.path.getmtime(path) >= route.RUN_TTL:
+            if ref - os.path.getmtime(path) >= route.RUN_TTL:
                 continue
         except OSError:
             continue
@@ -318,7 +319,7 @@ def agents(now, state):
             aid = s.get('child')
             if aid:
                 children.setdefault((sid, s.get('parent')), []).append(aid)
-                if age >= route.RUN_TTL:
+                if ref - s['t'] >= route.RUN_TTL:
                     continue
                 meta = load(where(sid, f'subagents/agent-{aid}.meta.json') or '') or {}
                 if meta.get('finished'):
@@ -358,7 +359,8 @@ def screen(now=None, state=None, projects=None):
     now = time.time() if now is None else now
     state = state or usage.STATE
     PROJECTS_NOW[0] = projects or PROJECTS
-    rows = agents(now, state)
+    paused = pause.since(now, state)
+    rows = agents(now, state, paused)
     for a in rows:
         info = a['info']
         a['own'] = max([x for x in (info and info['last'], a['log'] and os.path.getmtime(a['log'])) if x] or [a['start']])
@@ -372,13 +374,15 @@ def screen(now=None, state=None, projects=None):
         name = short(a['task'])
         pending = next((x for x in reversed(a['actions']) if x['result'] is None), None)
         blocked = None
-        if a.get('unbound') and a['start'] and now - a['start'] >= BLOCKED:
+        if paused:   # every held agent would look idle or blocked
+            pass
+        elif a.get('unbound') and a['start'] and now - a['start'] >= BLOCKED:
             blocked = f'! blocked {int((now - a["start"]) // 60)} min  {name}  has waited to start (slot or approval)'
         elif pending and pending['name'] not in WAITS and a['quiet'] >= BLOCKED:
             blocked = f'! blocked {int(a["quiet"] // 60)} min  {name}  waiting on {pending["name"]} (approval or a long run)'
         if blocked:
             warnings.append(blocked)
-        elif a['quiet'] >= IDLE and not a.get('unbound') and not (pending and pending['name'] in WAITS and waiting_on_child(a, by_id)):
+        elif not paused and a['quiet'] >= IDLE and not a.get('unbound') and not (pending and pending['name'] in WAITS and waiting_on_child(a, by_id)):
             last = a['actions'][-1]['name'] if a['actions'] else 'nothing yet'
             warnings.append(f'! idle {int(a["quiet"] // 60)} min  {name}  last: {last}')
         loop = circles(a['actions'])
@@ -405,6 +409,8 @@ def screen(now=None, state=None, projects=None):
     slots = len([a for a in rows if not (a.get('unbound') and now - a['start'] >= route.START_GRACE)]) + len(headless)
     plan = burst.usage_line() or 'Usage: ?'
     out = [f'{plan}  Slots {slots}/{burst.AT_ONCE}']
+    if paused:
+        out.insert(0, f'PAUSED since {clock(paused)} ({int((now - paused) // 60)} min). Type /unpause to continue.')
     if warnings:
         out += ['', 'Warnings'] + warnings
     if rows or headless:

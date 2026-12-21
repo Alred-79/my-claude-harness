@@ -9,7 +9,7 @@ os.environ['CLAUDE_GUARD_QUEUE'] = os.path.join(TMP, 'queue')
 os.makedirs(os.environ['CLAUDE_GUARD_STATE'])
 os.environ['CLAUDE_GUARD_PS'] = os.devnull   # never the real processes: the burst guard pauses what it finds
 sys.path.insert(0, HERE)
-import usage, guard, burst, route, context, project, wrapup, autosave, lock, agentview
+import usage, guard, burst, route, context, project, wrapup, autosave, lock, agentview, pause
 
 def data(session, week=10, resets=None):
     r = resets or time.time() + 3600
@@ -22,6 +22,7 @@ def own_state(test):
     """A state folder for one test: the at-once limit counts the spawns of every session in it."""
     state = tempfile.mkdtemp(dir=TMP)
     for p in (unittest.mock.patch.object(usage, 'STATE', state), unittest.mock.patch.object(route, 'STATE', state),
+              unittest.mock.patch.object(pause, 'STATE', state),
               unittest.mock.patch.object(usage, 'CACHE', os.path.join(state, 'usage.json'))):
         p.start()
         test.addCleanup(p.stop)
@@ -3871,7 +3872,7 @@ class Installer(unittest.TestCase):
         with open(os.path.join(self.cfg, 'settings.json')) as f:
             shown = json.load(f)['skillOverrides']
         self.assertEqual(shown['fix-issue'], 'name-only')
-        for name in ('quick', 'think', 'heavy', 'agentview'):
+        for name in ('quick', 'think', 'heavy', 'agentview', 'pause', 'unpause'):
             self.assertEqual(shown[name], 'name-only', name)
         for name in ('brainstorming', 'save', 'grilling'):
             self.assertNotIn(name, shown)
@@ -3940,7 +3941,7 @@ class Installer(unittest.TestCase):
         names = [s[0] for s in menus.SKILLS]
         self.assertEqual(len(names), len(set(names)))
         plugin_skills = {s for skills in self.PLUGIN_SKILLS.values() for s in skills}
-        typed_only = {'quick', 'think', 'heavy', 'agentview'}  # the user types these; no worker opens them, so no card
+        typed_only = {'quick', 'think', 'heavy', 'agentview', 'pause', 'unpause'}  # the user types these; no worker opens them, so no card
         self.assertEqual(set(names), set(install.repo_skills()) - install.MAIN_SKILLS - typed_only | plugin_skills)
         agents = self.agents()
         for name, when, fits, workers in menus.SKILLS:
@@ -4080,6 +4081,24 @@ class Installer(unittest.TestCase):
         self.assertIn('${CLAUDE_SKILL_DIR}/../../harness/guard/agentview.py', text)
         self.assertTrue(os.path.exists(os.path.join(os.path.dirname(skill), '..', '..', 'harness', 'guard', 'agentview.py')))
         self.assertIn('route.py', json.dumps(self.settings_now()['hooks']['UserPromptSubmit']))   # the hook that answers it
+
+    def test_pause_is_installed_with_its_commands_and_a_hook_that_outlasts_it(self):
+        self.assertEqual(self.install('--skip-plugins').returncode, 0)
+        self.assertTrue(os.path.exists(os.path.join(self.cfg, 'harness', 'guard', 'pause.py')))
+        for name, arg in (('pause', '--pause'), ('unpause', '--unpause')):
+            with open(os.path.join(self.cfg, 'skills', name, 'SKILL.md')) as f:
+                text = f.read()
+            self.assertIn('disable-model-invocation: true', text)
+            self.assertIn('${CLAUDE_SKILL_DIR}/../../harness/guard/pause.py" ' + arg, text)
+        groups = self.settings_now()['hooks']['PreToolUse']
+        held = [(g['matcher'], h) for g in groups for h in g['hooks'] if 'pause.py' in h['command']]
+        self.assertEqual([m for m, _ in held], ['*'])
+        self.assertGreater(held[0][1]['timeout'], pause.LAPSE + 600)   # R6: the hook outlasts the longest hold
+        others = [h['timeout'] for g in groups for h in g['hooks'] if 'pause.py' not in h['command']]
+        self.assertEqual(set(others), {15})   # the router and the rest keep their short timeout
+        self.assertEqual(self.install('--uninstall').returncode, 0)
+        path = os.path.join(self.cfg, 'settings.json')
+        self.assertNotIn('pause.py', open(path).read() if os.path.exists(path) else '')
 
     def test_the_edit_lock_is_wired_and_removed(self):
         self.assertEqual(self.install('--skip-plugins').returncode, 0)
@@ -4542,6 +4561,260 @@ class AgentView(unittest.TestCase):
         with open(os.path.join(self.proj, 's1aaaaaa', 'subagents', 'agent-a1.jsonl'), 'a') as f:
             f.write('{"type": "assistant", "message": \nnot json at all\n')
         self.assertIn('Fix the lock', self.view())
+
+    # /pause (docs/specs/pause.md R5)
+    def test_paused_shows_on_top_without_idle_or_blocked_warnings(self):
+        self.add('s1aaaaaa', 'a1', quiet=20 * 60, age=1800, steps=[('Bash', {'command': 'make'}, None)])   # would be blocked
+        self.add('s2bbbbbb', 'b1', quiet=15 * 60, age=1800, steps=[('Read', {'file_path': 'x'}, 'ok')], desc='Fix the menu')
+        self.assertEqual(len(self.warnings(self.view())), 2)
+        pause.pause(now=self.now - 12 * 60, state=self.state)
+        out = self.view()
+        self.assertEqual(out.splitlines()[0], f'PAUSED since {agentview.clock(self.now - 12 * 60)} (12 min). Type /unpause to continue.')
+        self.assertEqual(self.warnings(out), [])   # every held agent would look idle or blocked
+        self.assertIn('Fix the lock', out)
+        self.assertIn('Slots 2/', out.splitlines()[1])
+
+    def test_a_long_pause_keeps_held_agents_on_the_screen(self):
+        self.add('s1aaaaaa', 'a1', age=3 * 3600, quiet=2 * 3600, steps=[('Read', {'file_path': 'x'}, 'ok')])
+        path = os.path.join(self.state, 'spawns-s1aaaaaa.json')
+        os.utime(path, (self.now - 2 * 3600, self.now - 2 * 3600))
+        self.assertNotIn('Fix the lock', self.view())   # not paused, it is past the router's hour
+        pause.pause(now=self.now - 2 * 3600 - 60, state=self.state)   # paused 59 min after it started
+        self.assertIn('Fix the lock', self.view())
+
+
+class Pause(unittest.TestCase):
+    """/pause and /unpause: one flag for every chat; subagents wait at their next tool call (docs/specs/pause.md)."""
+
+    def setUp(self):
+        self.state = own_state(self)
+        self.now = time.time()
+
+    def flag(self, text):
+        with open(pause.flag_path(self.state), 'w') as f:
+            f.write(text)
+
+    def spawns(self, sid):
+        with open(os.path.join(self.state, f'spawns-{sid}.json')) as f:
+            return json.load(f)['spawns']
+
+    def spawn(self, sid, child, age=600, stopped=False):
+        """One entry in the session's spawn log, as route.py writes it."""
+        path = os.path.join(self.state, f'spawns-{sid}.json')
+        data = {'spawns': self.spawns(sid), 'counts': {}} if os.path.exists(path) else {'spawns': [], 'counts': {}}
+        entry = {'parent': 'main', 'type': 'worker-sonnet', 'prompt': f'brief {child}', 't': self.now - age, 'save': False}
+        if child:
+            entry['child'] = child
+        if stopped:
+            entry['stopped'] = self.now
+        data['spawns'].append(entry)
+        with open(path, 'w') as f:
+            json.dump(data, f)
+
+    def prompt(self, text, sid='chat'):
+        return route.decide({'hook_event_name': 'UserPromptSubmit', 'session_id': sid, 'prompt': text})
+
+    def agent_call(self, tool='Agent', sid='chat', **extra):
+        args = {'subagent_type': 'worker-sonnet', 'prompt': os.urandom(8).hex(), 'description': 'Fix it'}
+        return route.decide(pre(tool, sid, tool_input=args, **extra))
+
+    def refused_for_pause(self, out):
+        reason = (out or {}).get('hookSpecificOutput', {}).get('permissionDecisionReason', '')
+        return 'paused' in reason
+
+    def never(self, seconds):
+        raise AssertionError('held')
+
+    def hook(self, hook, state=None):
+        env = dict(os.environ, CLAUDE_GUARD_STATE=state or self.state)
+        run = subprocess.Popen([sys.executable, os.path.join(HERE, 'pause.py')], env=env, cwd=TMP, text=True,
+                               stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        run.stdin.write(hook if isinstance(hook, str) else json.dumps(hook))
+        run.stdin.close()
+        return run
+
+    # R1
+    def test_typed_pause_sets_the_flag_and_counts_agents_without_the_model(self):
+        self.spawn('s1', 'a1'), self.spawn('s1', 'a2'), self.spawn('s2', 'b1')
+        self.spawn('s2', 'b2', stopped=True), self.spawn('s3', None)   # finished, and never started: not counted
+        out = self.prompt('/pause')
+        self.assertEqual(out, {'decision': 'block', 'reason': 'Paused 3 agents in 2 chats. Type /unpause to continue.'})
+        self.assertAlmostEqual(pause.since(), time.time(), delta=5)
+        for other in ('/pauses', 'pause', 'why does /pause exist'):
+            self.assertNotEqual((self.prompt(other) or {}).get('decision'), 'block', other)
+
+    def test_one_agent_in_one_chat_reads_right(self):
+        self.spawn('s1', 'a1')
+        self.assertEqual(pause.pause(), 'Paused 1 agent in 1 chat. Type /unpause to continue.')
+
+    def test_pause_twice_keeps_the_first_time(self):
+        pause.pause(now=self.now - 300)
+        out = pause.pause(now=self.now)
+        self.assertTrue(out.startswith('Already paused since'), out)
+        self.assertIn('/unpause', out)
+        self.assertEqual(pause.since(now=self.now), self.now - 300)
+
+    def test_the_skill_fallback_runs_the_same_script(self):
+        env = dict(os.environ, CLAUDE_GUARD_STATE=self.state)
+        for arg, want in (('--pause', 'Paused 0 agents in 0 chats. Type /unpause to continue.'),
+                          ('--unpause', 'Resumed 0 agents in 0 chats (paused 0 min).')):
+            done = subprocess.run([sys.executable, os.path.join(HERE, 'pause.py'), arg], env=env, cwd=TMP, capture_output=True,
+                                  text=True, timeout=20)
+            self.assertEqual((done.returncode, done.stdout.strip(), done.stderr), (0, want, ''), arg)
+
+    # R2
+    def test_a_subagent_waits_at_its_next_tool_call_until_the_flag_clears(self):
+        pause.pause()
+        sleeps = []
+        def sleep(seconds):
+            sleeps.append(seconds)
+            if len(sleeps) == 3:
+                pause.unpause()
+        pause.hold(pre('Bash', 's1', agent_id='a1', agent_type='worker-sonnet'), sleep=sleep)
+        self.assertEqual(sleeps, [2, 2, 2])   # a cheap poll, not a busy loop
+        pause.hold(pre('Bash', 's1', agent_id='a1'), sleep=self.never)   # cleared: no wait at all
+
+    def test_a_main_chat_is_never_held(self):
+        pause.pause()
+        pause.hold(pre('Bash', 's1'), sleep=self.never)
+        pause.hold(pre('Agent', 's1', tool_input={}), sleep=self.never)
+
+    def test_the_hook_holds_a_real_subagent_call_and_lets_it_go(self):
+        pause.pause()
+        held = self.hook(pre('Bash', 's1', agent_id='a1'))
+        main = self.hook(pre('Bash', 's1'))
+        self.assertEqual(main.wait(timeout=10), 0)   # the main chat goes on at once
+        time.sleep(3)
+        self.assertIsNone(held.poll())
+        pause.unpause()
+        self.assertEqual(held.wait(timeout=10), 0)
+        self.assertEqual((held.stdout.read(), held.stderr.read()), ('', ''))   # no decision: the call goes on as before
+        for run in (held, main):
+            run.stdout.close(), run.stderr.close()
+
+    # R3
+    def test_no_new_agent_starts_from_a_main_chat(self):
+        pause.pause()
+        for tool in ('Agent', 'Task', 'Workflow'):
+            out = self.agent_call(tool)
+            self.assertEqual(out['hookSpecificOutput']['permissionDecision'], 'deny', tool)
+            reason = out['hookSpecificOutput']['permissionDecisionReason']
+            self.assertIn('paused', reason)
+            self.assertIn('/unpause', reason)
+        self.assertFalse(os.path.exists(os.path.join(self.state, 'spawns-chat.json')))   # a refused spawn is not counted
+        pause.unpause()
+        self.assertIsNone(self.agent_call())
+
+    def test_a_subagents_spawn_is_held_by_the_hook_not_refused(self):
+        pause.pause()
+        self.assertFalse(self.refused_for_pause(self.agent_call(agent_id='o1', agent_type='orchestrator')))
+
+    def test_the_quick_prompt_does_not_lift_the_pause(self):
+        self.prompt('/quick fix it')
+        pause.pause()
+        self.assertTrue(self.refused_for_pause(self.agent_call()))
+
+    # R4
+    def test_typed_unpause_clears_the_flag_and_says_how_long(self):
+        self.spawn('s1', 'a1', age=40 * 60), self.spawn('s2', 'b1', age=40 * 60)
+        pause.pause(now=self.now - 30 * 60)
+        out = self.prompt('/unpause')
+        self.assertEqual(out, {'decision': 'block', 'reason': 'Resumed 2 agents in 2 chats (paused 30 min).'})
+        self.assertIsNone(pause.since())
+        self.assertFalse(os.path.exists(pause.flag_path(self.state)))
+        for other in ('/unpaused', 'unpause'):
+            self.assertNotEqual((self.prompt(other) or {}).get('decision'), 'block', other)
+
+    def test_unpause_when_nothing_is_paused(self):
+        self.assertEqual(self.prompt('/unpause'), {'decision': 'block', 'reason': 'Nothing is paused.'})
+
+    def test_a_long_pause_does_not_age_running_agents(self):
+        self.spawn('s1', 'a1', age=3 * 3600)
+        pause.pause(now=self.now - 3 * 3600 + 600)   # 10 min after it started
+        route.decide({'hook_event_name': 'SubagentStop', 'session_id': 's1', 'agent_id': 'other'})   # a write while paused
+        self.assertEqual(len(self.spawns('s1')), 1)
+        pause.unpause(now=self.now)
+        moved = self.spawns('s1')[0]
+        self.assertAlmostEqual(moved['t'], self.now - 600, delta=1)
+        self.assertTrue(route.running(moved, time.time()))   # it keeps its slot
+
+    def test_a_spawn_held_during_the_pause_gets_a_fresh_start(self):
+        pause.pause(now=self.now - 2 * 3600)
+        self.spawn('s1', None, age=3600)   # recorded while paused, an hour ago, then held
+        pause.unpause(now=self.now)
+        self.assertAlmostEqual(self.spawns('s1')[0]['t'], self.now, delta=1)   # within START_GRACE for its SubagentStart
+
+    # R6
+    def test_a_pause_lapses_after_a_day(self):
+        pause.pause(now=self.now - pause.LAPSE - 5)
+        self.assertIsNone(pause.since(now=self.now))
+        pause.hold(pre('Bash', 's1', agent_id='a1'), sleep=self.never)
+        self.assertFalse(self.refused_for_pause(self.agent_call()))
+        self.assertTrue(pause.unpause().startswith('Resumed'))   # the next /unpause clears it
+
+    def test_the_usage_guard_resuming_its_runs_leaves_the_pause_set(self):
+        pause.pause()
+        burst.resume()   # burst.py keeps the runs it stopped in a file of its own
+        self.assertIsNotNone(pause.since())
+
+    def test_a_hold_ends_at_the_lapse(self):
+        start = self.now
+        pause.pause(now=start)
+        times = iter([start + pause.LAPSE - 4, start + pause.LAPSE - 2, start + pause.LAPSE + 1])
+        sleeps = []
+        pause.hold(pre('Bash', 's1', agent_id='a1'), sleep=sleeps.append, clock=lambda: next(times))
+        self.assertEqual(sleeps, [2, 2])
+
+    # R7
+    def test_a_bad_flag_holds_nothing(self):
+        for text in ('', 'not json', '[]', '{}', '{"since": "x"}', '{"since": null}', json.dumps({'since': self.now + 3600})):
+            self.flag(text)
+            self.assertIsNone(pause.since(), text)
+            pause.hold(pre('Bash', 's1', agent_id='a1'), sleep=self.never)
+            self.assertFalse(self.refused_for_pause(self.agent_call(sid=f'bad{len(text)}')), text)
+
+    @unittest.skipIf(os.geteuid() == 0, 'root reads any file')
+    def test_an_unreadable_flag_holds_nothing(self):
+        pause.pause()
+        path = pause.flag_path(self.state)
+        os.chmod(path, 0)
+        self.addCleanup(os.chmod, path, 0o600)
+        self.assertIsNone(pause.since())
+        pause.hold(pre('Bash', 's1', agent_id='a1'), sleep=self.never)
+
+    def test_a_crash_holds_nothing_and_says_so(self):
+        with unittest.mock.patch.object(pause, 'since', side_effect=RuntimeError('boom')):
+            self.assertFalse(self.refused_for_pause(self.agent_call()))
+            out = self.prompt('/pause')
+        self.assertEqual(out['decision'], 'block')
+        self.assertIn('Nothing is held', out['reason'])
+        self.assertIsNone(pause.since())
+        pause.pause()
+        with unittest.mock.patch.object(pause, 'running', side_effect=RuntimeError('boom')):
+            out = self.prompt('/unpause')
+        self.assertEqual(out['decision'], 'block')
+        self.assertIn('Nothing is held', out['reason'])
+        self.assertIsNone(pause.since())
+        os.makedirs(pause.flag_path(self.state))   # a folder where the flag goes: it cannot be written
+        self.assertIn('Nothing is held', self.prompt('/pause')['reason'])
+        self.assertIsNone(pause.since())
+
+    def test_the_hook_fails_open_on_bad_input_or_state(self):
+        pause.pause()
+        not_a_dir = os.path.join(self.state, 'file')
+        open(not_a_dir, 'w').close()
+        for run in (self.hook('not json'), self.hook(pre('Bash', 's1', agent_id='a1'), state=not_a_dir)):
+            self.assertEqual(run.wait(timeout=10), 0)
+            self.assertEqual(run.stdout.read(), '')
+            run.stdout.close(), run.stderr.close()
+
+    def test_normal_prompts_and_the_prune_are_unchanged_by_a_bad_flag(self):
+        before = self.prompt('hello there', sid='p1')
+        self.flag('not json')
+        self.assertEqual(self.prompt('hello there', sid='p2'), before)
+        self.spawn('s1', 'a1', age=2 * 3600)   # past the router's hour
+        route.decide({'hook_event_name': 'SubagentStop', 'session_id': 's1', 'agent_id': 'other'})
+        self.assertEqual(self.spawns('s1'), [])
 
 
 if __name__ == '__main__':

@@ -84,7 +84,7 @@ explain-changes and adversarial-verify form one pipeline: the first briefs any c
 
 ### What the harness installs
 
-Fourteen skills are written for this repo: ten with eval cases, plus `save`, `quick`, `think` and `heavy`. Nine more are copied into [skills/third-party/](../skills/third-party/) with their licences. The rest are installed from their authors by the installer. Each worker has a short card for every skill in its line of work and reads one only when a step calls for it.
+Seventeen skills are written for this repo: ten with eval cases, plus `save`, `quick`, `think`, `heavy`, `agentview`, `pause` and `unpause`. Nine more are copied into [skills/third-party/](../skills/third-party/) with their licences. The rest are installed from their authors by the installer. Each worker has a short card for every skill in its line of work and reads one only when a step calls for it.
 
 | Source | Skills | Who gets a card |
 |---|---|---|
