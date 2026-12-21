@@ -11,7 +11,7 @@ sys.path.insert(0, HERE)
 import menus
 
 SOURCE = {
-    'this repo': '3d-ui-optimizer adversarial-verify better-tools cost-optimizer explain-changes fix-issue '
+    'this repo': '3d-ui-optimizer adversarial-verify agentview better-tools cost-optimizer explain-changes fix-issue '
                  'heavy productionize quick revamp-ui save skill-sourcer statistician think',
     'superpowers (four of its skills, in skills/third-party/)': 'brainstorming test-driven-development '
                    'verification-before-completion writing-plans',
@@ -25,6 +25,7 @@ MAIN_CHAT = {
     'save': 'When something is settled, reversed, parked or ruled out, or when you type /save.',
     'quick': 'Only when you type /quick: the main chat does this one prompt itself, without subagents.',
     'think': 'Only when you type /think: three different directions at once, compared, one recommended.',
+    'agentview': 'Only when you type /agentview: one screen of every running agent, with warnings and what to cut.',
     'heavy': 'Only when you type /heavy: lifts the limits on fast usage and many agents until the 5-hour window resets.',
 }
 

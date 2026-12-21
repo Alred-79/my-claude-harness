@@ -16,6 +16,7 @@ Each worker has a card for the skills listed with its name below, and opens one 
 |---|---|---|
 | `3d-ui-optimizer` | Use when the work is 3D, WebGL, shaders, animation or the feel of one interaction. | frontend-worker |
 | `adversarial-verify` | Use when a finished claim, diff, plan or analysis will be relied on. | review-worker, research-worker |
+| `agentview` | Only when you type /agentview: one screen of every running agent, with warnings and what to cut. | main chat |
 | `better-tools` | Use when choosing, replacing or upgrading a library or dev tool. | engineering-worker, worker-sonnet, worker-opus, research-worker |
 | `cost-optimizer` | Use when cloud, LLM or data spend must be found or cut. | engineering-worker, worker-sonnet, worker-opus |
 | `explain-changes` | Use when a reviewer must understand a change before it merges. | engineering-worker, worker-sonnet, worker-opus, writing-worker |

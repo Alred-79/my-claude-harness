@@ -16,7 +16,7 @@ Everything is recorded in `<config>/harness/manifest.json`. On the first run, `s
 | Where | What |
 |---|---|
 | `agents/` | 14 workers, the orchestrator and, from skill folders, agents with frontmatter (adversarial-verifier). A file of yours with the same name is moved to the backup and put back on uninstall. |
-| `skills/` | The 14 skills in this repo (10 with `evals/` folders, which are left out, and `save`, `quick`, `think` and `heavy`), plus the 9 in `skills/third-party/`. |
+| `skills/` | The 15 skills in this repo (10 with `evals/` folders, which are left out, and `save`, `quick`, `think`, `heavy` and `agentview`), plus the 9 in `skills/third-party/`. |
 | `harness/` | Usage guard, routing and rules hooks (router, rules, project files), `rules/`, the `cq` job queue, `menus.py`, `bin/cheap-agent` (low-cost chat, about 3k tokens) with its `cheap-agent-prompt.md`, and a launchd plist for the queue (written, never loaded). |
 | `settings.json` | PreToolUse and PostToolUse hooks for the guard and router (the router sees every tool call, to limit the main chat's tools), SessionStart hooks that add the rules and the project files, a PreCompact hook that asks the summary to list what is not saved yet, a SubagentStart hook that adds the worker rules, SubagentStart and SubagentStop hooks that let the router count running subagents, a Stop hook that asks, once per turn end, for a cumulative wrap-up after a long run (even while work is still running; a save on its own does not count) and gives the usage line for its State now, a status line showing model and usage (only if you have none), PostToolUse and Stop hooks that ask the main chat to save before a compaction, a UserPromptSubmit hook that spots `/quick` and `/heavy` and gives the main chat the usage line, PreToolUse (Edit, Write, MultiEdit, NotebookEdit, Bash), Stop and SessionEnd hooks for the cross-chat edit lock, `autoCompactWindow: 433000`, and `skillOverrides` that list every skill by name only except `brainstorming`, `save` and `grilling` (a setting you already made wins). Your other keys and hooks are kept. |
 | `CLAUDE.md` | One marked block holding `harness/rules/shared.md`, the working style that sessions and workers both need. Text outside the block is untouched. |
@@ -59,6 +59,10 @@ The limit is also off in a queued run, and at the usage guard's soft limit, when
 ### /quick and /think
 
 Both last for one prompt, and only you can start them. `/quick` has the main chat do the work itself at low effort: the router lifts its tool limit and refuses subagents, other than a save, until your next prompt. `/think` runs at `xhigh` effort, sends three directions that differ in kind to workers or orchestrators at the same time, has the leading one reviewed, and recommends one. The spawn limits below still apply. Thinking cannot be switched off for a prompt on current models, so low effort is the least there is.
+
+### /agentview
+
+One screen of every running agent in every chat, from a script (`guard/agentview.py`): no model call, nothing changed. It prints the usage line and slots used, a warning only when something looks wrong (idle 10 min, blocked 5 min on an approval or a slot, the same action three times with nothing changing, over 100k tokens with no file changed and no report), one row per agent (chat, task, model, minutes, tokens, estimated finish) and at most three suggestions (`Cut:` for a chat that is closed or a full test suite run more than three times, `Cheaper:` for an Opus agent that mostly reads). An orchestrator's finish comes from its plan's steps, a worker's from the median of its past runs, and `?` where there is nothing to go on. When you type `/agentview`, the router's UserPromptSubmit hook answers with the screen and blocks the prompt, so no model turn and no tool call is used and the main chat's tool limit stays as it is. Rules and gaps: `docs/specs/agentview.md`.
 
 ### Fast usage and /heavy
 

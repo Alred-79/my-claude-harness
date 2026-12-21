@@ -275,8 +275,14 @@ def decide(hook):
     if hook.get('hook_event_name') == 'UserPromptSubmit':
         sys.path.insert(0, HERE)
         import burst, guard
-        burst.typed(hook)
         prompt = str(hook.get('prompt') or '').lstrip()
+        if re.fullmatch(r'/agentview\s*', prompt):   # answered here: the prompt never reaches the model, so no tool runs
+            try:
+                import agentview
+                return {'decision': 'block', 'reason': agentview.screen()}
+            except Exception:
+                return {'decision': 'block', 'reason': 'agentview could not read the logs.'}
+        burst.typed(hook)
         if re.match(r'/quick(\s|$)', prompt):
             os.makedirs(STATE, exist_ok=True)
             open(quick_mark(hook), 'w').close()

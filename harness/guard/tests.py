@@ -9,7 +9,7 @@ os.environ['CLAUDE_GUARD_QUEUE'] = os.path.join(TMP, 'queue')
 os.makedirs(os.environ['CLAUDE_GUARD_STATE'])
 os.environ['CLAUDE_GUARD_PS'] = os.devnull   # never the real processes: the burst guard pauses what it finds
 sys.path.insert(0, HERE)
-import usage, guard, burst, route, context, project, wrapup, autosave, lock
+import usage, guard, burst, route, context, project, wrapup, autosave, lock, agentview
 
 def data(session, week=10, resets=None):
     r = resets or time.time() + 3600
@@ -3871,7 +3871,7 @@ class Installer(unittest.TestCase):
         with open(os.path.join(self.cfg, 'settings.json')) as f:
             shown = json.load(f)['skillOverrides']
         self.assertEqual(shown['fix-issue'], 'name-only')
-        for name in ('quick', 'think', 'heavy'):
+        for name in ('quick', 'think', 'heavy', 'agentview'):
             self.assertEqual(shown[name], 'name-only', name)
         for name in ('brainstorming', 'save', 'grilling'):
             self.assertNotIn(name, shown)
@@ -3940,7 +3940,7 @@ class Installer(unittest.TestCase):
         names = [s[0] for s in menus.SKILLS]
         self.assertEqual(len(names), len(set(names)))
         plugin_skills = {s for skills in self.PLUGIN_SKILLS.values() for s in skills}
-        typed_only = {'quick', 'think', 'heavy'}  # the user types these; no worker opens them, so no card
+        typed_only = {'quick', 'think', 'heavy', 'agentview'}  # the user types these; no worker opens them, so no card
         self.assertEqual(set(names), set(install.repo_skills()) - install.MAIN_SKILLS - typed_only | plugin_skills)
         agents = self.agents()
         for name, when, fits, workers in menus.SKILLS:
@@ -4068,6 +4068,19 @@ class Installer(unittest.TestCase):
         for event in ('PostToolUse', 'Stop'):
             self.assertIn('autosave.py', json.dumps(hooks[event]), event)
 
+    def test_agentview_is_installed_with_its_command(self):
+        self.assertEqual(self.install('--skip-plugins').returncode, 0)
+        guard = os.path.join(self.cfg, 'harness', 'guard')
+        self.assertTrue(os.path.exists(os.path.join(guard, 'agentview.py')))
+        skill = os.path.join(self.cfg, 'skills', 'agentview', 'SKILL.md')
+        with open(skill) as f:
+            text = f.read()
+        self.assertIn('disable-model-invocation: true', text)   # only the user types it
+        # the fallback injection reaches the installed script from the skill folder: cfg/skills/agentview -> cfg/harness/guard
+        self.assertIn('${CLAUDE_SKILL_DIR}/../../harness/guard/agentview.py', text)
+        self.assertTrue(os.path.exists(os.path.join(os.path.dirname(skill), '..', '..', 'harness', 'guard', 'agentview.py')))
+        self.assertIn('route.py', json.dumps(self.settings_now()['hooks']['UserPromptSubmit']))   # the hook that answers it
+
     def test_the_edit_lock_is_wired_and_removed(self):
         self.assertEqual(self.install('--skip-plugins').returncode, 0)
         self.assertTrue(os.path.exists(os.path.join(self.cfg, 'harness', 'guard', 'lock.py')))
@@ -4140,6 +4153,325 @@ class SpawnEvalGrader(unittest.TestCase):
         self.assertTrue(self.ev.grade(self.cases[6], self.ev.agent_calls(lines))[0])
         lines.append(self.line('m3', ['web-researcher']))
         self.assertFalse(self.ev.grade(self.cases[6], self.ev.agent_calls(lines))[0])
+
+class AgentView(unittest.TestCase):
+    """/agentview: one screen of every running agent, from the spawn logs and chat transcripts (made-up ones here)."""
+
+    def setUp(self):
+        self.state = own_state(self)
+        self.cfg = tempfile.mkdtemp(dir=TMP)
+        self.projects = os.path.join(self.cfg, 'projects')
+        self.proj = os.path.join(self.projects, '-work-app')
+        os.makedirs(self.proj)
+        self.now = time.time()
+
+    def iso(self, ago):
+        return datetime.datetime.fromtimestamp(self.now - ago, datetime.timezone.utc).strftime('%Y-%m-%dT%H:%M:%S.000Z')
+
+    def log(self, sid, aid, parent='main', kind='engineering-worker', age=600, child=True, stopped=False):
+        """One entry in the session's spawn log, as route.py writes it."""
+        path = os.path.join(self.state, f'spawns-{sid}.json')
+        try:
+            with open(path) as f:
+                data = json.load(f)
+        except OSError:
+            data = {'spawns': [], 'counts': {}}
+        entry = {'parent': parent, 'type': kind, 'prompt': f'brief of {aid}', 't': self.now - age, 'save': False}
+        if child:
+            entry['child'] = aid
+        if stopped:
+            entry['stopped'] = self.now - 5
+        data['spawns'].append(entry)
+        with open(path, 'w') as f:
+            json.dump(data, f)
+
+    def main_chat(self, sid, quiet=0):
+        path = os.path.join(self.proj, f'{sid}.jsonl')
+        with open(path, 'w') as f:
+            f.write(json.dumps({'type': 'user', 'timestamp': self.iso(quiet), 'message': {'role': 'user', 'content': 'hi'}}) + '\n')
+        os.utime(path, (self.now - quiet, self.now - quiet))
+
+    def transcript(self, sid, aid, steps=(), model='claude-sonnet-5-5', age=600, quiet=0, tokens=4000, kind='engineering-worker',
+                   desc='Fix the lock', folder=None, finished=False):
+        """The agent's transcript: one assistant turn per step (name, input, result text or None for no result yet, is_error)."""
+        folder = folder or os.path.join(self.proj, sid, 'subagents')
+        os.makedirs(folder, exist_ok=True)
+        per = tokens // max(1, len(steps))
+        span = (age - quiet) / (2 * len(steps) + 1)
+        lines = [{'type': 'user', 'timestamp': self.iso(age), 'cwd': '/work/app', 'agentId': aid,
+                  'message': {'role': 'user', 'content': 'brief'}}]
+        for i, (name, args, result, *err) in enumerate(steps):
+            at = age - span * (2 * i + 1)
+            lines.append({'type': 'assistant', 'timestamp': self.iso(at), 'cwd': '/work/app', 'agentId': aid,
+                          'message': {'id': f'msg{aid}{i}', 'model': model,
+                                      'usage': {'input_tokens': per, 'cache_creation_input_tokens': 0, 'cache_read_input_tokens': 90000,
+                                                'output_tokens': 0},
+                                      'content': [{'type': 'tool_use', 'id': f'tu{aid}{i}', 'name': name, 'input': args}]}})
+            if result is not None:
+                lines.append({'type': 'user', 'timestamp': self.iso(at - span), 'agentId': aid,
+                              'message': {'role': 'user', 'content': [{'type': 'tool_result', 'tool_use_id': f'tu{aid}{i}',
+                                                                       'content': result, 'is_error': bool(err and err[0])}]}})
+        path = os.path.join(folder, f'agent-{aid}.jsonl')
+        with open(path, 'w') as f:
+            f.write(''.join(json.dumps(x) + '\n' for x in lines))
+        os.utime(path, (self.now - quiet, self.now - quiet))
+        with open(os.path.join(folder, f'agent-{aid}.meta.json'), 'w') as f:
+            json.dump({'agentType': kind, 'description': desc, 'model': model, 'finished': finished}, f)
+
+    def add(self, sid, aid, kind='engineering-worker', parent='main', age=600, quiet=0, main=True, **kw):
+        self.log(sid, aid, parent=parent, kind=kind, age=age)
+        self.transcript(sid, aid, kind=kind, age=age, quiet=quiet, **kw)
+        if main and not os.path.exists(os.path.join(self.proj, f'{sid}.jsonl')):
+            self.main_chat(sid)
+
+    def past(self, kind, minutes, n):
+        """Finished runs of one kind, as the history for the median."""
+        for k in range(n):
+            self.transcript('old', f'old{kind}{minutes}{k}', [('Read', {'file_path': 'a'}, 'x')], age=minutes * 60 + 3600,
+                            quiet=3600, kind=kind, finished=True)
+
+    def view(self):
+        return agentview.screen(now=self.now, state=self.state, projects=self.projects)
+
+    def warnings(self, out):
+        return [l for l in out.splitlines() if l.startswith('!')]
+
+    def row(self, out, text):
+        return next(l for l in out.splitlines() if text in l and not l.startswith(('!', 'Cut', 'Cheaper')))
+
+    READS = [('Read', {'file_path': f'f{i}.py'}, 'text') for i in range(12)]
+
+    def clock(self, ahead):
+        return time.strftime('%H:%M', time.localtime(self.now + ahead))
+
+    # R1
+    def test_r1_every_running_agent_of_every_chat_with_its_numbers(self):
+        self.add('s1aaaaaa', 'a1', age=600, tokens=412000, desc='Fix the lock', model='claude-opus-5',
+                 steps=[('Edit', {'file_path': 'x', 'old_string': 'a', 'new_string': 'b'}, 'ok')])
+        self.add('s2bbbbbb', 'a2', age=1500, tokens=9000, desc='Scan the docs', model='claude-haiku-5-5', kind='Explore',
+                 steps=[('Read', {'file_path': 'x'}, 'ok')])
+        self.log('s1aaaaaa', 'gone', stopped=True)   # finished: not shown
+        self.log('s1aaaaaa', 'ghost', age=route.RUN_TTL + 60)   # a stop that never came, over an hour ago: not shown
+        out = self.view()
+        first, second = self.row(out, 'Fix the lock'), self.row(out, 'Scan the docs')
+        for text in ('app', 'opus', '10m', '412k', '?'):
+            self.assertIn(text, first)
+        for text in ('app', 'haiku', '25m', '9k', '?'):
+            self.assertIn(text, second)
+        self.assertNotIn('gone', out)
+        self.assertEqual(len([l for l in out.splitlines() if 'Fix the lock' in l or 'Scan the docs' in l]), 2)
+
+    def test_r1_an_orchestrator_estimates_from_its_plan_steps(self):
+        plan = os.path.join(self.cfg, 'plan-x.md')
+        with open(plan, 'w') as f:
+            f.write('| # | Step | State |\n|---|---|---|\n| 1 | a | done |\n| 2 | b | done, 9 tests |\n| 3 | c | running |\n| 4 | d | |\n')
+        self.add('s1aaaaaa', 'o1', kind='orchestrator', age=1200, desc='Build it',
+                 steps=[('Write', {'file_path': plan, 'content': 'x'}, 'ok')])
+        row = self.row(self.view(), 'Build it')
+        self.assertIn('2/4', row)
+        self.assertIn('~' + self.clock(1200), row)   # 2 of 4 steps in 20 min: 20 more
+
+    def test_r1_a_worker_estimates_from_the_median_of_similar_past_runs(self):
+        for minutes in (10, 20, 40):
+            self.past('engineering-worker', minutes, 1)
+        self.add('s1aaaaaa', 'a1', age=300, desc='Fix the lock', steps=[('Read', {'file_path': 'x'}, 'ok')])
+        self.add('s1aaaaaa', 'a2', kind='data-worker', age=300, desc='Count rows', steps=[('Read', {'file_path': 'x'}, 'ok')])
+        out = self.view()
+        self.assertIn('~' + self.clock(900), self.row(out, 'Fix the lock'))   # median 20 min, 5 gone
+        self.assertTrue(self.row(out, 'Count rows').rstrip().endswith('?'))   # no similar runs
+
+    def test_r1_slots_full_still_lists_everything_fast(self):
+        for n in range(7):
+            self.add('s1aaaaaa', f'a{n}', desc=f'Task {n}', steps=[('Read', {'file_path': 'x'}, 'ok')])
+        ps = os.path.join(self.cfg, 'ps.txt')
+        with open(ps, 'w') as f:
+            f.write(f'4242 03:00 claude -p do the thing\n')
+        with unittest.mock.patch.dict(os.environ, {'CLAUDE_GUARD_PS': ps}):
+            start = time.time()
+            out = self.view()
+            took = time.time() - start
+        self.assertIn('8/8', out)
+        self.assertEqual(len([l for l in out.splitlines() if 'Task ' in l]), 7)
+        self.assertIn('headless', out)
+        self.assertLess(took, 1)
+
+    def test_r1_the_usage_line_comes_first(self):
+        with open(usage.CACHE, 'w') as f:
+            json.dump({**data(18), 'at': time.time()}, f)
+        self.assertTrue(self.view().splitlines()[0].startswith('Usage: 18% of 5 hours'))
+
+    def test_r1_nothing_running_says_so(self):
+        out = self.view()
+        self.assertIn('0/8', out)
+        self.assertIn('No agents running', out)
+
+    # R2
+    def test_r2_idle_after_ten_quiet_minutes(self):
+        self.add('s1aaaaaa', 'a1', quiet=11 * 60, age=1800, desc='Quiet one', steps=[('Read', {'file_path': 'x'}, 'ok')])
+        self.add('s1aaaaaa', 'a2', quiet=9 * 60, age=1800, desc='Busy one', steps=[('Read', {'file_path': 'x'}, 'ok')])
+        warns = self.warnings(self.view())
+        self.assertEqual(len(warns), 1)
+        self.assertIn('idle', warns[0])
+        self.assertIn('Quiet one', warns[0])
+
+    def test_r2_an_orchestrator_waiting_on_a_busy_worker_is_not_idle(self):
+        self.add('s1aaaaaa', 'o1', kind='orchestrator', quiet=15 * 60, age=3000, desc='Boss',
+                 steps=[('Agent', {'prompt': 'go'}, None)])
+        self.add('s1aaaaaa', 'a1', parent='o1', quiet=30, age=900, desc='Helper', steps=[('Read', {'file_path': 'x'}, 'ok')])
+        self.assertEqual(self.warnings(self.view()), [])
+
+    # R3
+    def test_r3_blocked_after_five_minutes_on_a_permission_prompt(self):
+        self.add('s1aaaaaa', 'a1', quiet=6 * 60, age=900, desc='Stuck one', steps=[('Bash', {'command': 'rm -rf x'}, None)])
+        self.add('s1aaaaaa', 'a2', quiet=2 * 60, age=900, desc='Fresh one', steps=[('Bash', {'command': 'ls'}, None)])
+        warns = self.warnings(self.view())
+        self.assertEqual(len(warns), 1)
+        self.assertIn('blocked', warns[0])
+        self.assertIn('Stuck one', warns[0])
+
+    def test_r3_blocked_when_a_spawn_waited_over_five_minutes_for_a_slot(self):
+        self.log('s1aaaaaa', 'w1', age=6 * 60, child=False)
+        self.log('s1aaaaaa', 'w2', age=2 * 60, child=False)
+        out = self.view()
+        warns = self.warnings(out)
+        self.assertEqual(len(warns), 1)
+        self.assertIn('blocked', warns[0])
+        self.assertIn('6 min', warns[0])
+
+    # R4
+    def edits(self, n, extra=()):
+        return [('Edit', {'file_path': 'a.py', 'old_string': 'x', 'new_string': 'y'}, 'not found', True)] * n + list(extra)
+
+    def test_r4_the_same_command_three_times_with_nothing_changing(self):
+        self.add('s1aaaaaa', 'a1', desc='Loop A', steps=[('Bash', {'command': 'git status'}, 'clean')] * 3)
+        warns = self.warnings(self.view())
+        self.assertEqual(len(warns), 1)
+        self.assertIn('circles', warns[0])
+        self.assertIn('git status', warns[0])
+
+    def test_r4_a_change_between_runs_is_progress(self):
+        edit = ('Edit', {'file_path': 'a.py', 'old_string': 'a', 'new_string': 'b'}, 'ok')
+        run = ('Bash', {'command': 'python3 tests.py Route'}, 'FAILED (failures=1)')
+        self.add('s1aaaaaa', 'a1', desc='Loop A', steps=[run, edit, run, ('Edit', {'file_path': 'b.py', 'old_string': 'a', 'new_string': 'c'}, 'ok'), run])
+        self.assertEqual(self.warnings(self.view()), [])
+
+    def test_r4_the_same_failing_test_three_times_and_the_same_edit_three_times(self):
+        self.add('s1aaaaaa', 'a1', desc='Loop A', steps=[('Bash', {'command': 'pytest -x'}, '1 failed', True)] * 3)
+        self.add('s1aaaaaa', 'a2', desc='Loop B', steps=self.edits(3))
+        warns = self.warnings(self.view())
+        self.assertEqual([('circles' in w) for w in warns], [True, True])
+        self.assertIn('pytest -x', ' '.join(warns))
+        self.assertIn('a.py', ' '.join(warns))
+
+    def test_r4_two_repeats_are_fine(self):
+        self.add('s1aaaaaa', 'a1', desc='Loop A', steps=[('Bash', {'command': 'git status'}, 'clean')] * 2)
+        self.assertEqual(self.warnings(self.view()), [])
+
+    # R5
+    def test_r5_over_100k_tokens_without_a_change_or_a_report(self):
+        self.add('s1aaaaaa', 'a1', desc='Reader', tokens=120000, steps=[('Read', {'file_path': f'f{i}'}, 'x') for i in range(6)])
+        self.add('s1aaaaaa', 'a2', desc='Writer', tokens=120000,
+                 steps=[('Read', {'file_path': 'f'}, 'x'), ('Write', {'file_path': 'g', 'content': 'c'}, 'ok')])
+        self.add('s1aaaaaa', 'a3', desc='Small', tokens=90000, steps=[('Read', {'file_path': f'f{i}'}, 'x') for i in range(6)])
+        self.add('s1aaaaaa', 'a4', desc='Reporter', tokens=120000, steps=[('Read', {'file_path': 'f'}, 'x'), ('SendMessage', {'message': 'm'}, 'ok')])
+        warns = self.warnings(self.view())
+        self.assertEqual(len(warns), 1)
+        self.assertIn('no real work', warns[0])
+        self.assertIn('Reader', warns[0])
+
+    # R6
+    def test_r6_an_opus_agent_mostly_reading_could_run_cheaper(self):
+        self.add('s1aaaaaa', 'a1', desc='Opus reader', model='claude-opus-5', steps=self.READS)
+        self.add('s1aaaaaa', 'a2', desc='Sonnet reader', model='claude-sonnet-5-5', steps=self.READS)
+        out = self.view()
+        cheaper = [l for l in out.splitlines() if l.startswith('Cheaper:')]
+        self.assertEqual(len(cheaper), 1)
+        self.assertIn('Opus reader', cheaper[0])
+
+    def test_r6_an_opus_agent_that_edits_is_left_alone(self):
+        steps = self.READS[:4] + [('Edit', {'file_path': f'f{i}', 'old_string': 'a', 'new_string': str(i)}, 'ok') for i in range(8)]
+        self.add('s1aaaaaa', 'a1', desc='Opus builder', model='claude-opus-5', steps=steps)
+        self.assertNotIn('Cheaper:', self.view())
+
+    def test_r6_the_full_test_suite_more_than_three_times(self):
+        suite = ('Bash', {'command': 'cd /x && python3 /work/tests.py 2>&1 | tail -5'}, 'OK')
+        edit = lambda n: ('Edit', {'file_path': 'a.py', 'old_string': 'a', 'new_string': str(n)}, 'ok')
+        steps = [suite, edit(1), suite, edit(2), suite, edit(3), suite]
+        self.add('s1aaaaaa', 'a1', desc='Tester', steps=steps)
+        self.add('s1aaaaaa', 'a2', desc='Careful', steps=steps[:-1])   # three runs
+        self.add('s1aaaaaa', 'a3', desc='Picky', steps=[('Bash', {'command': f'python3 tests.py Route.test_{n}'}, 'OK') if n % 2 else edit(n)
+                                                       for n in range(1, 12)])
+        cut = [l for l in self.view().splitlines() if l.startswith('Cut:')]
+        self.assertEqual(len(cut), 1)
+        self.assertIn('Tester', cut[0])
+        self.assertIn('4 times', cut[0])
+
+    def test_r6_an_agent_whose_chat_is_closed(self):
+        self.add('s1aaaaaa', 'a1', desc='Orphan', quiet=12 * 60, age=2400, main=False, steps=[('Read', {'file_path': 'x'}, 'ok')])
+        self.main_chat('s1aaaaaa', quiet=45 * 60)
+        self.add('s2bbbbbb', 'a2', desc='Attended', quiet=12 * 60, age=2400, main=False, steps=[('Read', {'file_path': 'x'}, 'ok')])
+        self.main_chat('s2bbbbbb', quiet=60)
+        cut = [l for l in self.view().splitlines() if l.startswith('Cut:')]
+        self.assertEqual(len(cut), 1)
+        self.assertIn('Orphan', cut[0])
+        self.assertIn('chat is closed', cut[0])
+
+    def test_r6_at_most_three_suggestions(self):
+        for n in range(5):
+            self.add('s1aaaaaa', f'a{n}', desc=f'Reader {n}', model='claude-opus-5', steps=self.READS)
+        out = self.view()
+        self.assertEqual(len([l for l in out.splitlines() if l.startswith(('Cut:', 'Cheaper:'))]), 3)
+
+    # R7
+    def test_r7_no_warnings_section_when_nothing_is_wrong(self):
+        self.add('s1aaaaaa', 'a1', steps=[('Read', {'file_path': 'x'}, 'ok'), ('Edit', {'file_path': 'x', 'old_string': 'a', 'new_string': 'b'}, 'ok')])
+        out = self.view()
+        self.assertNotIn('Warnings', out)
+        self.assertEqual(self.warnings(out), [])
+        self.assertIn('Fix the lock', out)
+
+    def test_r7_warnings_get_their_own_section_when_there_are_some(self):
+        self.add('s1aaaaaa', 'a1', quiet=11 * 60, age=1800, steps=[('Read', {'file_path': 'x'}, 'ok')])
+        self.assertIn('Warnings', self.view())
+
+    # reaching the user, and read-only
+    def prompt(self, text):
+        return route.decide({'hook_event_name': 'UserPromptSubmit', 'session_id': 'chat', 'prompt': text})
+
+    def test_typed_agentview_is_answered_by_the_hook_without_the_model(self):
+        self.add('s1aaaaaa', 'a1', steps=[('Read', {'file_path': 'x'}, 'ok')])
+        with unittest.mock.patch.object(agentview, 'PROJECTS', self.projects):
+            out = self.prompt('/agentview')
+        self.assertEqual(out['decision'], 'block')   # the prompt never reaches the model
+        self.assertIn('Fix the lock', out['reason'])
+        self.assertIn('Slots 1/8', out['reason'].splitlines()[0])
+        for other in ('/agentviewer', 'go on', 'what does /agentview do'):
+            self.assertNotEqual((self.prompt(other) or {}).get('decision'), 'block', other)
+
+    def test_the_main_chats_tool_limit_is_unchanged(self):
+        out = route.decide(pre('Bash', 'chat', tool_input={'command': 'python3 agentview.py'}))
+        self.assertEqual(out['hookSpecificOutput']['permissionDecision'], 'deny')
+
+    def test_the_script_prints_the_screen_and_changes_nothing(self):
+        self.add('s1aaaaaa', 'a1', steps=[('Read', {'file_path': 'x'}, 'ok')])
+        def tree():
+            return {os.path.join(d, f): os.stat(os.path.join(d, f)).st_mtime_ns for root in (self.state, self.cfg)
+                    for d, _, names in os.walk(root) for f in names}
+        before = tree()
+        env = dict(os.environ, CLAUDE_GUARD_STATE=self.state, CLAUDE_CONFIG_DIR=self.cfg, CLAUDE_GUARD_PS=os.devnull)
+        done = subprocess.run([sys.executable, os.path.join(HERE, 'agentview.py')], env=env, capture_output=True, text=True,
+                              cwd=TMP, timeout=20)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertIn('Fix the lock', done.stdout)
+        self.assertEqual(tree(), before)
+        self.assertEqual(done.stderr, '')
+
+    def test_a_broken_transcript_does_not_break_the_screen(self):
+        self.add('s1aaaaaa', 'a1', steps=[('Read', {'file_path': 'x'}, 'ok')])
+        with open(os.path.join(self.proj, 's1aaaaaa', 'subagents', 'agent-a1.jsonl'), 'a') as f:
+            f.write('{"type": "assistant", "message": \nnot json at all\n')
+        self.assertIn('Fix the lock', self.view())
+
 
 if __name__ == '__main__':
     unittest.main()

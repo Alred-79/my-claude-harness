@@ -59,6 +59,7 @@ The 14 written here, 10 of them with an `evals/` folder:
 | [save](skills/save/) | Keeps what you agreed in the project's files. The main chat runs it; you can type `/save` too |
 | [quick](skills/quick/) | Type `/quick` before a prompt: the main chat does it itself, with no subagents |
 | [think](skills/think/) | Type `/think` before a prompt: three different directions at once, then one recommendation |
+| [agentview](skills/agentview/) | Type `/agentview`: every running agent on one screen, with warnings (idle, blocked, going in circles, no real work), estimated finish times and what to cut |
 | [heavy](skills/heavy/) | Type `/heavy` before or during expensive work: lifts the fast-usage and 8-at-once limits until the 5-hour window resets |
 
 Also installed:
@@ -89,7 +90,7 @@ Also installed:
 - The guard and queue are built for plans with 5-hour and weekly limits. An account billed per token has no windows, so the guard never blocks and queued jobs start right away.
 - The 400k main-session cap needs a model whose context window is larger than 400k.
 - The installer's tests do not cover signing in, the scheduler running jobs, or live agents and hooks inside a real session.
-- Every skill written here except `save`, `quick`, `think` and `heavy` ships eval cases, each run once and without a benchmark, so no skill has a measured gain. Claims that were corrected are logged in [docs/ACCURACY.md](docs/ACCURACY.md).
+- Every skill written here except `save`, `quick`, `think`, `heavy` and `agentview` ships eval cases, each run once and without a benchmark, so no skill has a measured gain. Claims that were corrected are logged in [docs/ACCURACY.md](docs/ACCURACY.md).
 - Plugins install from their authors' sources and can change when those update.
 
 ## Credits and licence
