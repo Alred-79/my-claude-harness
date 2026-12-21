@@ -4320,6 +4320,20 @@ class AgentView(unittest.TestCase):
         self.add('s1aaaaaa', 'a1', parent='o1', quiet=30, age=900, desc='Helper', steps=[('Read', {'file_path': 'x'}, 'ok')])
         self.assertEqual(self.warnings(self.view()), [])
 
+    def test_r2_an_orchestrator_waiting_on_a_child_in_a_long_silent_run_is_not_idle(self):
+        self.add('s1aaaaaa', 'o1', kind='orchestrator', quiet=15 * 60, age=3000, desc='Boss',
+                 steps=[('Agent', {'prompt': 'go'}, None)])
+        self.add('s1aaaaaa', 'c1', parent='o1', quiet=12 * 60, age=1500, desc='Child tests',
+                 steps=[('Edit', {'file_path': 'a', 'old_string': 'x', 'new_string': 'y'}, 'ok'), ('Bash', {'command': 'pytest'}, None)])
+        self.assertFalse([w for w in self.warnings(self.view()) if 'Boss' in w])
+
+    def test_r2_an_orchestrator_waiting_on_a_call_with_no_running_child_is_still_idle(self):
+        self.add('s1aaaaaa', 'o1', kind='orchestrator', quiet=15 * 60, age=3000, desc='Boss',
+                 steps=[('Agent', {'prompt': 'go'}, None)])
+        warns = self.warnings(self.view())
+        self.assertEqual(len(warns), 1)
+        self.assertIn('idle', warns[0])
+
     # R3
     def test_r3_blocked_after_five_minutes_on_a_permission_prompt(self):
         self.add('s1aaaaaa', 'a1', quiet=6 * 60, age=900, desc='Stuck one', steps=[('Bash', {'command': 'rm -rf x'}, None)])
@@ -4337,6 +4351,13 @@ class AgentView(unittest.TestCase):
         self.assertEqual(len(warns), 1)
         self.assertIn('blocked', warns[0])
         self.assertIn('6 min', warns[0])
+
+    def test_r3_a_spawn_that_never_started_frees_its_slot_when_the_router_does(self):
+        self.log('s1aaaaaa', 'w1', age=route.START_GRACE + 60, child=False)
+        self.log('s1aaaaaa', 'w2', age=route.START_GRACE - 60, child=False)
+        out = self.view()
+        self.assertIn('Slots 1/8', out.splitlines()[0])
+        self.assertEqual(len(self.warnings(out)), 1)   # the long wait is still reported
 
     # R4
     def edits(self, n, extra=()):
@@ -4379,6 +4400,20 @@ class AgentView(unittest.TestCase):
         self.assertIn('no real work', warns[0])
         self.assertIn('Reader', warns[0])
 
+    def test_r5_agents_that_only_read_are_not_expected_to_change_files(self):
+        for i, kind in enumerate(('review-worker', 'research-worker', 'web-researcher', 'Explore', 'adversarial-verifier', 'security-worker')):
+            self.add('s1aaaaaa', f'k{i}', kind=kind, desc=f'Look {i}', tokens=150000, steps=[('Read', {'file_path': f'f{n}'}, 'x') for n in range(6)])
+        self.add('s1aaaaaa', 'd1', kind='worker-opus', desc='Review the diff', tokens=150000, steps=[('Read', {'file_path': f'f{n}'}, 'x') for n in range(6)])
+        self.add('s1aaaaaa', 'd2', kind='worker-sonnet', desc='Research the options', tokens=150000, steps=[('Read', {'file_path': f'f{n}'}, 'x') for n in range(6)])
+        self.assertEqual(self.warnings(self.view()), [])
+
+    def test_r5_a_worker_that_should_change_files_still_warns_even_if_it_mentions_review(self):
+        self.add('s1aaaaaa', 'a1', kind='worker-opus', desc='Fix the lock after review', tokens=150000,
+                 steps=[('Read', {'file_path': f'f{n}'}, 'x') for n in range(6)])
+        warns = self.warnings(self.view())
+        self.assertEqual(len(warns), 1)
+        self.assertIn('no real work', warns[0])
+
     # R6
     def test_r6_an_opus_agent_mostly_reading_could_run_cheaper(self):
         self.add('s1aaaaaa', 'a1', desc='Opus reader', model='claude-opus-5', steps=self.READS)
@@ -4387,6 +4422,13 @@ class AgentView(unittest.TestCase):
         cheaper = [l for l in out.splitlines() if l.startswith('Cheaper:')]
         self.assertEqual(len(cheaper), 1)
         self.assertIn('Opus reader', cheaper[0])
+
+    def test_r6_opus_reviewers_and_researchers_reading_is_policy_not_waste(self):
+        self.add('s1aaaaaa', 'a1', kind='review-worker', desc='Check the diff', model='claude-opus-5', steps=self.READS)
+        self.add('s1aaaaaa', 'a2', kind='worker-opus', desc='Review the plan', model='claude-opus-5', steps=self.READS)
+        self.add('s1aaaaaa', 'a3', kind='security-worker', desc='Audit auth', model='claude-opus-5', steps=self.READS)
+        self.add('s1aaaaaa', 'a4', kind='adversarial-verifier', desc='Verify claims', model='claude-opus-5', steps=self.READS)
+        self.assertNotIn('Cheaper:', self.view())
 
     def test_r6_an_opus_agent_that_edits_is_left_alone(self):
         steps = self.READS[:4] + [('Edit', {'file_path': f'f{i}', 'old_string': 'a', 'new_string': str(i)}, 'ok') for i in range(8)]

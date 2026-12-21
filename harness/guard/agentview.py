@@ -14,7 +14,7 @@ import burst, route, usage
 PROJECTS = os.path.join(os.environ.get('CLAUDE_CONFIG_DIR') or os.path.expanduser('~/.claude'), 'projects')
 IDLE = 600            # R2: no activity for this long (seconds)
 BLOCKED = 300         # R3: waiting this long on a permission prompt or a slot
-BLOCKED_END = 900     # a spawn that never started is forgotten after this
+BLOCKED_END = 900     # a spawn that never started is forgotten after this (it stops holding a slot at route.START_GRACE)
 REPEATS = 3           # R4: the same action this many times with nothing changing
 NO_WORK = 100_000     # R5: tokens
 CLOSED = 1800         # R6: the chat's own transcript quiet this long
@@ -24,6 +24,8 @@ CHANGES = ('Edit', 'Write', 'MultiEdit', 'NotebookEdit')
 WAITS = ('Agent', 'Task', 'TaskOutput', 'SendMessage', 'Monitor', 'Workflow')   # waiting on these is not a prompt
 REPORTS = ('SendMessage', 'Agent', 'Task')
 READS = ('Read', 'Grep', 'Glob')
+READ_ONLY_KINDS = ('review-worker', 'research-worker', 'web-researcher', 'Explore', 'adversarial-verifier', 'security-worker')
+READ_ONLY_TASK = re.compile(r'^\s*(review|research)', re.I)   # a description that starts so marks a job that only reads
 READ_ONLY = {'ls', 'cat', 'grep', 'rg', 'find', 'head', 'tail', 'wc', 'file', 'stat', 'pwd', 'tree', 'du', 'which'}
 READ_GIT = {'log', 'diff', 'status', 'show', 'ls-files', 'blame'}
 TEST_ARGS_SKIPPED = {'discover', 'test', 'run', '.', './...'}
@@ -120,6 +122,11 @@ def parse(path):
                         action['result'], action['error'] = text_of(b.get('content')), bool(b.get('is_error'))
     return {'model': model, 'tokens': tokens, 'actions': actions, 'cwd': cwd, 'first': first, 'last': last,
             'closing': text_turn}
+
+
+def read_only(kind, task):
+    """True for an agent whose job is reading until it reports, so R5 and R6 do not apply to it."""
+    return kind in READ_ONLY_KINDS or bool(READ_ONLY_TASK.match(str(task)))
 
 
 def family(model):
@@ -313,6 +320,11 @@ def activity(a, by_id, seen=()):
     return at
 
 
+def waiting_on_child(a, by_id):
+    """True when a child this agent started is still running: waiting on it is not idling."""
+    return any(c in by_id for c in a['children'])
+
+
 def main_quiet(sid, now):
     found = glob.glob(os.path.join(PROJECTS_NOW[0], '*', f'{sid}.jsonl'))
     return now - os.path.getmtime(found[0]) if found else None
@@ -342,13 +354,13 @@ def screen(now=None, state=None, projects=None):
             blocked = f'! blocked {int(a["quiet"] // 60)} min  {name}  waiting on {pending["name"]} (approval or a long run)'
         if blocked:
             warnings.append(blocked)
-        elif a['quiet'] >= IDLE and not a.get('unbound'):
+        elif a['quiet'] >= IDLE and not a.get('unbound') and not (pending and pending['name'] in WAITS and waiting_on_child(a, by_id)):
             last = a['actions'][-1]['name'] if a['actions'] else 'nothing yet'
             warnings.append(f'! idle {int(a["quiet"] // 60)} min  {name}  last: {last}')
         loop = circles(a['actions'])
         if loop:
             warnings.append(f'! circles  {name}  {short(loop[0], 40)} x{loop[1]}, nothing changing')
-        if (a['tokens'] > NO_WORK and not any(x['name'] in CHANGES and not x['error'] for x in a['actions'])
+        if (a['tokens'] > NO_WORK and not read_only(a['kind'], a['task']) and not any(x['name'] in CHANGES and not x['error'] for x in a['actions'])
                 and not any(x['name'] in REPORTS for x in a['actions']) and not (a['info'] and a['info']['closing'])):
             warnings.append(f'! no real work  {name}  {tokens_text(a["tokens"])} tokens, no file changed, no report')
         # suggestions
@@ -361,11 +373,12 @@ def screen(now=None, state=None, projects=None):
         if full > SUITE_RUNS:
             cuts.append((1, f'Cut: "{name}" ran the full test suite {full} times; run only the tests it changed.'))
         calls = a['actions']
-        if a['model'] == 'opus' and len(calls) >= 10 and sum(map(reads, calls)) / len(calls) >= 0.7:
+        if a['model'] == 'opus' and not read_only(a['kind'], a['task']) and len(calls) >= 10 and sum(map(reads, calls)) / len(calls) >= 0.7:
             cheaper.append((2, f'Cheaper: "{name}" is mostly reading ({sum(map(reads, calls))} of {len(calls)} calls); '
                                'Sonnet or Haiku would do.'))
     headless = burst.headless()
-    slots = len(rows) + len(headless)
+    # a spawn that never started stops holding a slot when the router frees it, even while its long wait is still reported
+    slots = len([a for a in rows if not (a.get('unbound') and now - a['start'] >= route.START_GRACE)]) + len(headless)
     plan = burst.usage_line() or 'Usage: ?'
     out = [f'{plan}  Slots {slots}/{burst.AT_ONCE}']
     if warnings:

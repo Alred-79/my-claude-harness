@@ -20,8 +20,8 @@ The user waits on agents a lot and cannot see what is using the slots, what is w
 - R2. WHEN an agent has had no activity for 10 min THEN warn idle.
 - R3. WHEN an agent has waited over 5 min on a slot or a permission prompt THEN warn blocked.
 - R4. WHEN an agent repeats the same command, file edit or failing test 3+ times with nothing changing between THEN warn circles.
-- R5. WHEN an agent has used over 100k tokens with no file changed and no report THEN warn no real work.
-- R6. WHEN an Opus agent is mostly reading, or the full test suite has run more than 3 times, or the agent's chat is closed THEN suggest a cheaper model or a cut.
+- R5. WHEN an agent expected to change files has used over 100k tokens with no file changed and no report THEN warn no real work. Read-only kinds are exempt: review-worker, research-worker, web-researcher, Explore, adversarial-verifier, security-worker, and any agent whose description starts "Review" or "Research". (Recheck needed: the R5 check result predates this exemption.)
+- R6. WHEN an Opus agent that is not one of the read-only kinds listed under R5 is mostly reading (Opus reviewers are deliberate policy), or the full test suite has run more than 3 times, or the agent's chat is closed THEN suggest a cheaper model or a cut. (Recheck needed: the R6 check result predates this exemption.)
 - R7. WHEN nothing is wrong THEN no warnings section appears.
 
 ## Output shape
@@ -33,7 +33,8 @@ Rejected: adding the script to the guard's allow-list (weakens the main-chat lim
 
 ## Accepted gaps
 - Heuristics, not facts. Tokens are input, cache-creation and output tokens (cache reads excluded). A "report" is a SendMessage, a delegated Agent call or a final text turn. "Chat closed" means the chat's transcript has been quiet for 30 min and the agent for 10 min.
-- A spawn that never started (denied) shows as blocked for 5 to 15 min.
+- A spawn that never started (denied) stops counting toward the slots after 300 s, as in route.py (START_GRACE), but still shows as blocked until 15 min.
+- An agent waiting on a child that is still running is never warned idle; the child's own quiet time is what counts.
 - Headless `claude -p` runs count toward the slots and get a row, but have no tokens or estimate.
 - Agents started inside a Workflow are not in the guard's spawn log, so they are not shown.
 
