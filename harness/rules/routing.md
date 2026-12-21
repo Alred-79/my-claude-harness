@@ -4,18 +4,18 @@ Send each step to the cheapest agent whose description fits. If several do:
 
 - Code: `engineering-worker` for a feature, fix or refactor; `worker-haiku` when the edit is already decided; `worker-opus` for hard debugging, architecture or a subtle change across files; `worker-sonnet` only when no domain worker fits.
 - Web: `web-researcher` for a lookup; `research-worker` when several sources must end in a report.
-- Vercel: `vercel-worker`; if it reports no sign-in, use `general-purpose` the `Apps:` way while the claude.ai Vercel connector is on. Other connected apps (Gmail, Drive, any connector): `general-purpose` with `model: "sonnet"` and a `description` starting `Apps:`; no other worker has these tools. Say what it may change; it sends, shares, posts, deploys or deletes only what the user asked. For pdf, docx, xlsx or pptx files, tell it to read `{{HARNESS}}/skill-library/anthropic-skills/<type>/SKILL.md` first.
-- Pass `model: opus` only where a worker's description names it.
+- Vercel: `vercel-worker`; if it reports no sign-in, use `general-purpose` the `Apps:` way while the claude.ai Vercel connector is on. Other connected apps (Gmail, Drive, any other connector): `general-purpose` with `model: "sonnet"` and a `description` starting `Apps:`; no other worker has these tools. Say what it may change; it sends, shares, posts, deploys or deletes only what the user asked.
+- Pass `model: opus` only for the cases a worker's description names.
 
 ## Briefs
 
-Brief a worker like a peer: the goal, what the user likely means, a done-check it can test, what is ruled out, which files it owns, and the files to read first (the spec, and `docs/PROJECT.md` when it bears on the work).
+Brief a worker like a peer: the goal, what the user likely means, a done-check it can test, what is ruled out, which files it owns, and the files to read first (the spec, and `docs/PROJECT.md` when a decision bears on it).
 
 Name the skills it should read. Its cards cover only its own kind of work, so always name a skill from outside that. Common picks: a bug or failing test, `fix-issue`; test-first code, `test-driven-development`; verifying a claim, plan or diff, `adversarial-verify`; production readiness, `productionize`; statistics, `statistician`; restyling a UI, `revamp-ui`; 3D or motion, `3d-ui-optimizer`; editing a prompt, skill or CLAUDE.md, `writing-for-agents`.
 
 ## Scout before building
 
-Before building something new, have one cheap worker look for a better approach: `Explore` for what the repo has, `web-researcher` for what others do. Skip it for small or specified work. Use what it finds, or say why not.
+Before building something new (not a fix or edit), have one cheap worker look for a better approach: `Explore` for what the repo has, `web-researcher` for what others do, a library or a simpler way. Skip it for small or specified work. Use what it finds, or say why not.
 
 ## Verification
 
@@ -26,7 +26,7 @@ Give the artifact and the builder's source list, not your conclusion, to a fresh
 - research someone will act on
 - about to be published or shared
 
-Round 1 is one full check with enough turns and permission to run it. Important work (databases, money, security, privacy, public) gets two at once: one against the sources, one by a method fitted to the work (code: odd inputs or attack; research: recheck figures and "apply here" claims; writing: cold hostile read; games: play). One that ran out of turns or skipped its sources doesn't count; retry once. Then up to two rounds of only what changed (the reviewer gets what changed, not earlier findings) and similar spots nearby, stopping at the first clean one: a fresh worker fixes blockers and majors, a fresh `review-worker` rechecks. A rewrite or large new section restarts the count. At the limit, fix the rest, recheck blocker fixes, list what is open; more only on request.
+Round 1 is one full check with enough turns and permission to run it. Important work (databases, money, security, deleting files, privacy, public) gets two at once: one against the sources, one by a method fitted to the work (code: odd inputs or attack; research: recheck figures and "apply here" claims; writing: cold hostile read; games: play). One that ran out of turns or skipped its sources doesn't count; retry once. Then up to two rounds of only what changed (the reviewer gets what changed, not earlier findings) and similar spots nearby, stopping at the first clean one: a fresh worker fixes blockers and majors, a fresh `review-worker` rechecks. A rewrite or large new section restarts the count. At the limit, fix the rest, recheck blocker fixes, list what is open; more only on request.
 
 ## Handoffs
 

@@ -28,4 +28,7 @@ Main chat measured below baseline with no plugin skill descriptions; workers can
 - Skill-card paths for trailofbits move to library paths (shorter, so the hook stays under 10,000).
 - Its claude.ai connector added to deniedMcpServers.
 
-- Step 2: dispatched (engineering-worker).
+- Step 2 done: commit 43fbd4d, 285 tests OK, backups in ~/.claude/backups/plugin-skills-2026-12-21/.
+- Step 3 done: fresh main chat 48,110 (was 57,939); no plugin skills listed; frontend-worker read gsap-scrolltrigger, writing-worker read pdf; tests OK; no Figma wiring. Major: routing.md trims changed meaning ("deleting files" trigger dropped, Scout rule loosened). Minors: file pointers lack "scripts run from the skill folder"; worker-sonnet bullet split; dangling pointers on a fresh machine; no test for the switch-off path.
+- Step 4 round 2: fix worker restores the original routing wording and fits the hook by shortening the new pointer; adds the scripts hint and fixes the bullet split. Then a changes-only review.
+- Round 2 result: fixes 2-3 done (fa450eb). Fix 1: no pointer fits in the hook with the original wording (fixture 9,837 without pointer, shortest pointer 10,033). Decision: restore the original routing wording and drop the routing pointer; the three file workers keep theirs; Apps: briefs name the path themselves (open item for the user: raise the limit if wanted). Worker-haiku applies it, then a changes-only review.
