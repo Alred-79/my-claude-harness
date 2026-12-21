@@ -233,7 +233,7 @@ class Install:
                 'PreCompact': [{'matcher': 'manual', 'hooks': [{**project, 'timeout': 120, 'onFailure': 'block'}]},
                                {'matcher': 'auto', 'hooks': [project]}],
                 'SubagentStart': [{'hooks': [context, route]}],
-                'SubagentStop': [{'hooks': [route]}],
+                'SubagentStop': [{'hooks': [route]}, {'hooks': [lock]}],
                 'Stop': [{'hooks': [autosave, wrapup]}, {'hooks': [lock]}],
                 'SessionEnd': [{'hooks': [lock]}]}
 

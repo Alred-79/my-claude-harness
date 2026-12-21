@@ -1,13 +1,14 @@
 #!/usr/bin/env python3
-"""PreToolUse, Stop and SessionEnd hook: one chat at a time edits a git repo or the config dir.
+"""PreToolUse, Stop, SubagentStop and SessionEnd hook: one chat at a time edits a git repo or the config dir.
 
 The first edit (Edit, Write, MultiEdit, NotebookEdit, or a Bash command that clearly writes) claims the folder: the
 nearest ancestor with `.git`, else the config dir for a path under it. Another chat's edit there is refused with the
 holder named. Workers of the same chat share the claim, since their hook input carries the main chat's session_id.
 Reading, paths outside a repo, the scratchpad and the config dir's per-chat folders are never locked.
 
-Released at SessionEnd, at a main-chat Stop with no subagent or background task still running, or after STALE seconds
-without an edit by the holder. Escapes: CLAUDE_EDIT_LOCK=off, or delete the lock file (the lock folder is never locked).
+Released at SessionEnd, at a main-chat Stop with no subagent or background agent still running, when the last subagent
+ends after the main chat had already stopped, or after STALE seconds without an edit by the holder. A background shell
+does not hold it. Escapes: CLAUDE_EDIT_LOCK=off, or delete the lock file (the lock folder is never locked).
 Fails open: any error allows the call, and an allowed call prints nothing. No subprocess.
 """
 import hashlib, json, os, re, shlex, sys, tempfile, time
@@ -396,24 +397,80 @@ def claim(hook):
                 h = {'root': r, 'session': session, 'agent_type': hook.get('agent_type') or 'main chat',
                      'task': task(hook), 'since': now, 'last': now}
             save(lock_path(r), h)
+        if not hook.get('agent_id') and os.path.exists(wait_path(session)):
+            os.remove(wait_path(session))  # the main chat is working again
     return None
 
 
+def wait_path(session):
+    """The note that the session's main chat stopped while its agents still ran. Not a .json file, so never a lock."""
+    return os.path.join(LOCKS, 'wait-' + hashlib.sha1(str(session).encode()).hexdigest()[:16])
+
+
 def release(session):
+    """Frees every lock of the session and its wait note."""
     with all_locks():
         for name in os.listdir(LOCKS):
             path = os.path.join(LOCKS, name)
             if name.endswith('.json') and (read(path) or {}).get('session') == session:
                 os.remove(path)
+        if os.path.exists(wait_path(session)):
+            os.remove(wait_path(session))
 
 
-def busy(hook):
-    """Whether the main chat still has a subagent or background task running."""
-    if hook.get('background_tasks'):
+def agent_tasks(hook):
+    """The background agents and workflows in the hook input, or None when it is not a list of tasks (then unsure).
+    A background shell or monitor does not count: it is not a chat that edits."""
+    tasks = hook.get('background_tasks')
+    if tasks is None:
+        return []
+    if not isinstance(tasks, list) or not all(isinstance(t, dict) for t in tasks):
+        return None
+    return [t for t in tasks if re.search('agent|workflow', str(t.get('type')), re.I)]
+
+
+def alive(route, s, now, grace):
+    """Whether a spawn record may still be running. Without grace a spawn whose start never matched (a fork, say)
+    counts until RUN_TTL, not just START_GRACE."""
+    return route.running(s, now) if grace else not s.get('stopped') and now - s['t'] < route.RUN_TTL
+
+
+def busy(hook, finished=None, grace=True):
+    """Whether the session still has a subagent running, or a background agent or workflow. `finished` is the agent that
+    is ending right now: route.py may not have marked it stopped yet, since the hooks of one event run side by side."""
+    if agent_tasks(hook) != []:
         return True
     route, log = spawns(hook.get('session_id'))
     now = time.time()
-    return any(route.running(s, now) for s in log)
+    return any(alive(route, s, now, grace) for s in log if not finished or s.get('child') != finished)
+
+
+def wait(hook):
+    """Notes that the main chat stopped while agents still ran, so the last one to end frees the locks. The note is
+    unsure, and so frees nothing early, when more agents or workflows run than the spawn log tracks."""
+    tasks = agent_tasks(hook)
+    route, log = spawns(hook.get('session_id'))
+    now = time.time()
+    tracked = [s for s in log if s.get('parent') == 'main' and alive(route, s, now, False)]
+    sure = tasks is not None and not any('workflow' in str(t.get('type')).lower() for t in tasks) and len(tasks) <= len(tracked)
+    with all_locks():
+        save(wait_path(hook['session_id']), {'session': hook['session_id'], 't': now, 'sure': sure})
+
+
+def job_over(hook):
+    """At a SubagentStop: whether the main chat stopped earlier, is sure of every agent it waited on, has spawned
+    nothing since, and no agent of the session may still run. When unsure the hold stays, for the idle release."""
+    try:
+        with open(wait_path(hook['session_id'])) as f:
+            waited = json.load(f)
+    except (OSError, ValueError):
+        return False
+    if not waited.get('sure'):
+        return False
+    route, log = spawns(hook['session_id'])
+    if any(s.get('parent') == 'main' and s.get('t', 0) > waited['t'] for s in log):
+        return False  # the main chat is in a new turn
+    return not busy(hook, hook.get('agent_id'), grace=False)
 
 
 def decide(hook):
@@ -424,7 +481,12 @@ def decide(hook):
         return claim(hook)
     if event == 'SessionEnd' and session:
         release(session)
-    elif event == 'Stop' and session and not hook.get('agent_id') and not busy(hook):
+    elif event == 'Stop' and session and not hook.get('agent_id'):
+        if busy(hook):
+            wait(hook)  # SubagentStop frees it when the last agent ends
+        else:
+            release(session)
+    elif event == 'SubagentStop' and session and job_over(hook):
         release(session)
     return None
 

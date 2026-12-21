@@ -4341,9 +4341,122 @@ class EditLock(unittest.TestCase):
         log(stopped=False)
         self.assertTrue(stop())  # its worker is still running
         log(stopped=True)
-        self.assertTrue(stop(background_tasks=[{'type': 'shell', 'command': 'sleep 99'}]))
+        self.assertTrue(stop(background_tasks=[{'type': 'local_agent'}]))  # a background agent may still edit
         self.assertTrue(stop(agent_id='w1', agent_type='worker-sonnet'))  # not the main chat
         self.assertFalse(stop())
+
+    def test_a_background_shell_or_monitor_does_not_hold_the_lock_at_stop(self):
+        for task in ({'type': 'shell', 'command': 'npm run dev'}, {'type': 'shell', 'command': 'sleep 99'}, {'type': 'monitor'}):
+            self.assertIsNone(self.write('A', os.path.join(self.repo, 'a')))
+            lock.decide(dict(hook_event_name='Stop', session_id='A', background_tasks=[task]))
+            self.assertEqual(self.held(), {}, task)
+
+    def spawn_log(self, session, *children):
+        """Spawn records of running children (child id, stopped or not) for the session, as route.py keeps them."""
+        spawns = [dict(parent='main', type='worker-sonnet', prompt='x', t=time.time() - 60, child=c,
+                       **({'stopped': time.time()} if stopped else {})) for c, stopped in children]
+        with open(os.path.join(self.state, f'spawns-{session}.json'), 'w') as f:
+            json.dump({'spawns': spawns, 'counts': {}}, f)
+
+    def stop(self, session='A', **extra):
+        lock.decide(dict(dict(hook_event_name='Stop', session_id=session, background_tasks=[]), **extra))
+
+    def sub_stop(self, child, session='A'):
+        lock.decide(dict(hook_event_name='SubagentStop', session_id=session, agent_id=child, agent_type='worker-sonnet'))
+
+    def test_the_last_subagent_to_finish_releases_a_lock_whose_main_chat_already_stopped(self):
+        self.spawn_log('A', ('w1', False), ('w2', False))
+        self.assertIsNone(self.write('A', os.path.join(self.repo, 'a'), agent_id='w1', agent_type='worker-sonnet'))
+        self.stop()  # main ended its turn to wait: both workers still run, so the hold stays
+        self.assertTrue(self.held())
+        self.sub_stop('w1')  # route.py has not marked w1 stopped yet: hooks of one event run side by side
+        self.assertTrue(self.held())  # w2 is still running
+        self.spawn_log('A', ('w1', True), ('w2', False))
+        self.sub_stop('w2')
+        self.assertEqual(self.held(), {})
+        self.assertIsNone(self.write('B', os.path.join(self.repo, 'b')))
+
+    def test_a_subagent_finishing_does_not_release_while_the_main_chat_is_still_in_its_turn(self):
+        self.spawn_log('A', ('w1', False))
+        self.assertIsNone(self.write('A', os.path.join(self.repo, 'a'), agent_id='w1', agent_type='worker-sonnet'))
+        self.sub_stop('w1')  # a foreground worker returns, and main goes on to its next call
+        self.assertTrue(self.held())
+
+    def test_a_main_chat_edit_after_its_stop_keeps_the_hold_until_its_next_stop(self):
+        self.spawn_log('A', ('w1', False))
+        self.assertIsNone(self.write('A', os.path.join(self.repo, 'a'), agent_id='w1', agent_type='worker-sonnet'))
+        self.stop()
+        self.assertIsNone(self.write('A', os.path.join(self.repo, 'a2')))  # a new turn of the main chat
+        self.sub_stop('w1')
+        self.assertTrue(self.held())
+        self.spawn_log('A', ('w1', True))
+        self.stop()
+        self.assertEqual(self.held(), {})
+
+    def test_a_subagent_stop_of_another_chat_or_without_a_lock_changes_nothing(self):
+        self.spawn_log('A', ('w1', False))
+        self.assertIsNone(self.write('A', os.path.join(self.repo, 'a'), agent_id='w1', agent_type='worker-sonnet'))
+        self.stop()
+        self.sub_stop('x1', session='B')
+        self.assertTrue(self.held())
+        self.sub_stop('w1', session='C')  # no lock of C, no error
+        self.assertTrue(self.held())
+
+    def test_an_agent_the_spawn_log_does_not_track_keeps_the_hold(self):
+        self.assertIsNone(self.write('A', os.path.join(self.repo, 'a')))
+        self.stop(background_tasks=[{'type': 'workflow'}])  # its agents have no spawn record
+        self.sub_stop('wf1')  # one workflow agent ends, another may still run
+        self.assertTrue(self.held())
+        self.spawn_log('A', ('w1', False))
+        self.stop(background_tasks=[{'type': 'workflow'}, {'type': 'local_agent'}])
+        self.spawn_log('A', ('w1', True))
+        self.sub_stop('w1')  # the tracked worker ends, the workflow may still run
+        self.assertTrue(self.held())
+
+    def test_a_spawn_that_never_bound_keeps_the_hold_past_the_start_grace(self):
+        self.spawn_log('A', ('w1', False))
+        with open(os.path.join(self.state, 'spawns-A.json')) as f:
+            data = json.load(f)
+        data['spawns'].append(dict(parent='main', type='fork', prompt='y', t=time.time() - route.START_GRACE - 100))
+        with open(os.path.join(self.state, 'spawns-A.json'), 'w') as f:
+            json.dump(data, f)
+        self.assertIsNone(self.write('A', os.path.join(self.repo, 'a'), agent_id='w1', agent_type='worker-sonnet'))
+        self.stop(background_tasks=[{'type': 'local_agent'}, {'type': 'local_agent'}])
+        data['spawns'][0]['stopped'] = time.time()
+        with open(os.path.join(self.state, 'spawns-A.json'), 'w') as f:
+            json.dump(data, f)
+        self.sub_stop('w1')  # the fork has no SubagentStart that matched its record, but it may still run
+        self.assertTrue(self.held())
+
+    def test_a_lock_a_worker_claims_after_the_main_chat_stopped_is_freed_when_it_ends(self):
+        self.spawn_log('A', ('w2', False))
+        self.stop(background_tasks=[{'type': 'local_agent'}])  # main holds nothing and waits for w2
+        self.assertIsNone(self.write('A', os.path.join(self.repo, 'a'), agent_id='w2', agent_type='worker-sonnet'))
+        self.spawn_log('A', ('w2', True))
+        self.sub_stop('w2')
+        self.assertEqual(self.held(), {})
+
+    def test_a_new_spawn_by_the_main_chat_after_its_stop_keeps_the_hold(self):
+        self.spawn_log('A', ('w1', False))
+        self.stop(background_tasks=[{'type': 'local_agent'}])
+        with open(os.path.join(self.state, 'spawns-A.json')) as f:
+            data = json.load(f)
+        data['spawns'][0]['stopped'] = time.time()
+        data['spawns'].append(dict(parent='main', type='worker-sonnet', prompt='z', t=time.time() + 1, child='w3',
+                                   stopped=time.time() + 1))  # a new turn delegates to a foreground worker
+        with open(os.path.join(self.state, 'spawns-A.json'), 'w') as f:
+            json.dump(data, f)
+        self.assertIsNone(self.write('A', os.path.join(self.repo, 'a'), agent_id='w3', agent_type='worker-sonnet'))
+        self.sub_stop('w3')  # main is in its turn again
+        self.assertTrue(self.held())
+
+    def test_background_tasks_that_are_not_a_list_count_as_busy(self):
+        for tasks in ({'type': 'agent'}, 5, True, 'agent', ['agent']):
+            self.assertIsNone(self.write('A', os.path.join(self.repo, 'a')))
+            self.stop(background_tasks=tasks)
+            self.assertTrue(self.held(), tasks)
+            self.sub_stop('w1')
+            self.assertTrue(self.held(), tasks)
 
     def test_the_env_var_turns_it_off(self):
         self.assertIsNone(self.write('A', os.path.join(self.repo, 'a')))
@@ -5077,7 +5190,7 @@ class Installer(unittest.TestCase):
         hooks = self.settings_now()['hooks']
         pre = [g for g in hooks['PreToolUse'] if 'lock.py' in json.dumps(g)]
         self.assertEqual([set(g['matcher'].split('|')) for g in pre], [{'Edit', 'Write', 'MultiEdit', 'NotebookEdit', 'Bash'}])
-        for event in ('Stop', 'SessionEnd'):
+        for event in ('Stop', 'SessionEnd', 'SubagentStop'):
             self.assertIn('lock.py', json.dumps(hooks[event]), event)
         self.assertEqual(self.install('--uninstall').returncode, 0)
         path = os.path.join(self.cfg, 'settings.json')
