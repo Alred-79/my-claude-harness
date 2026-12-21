@@ -1,19 +1,22 @@
 # Spec: checking rounds and cost rules
 
-Status: built (commits 7d55b3a..c0f1f3e, local, not pushed). Agreed 2026-12-20.
+Status: Agreed 2026-12-20
+
+Built (commits 7d55b3a..c0f1f3e, local, not pushed). Agreed 2026-12-20.
 
 ## Checking rounds (the owner's rule)
-- Normal work: round 1 is one full check that also runs the thing where it can. Then up to 2 rounds checking only what changed and similar spots nearby, stopping at the first clean one.
-- Important work (databases, money, security, deleting files, privacy, public): round 1 is two full checks in parallel by different methods. One reads it against its sources. The other runs it for real or attacks it (code), rechecks sources and figures (research), does a cold hostile read (writing) or plays it (games). Then the same up-to-2 changes-only rounds.
-- A failed round-1 check gets one retry. A rewrite restarts the count. At the limit: fix what is left, recheck blocker fixes, list what is open.
+- R1. Normal work: round 1 is one full check that also runs the thing where it can. Then up to 2 rounds checking only what changed and similar spots nearby, stopping at the first clean one.
+- R2. Important work (databases, money, security, deleting files, privacy, public): round 1 is two full checks in parallel by different methods. One reads it against its sources. The other runs it for real or attacks it (code), rechecks sources and figures (research), does a cold hostile read (writing) or plays it (games). Then the same up-to-2 changes-only rounds.
+- R3. A failed round-1 check gets one retry. A rewrite restarts the count. At the limit: fix what is left, recheck blocker fixes, list what is open.
 - Why: the 39-series review-rounds study (research/review-rounds-2026-12-20/REPORT.md, kept outside the repo). About 3 in 4 later findings were in changed parts. About 1 in 4 were missed from the start and caught mostly by a different method. In 42 of 50 cases the second method was knowable from the kind of work at the start.
 - Rejected: four full rounds; whole/fixes/whole in sequence; one checker doing both methods; parallel full checks for all work.
 
 ## Cost rules
-- Checkers run on Sonnet by default. Opus only for security, risky changes or public work. A private artifact is not public. Checkers open the builder's listed sources instead of re-deriving everything. Why: the map run cost about twice what it should; Opus checks were a third of its cost, repeat full checks 35%.
-- Small jobs (one build plus its checks) skip the orchestrator. The main chat runs rounds 2-3 itself for a single-worker job (assumed; still open, see STATE).
+- R4. Checkers run on Sonnet by default. Opus only for security, risky changes or public work. A private artifact is not public and gets one full check, not two parallel ones, unless the work is public (agreed 2026-12-21). Checkers open the builder's listed sources instead of re-deriving everything. Why: the map run cost about twice what it should; Opus checks were a third of its cost, repeat full checks 35%.
+- R5. Small jobs (one build plus its checks) skip the orchestrator. The main chat runs rounds 2-3 itself for a single-worker job (assumed; still open, see STATE).
 - Rejected: an 8-workers-per-orchestrator cap; "don't start on something still being changed" (snapshots are fine). Keep cheap-agent.
-- Speed rules (agreed 2026-12-20): while working, run only the tests that cover what changed, and the full suite once at the end. Orchestrators launch independent steps together and split a large build across 2 or 3 workers that own separate files. Why: 8 orchestrator runs (6.8 h) spent 16% of the time in full test-suite runs and long serial chains. Not: changing models (speeds were similar).
+- R6. Speed rules (agreed 2026-12-20): while working, run only the tests that cover what changed, and the full suite once at the end. Orchestrators launch independent steps together and split a large build across 2 or 3 workers that own separate files. Why: 8 orchestrator runs (6.8 h) spent 16% of the time in full test-suite runs and long serial chains. Not: changing models (speeds were similar).
+- Measured result (2026-12-21): the same map run took 52 minutes with 15 agents (6 on Opus) before the speed rules, and 22 minutes with 9 agents (0 on Opus) after.
 
 ## Bloat cuts (done)
 - Turned off, not uninstalled: superpowers, mattpocock-skills, fp-check, sharp-edges, understand-anything and the six 3D/web packs. Kept static-analysis and differential-review.
@@ -25,9 +28,9 @@ Status: built (commits 7d55b3a..c0f1f3e, local, not pushed). Agreed 2026-12-20.
 - Canva and Gamma blocked in Claude Code only, through `deniedMcpServers`. The Calendar and Claude Docs connectors stay on (the owner named only Canva and Gamma).
 - Every skill except save, brainstorming and grilling is name-only through `skillOverrides`. Plugin skills cannot be hidden, so the earlier 39-45k estimate was wrong.
 - `vercel-worker` has its own Vercel connection, loaded only for that agent. claude.ai Vercel is blocked in `deniedMcpServers` (2026-12-21) after a passing signed-in background test. Vercel goes only to `vercel-worker`; if it reports no sign-in, the owner re-runs `claude --agent vercel-worker`, then `/mcp`, then Authenticate.
-- Result: a fresh chat in an empty project started at about 59.9k tokens, then 57.8k after the cuts above; with the plugin skills moved out (below) it is about 48.1k (measured 2026-12-21, was 57.9k).
+- Result: a fresh chat in an empty project started at about 59.9k tokens, then 57.8k after the cuts above; with the plugin skills moved out (below) and claude.ai Vercel blocked it is about 39.2k (measured 2026-12-21, was 57.9k).
 - Plugin skills out of the main chat, kept for workers (you, 2026-12-21; commits 43fbd4d, fa450eb, 462ab19). 14 plugins are off, not uninstalled: figma, gsap-skills, taste-skill, frontend-design, skill-creator, conductor, telegram and the 7 trailofbits plugins. `syncClaudeAiSkills` is false. Their skills are copied to `~/.claude/harness/skill-library/`, which Claude Code does not auto-load; the installer builds it from the local plugin cache, so no third-party content is in the repo (licences).
-- Library readers: frontend-worker reads gsap and taste; writing-worker, data-worker and worker-sonnet read the pdf, docx, xlsx, pptx and docs skills; security-worker and review-worker read trailofbits. Kept on: playwright, context7, security-guidance, warp. ralph-loop and code-review are turned off in the author's install.
+- Library readers (pointers say paths are relative to the skill folder and to skip a missing file, 4da8f7f; Apps: workers get the file-skill pointer from a card file, so the orchestrator hook text is untouched, 7d4dd99): frontend-worker reads gsap and taste; writing-worker, data-worker and worker-sonnet read the pdf, docx, xlsx, pptx and docs skills; security-worker and review-worker read trailofbits. Kept on: playwright, context7, security-guidance, warp. ralph-loop and code-review are turned off in the author's install.
 - Rejected: `skillOverrides` for plugin skills (it does not apply to marketplace plugin skills).
 - Figma removed from the harness entirely (you, 2026-12-21; commit 43fbd4d): plugin off, claude.ai Figma in `deniedMcpServers`, every harness mention removed.
 - Rejected: Vercel as a normal user-level server (loads in the main chat); `disable-model-invocation` (blocks preloading).

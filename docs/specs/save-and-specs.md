@@ -36,6 +36,7 @@ The main chat is for shaping specs by talking with the user, building them from 
 - The save script's edit-after-commit option (`--amend`) is gone. Why: the user checks the list before it is committed.
 - A save run killed midway is finished by the next run or replaced by a new list; there is no undo. One lock covers every save on the machine.
 - No spec tool is adopted (see PROJECT.md).
+- `--check` hung because the merge had removed the flag and an unknown option fell through to reading stdin. Fixed in 1acdefd: an unknown option now exits 2 at once. `--ready` also lists note warnings (stale file or flag references, broken wiki links, orphan notes, an ADR without its Superseded line); they warn and do not block.
 
 ## Check results
 
