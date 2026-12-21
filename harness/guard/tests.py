@@ -5068,6 +5068,21 @@ class Installer(unittest.TestCase):
                              ('trailofbits', 'semgrep')]:
             self.assertTrue(os.path.exists(os.path.join(lib, group, skill, 'SKILL.md')), (group, skill))
 
+    def test_the_library_is_empty_when_no_plugin_is_installed_even_with_a_skills_folder_in_the_cwd(self):
+        sys.path.insert(0, os.path.join(ROOT, 'harness'))
+        import menus
+        here = os.path.join(self.base, 'here')
+        os.makedirs(os.path.join(here, 'skills', 'x'))
+        with open(os.path.join(here, 'skills', 'x', 'SKILL.md'), 'w') as f:
+            f.write('x')
+        before = os.getcwd()
+        os.chdir(here)
+        try:
+            self.assertEqual(menus.build_library(self.cfg), {})
+        finally:
+            os.chdir(before)
+        self.assertFalse(os.path.exists(menus.library_dir(self.cfg)))
+
     def agents(self):
         out = {}
         for name in os.listdir(os.path.join(self.cfg, 'agents')):

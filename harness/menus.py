@@ -128,7 +128,7 @@ def build_library(cfg):
         name, _, market = key.partition('@')
         entries = installed.get(key) or []
         path = entries[0].get('installPath', '') if entries else ''
-        if os.path.isdir(os.path.join(path, 'skills')):
+        if path and os.path.isdir(os.path.join(path, 'skills')):
             sources.setdefault('trailofbits' if market == 'trailofbits' else name, []).append(path)
     out = {}
     for group, paths in sources.items():
