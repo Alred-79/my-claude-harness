@@ -1,6 +1,7 @@
 # Local working material, not part of the published skills pack.
 /examples/
 .claude/
+docs/plans/
 
 # Python
 __pycache__/

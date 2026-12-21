@@ -202,8 +202,3 @@ Not caught: your own edits outside Claude Code; writes the command does not show
 
 Some SKILL.md files mention these as optional references. The harness does not install them, and their exact source or licence is not confirmed here: 3d-web-experience, r3f-best-practices and three-best-practices (probably emalorenzo/three-agent-skills), impeccable (pbakaus/impeccable), emil-design-eng (emilkowalski/skills), humanizer (probably blader/humanizer), code-simplifier, data-scientist, and the analysis-* and data-* skills (nimrodfisher/data-analytics-skills).
 productionize mentions a `code-audit` skill for its security step. That skill is not in this repo yet; the harness security-worker covers the step.
-
-## Links
-
-- Architecture map (private artifact, evening update 2026-12-20): https://claude.ai/artifact/7LCSNNiXmtt5TEv2Rng7zX
-- Explainer "What this harness does" (private, two pages, for new developers; update running, see STATE): https://claude.ai/artifact/KDhUdJvHo1ru4ZvfkG54Nu
