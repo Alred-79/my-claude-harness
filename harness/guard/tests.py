@@ -4414,6 +4414,35 @@ class AgentView(unittest.TestCase):
         self.assertEqual(len(warns), 1)
         self.assertIn('no real work', warns[0])
 
+    def test_r5_a_bash_command_that_is_not_a_plain_read_counts_as_work(self):
+        for i, cmd in enumerate(("sed -i '' 's/a/b/' x.py", 'echo hi > out.txt', 'git commit -m x', 'python3 tests.py', 'pytest -x',
+                                 'mv a b', 'cp a b', 'rm a', 'git diff | tee notes', 'cat a && touch b')):
+            self.add('s1aaaaaa', f'w{i}', desc=f'Runner {i}', tokens=150000,
+                     steps=[('Read', {'file_path': f'f{n}'}, 'x') for n in range(5)] + [('Bash', {'command': cmd}, 'ok')])
+        self.assertEqual(self.warnings(self.view()), [])
+
+    def test_r5_plain_reads_in_bash_are_not_work(self):
+        cmds = ('cat a.py', 'head -5 a', 'tail a', 'less a', 'grep -rn x .', 'rg x', 'ls -la', 'find . -name "*.py"', 'wc -l a', 'pwd',
+                'echo hello', 'git status', 'git log --oneline', 'git diff HEAD~1', 'git show abc', 'cat a | grep x | wc -l',
+                'git log | head -5', 'ls && pwd')
+        for i, cmd in enumerate(cmds):
+            self.add('s1aaaaaa', f'r{i}', desc=f'Looker {i}', tokens=150000,
+                     steps=[('Read', {'file_path': f'f{n}'}, 'x') for n in range(5)] + [('Bash', {'command': cmd}, 'ok')])
+        warns = self.warnings(self.view())
+        self.assertEqual(len(warns), len(cmds))
+        self.assertTrue(all('no real work' in w for w in warns))
+
+    def test_r5_a_redirect_or_a_deleting_find_is_not_a_plain_read(self):
+        for i, cmd in enumerate(('cat a > b', 'echo x >> log', 'grep x a 2>&1 | tee out', 'find . -name x -delete', 'find . -exec rm {} ;')):
+            self.add('s1aaaaaa', f'w{i}', desc=f'Writer {i}', tokens=150000,
+                     steps=[('Read', {'file_path': f'f{n}'}, 'x') for n in range(5)] + [('Bash', {'command': cmd}, 'ok')])
+        self.assertEqual(self.warnings(self.view()), [])
+
+    def test_r5_claude_code_guide_only_reads(self):
+        self.add('s1aaaaaa', 'g1', kind='claude-code-guide', desc='How do hooks work', tokens=150000,
+                 steps=[('Read', {'file_path': f'f{n}'}, 'x') for n in range(6)])
+        self.assertEqual(self.warnings(self.view()), [])
+
     # R6
     def test_r6_an_opus_agent_mostly_reading_could_run_cheaper(self):
         self.add('s1aaaaaa', 'a1', desc='Opus reader', model='claude-opus-5', steps=self.READS)

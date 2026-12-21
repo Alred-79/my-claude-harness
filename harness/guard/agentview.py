@@ -24,7 +24,10 @@ CHANGES = ('Edit', 'Write', 'MultiEdit', 'NotebookEdit')
 WAITS = ('Agent', 'Task', 'TaskOutput', 'SendMessage', 'Monitor', 'Workflow')   # waiting on these is not a prompt
 REPORTS = ('SendMessage', 'Agent', 'Task')
 READS = ('Read', 'Grep', 'Glob')
-READ_ONLY_KINDS = ('review-worker', 'research-worker', 'web-researcher', 'Explore', 'adversarial-verifier', 'security-worker')
+READ_ONLY_KINDS = ('review-worker', 'research-worker', 'web-researcher', 'Explore', 'adversarial-verifier', 'security-worker',
+                   'claude-code-guide')
+PLAIN_READS = {'cat', 'head', 'tail', 'less', 'grep', 'rg', 'ls', 'find', 'wc', 'pwd', 'echo'}   # R5: a Bash command of only these is no work
+FIND_ACTS = ('-exec', '-execdir', '-ok', '-okdir', '-delete')
 READ_ONLY_TASK = re.compile(r'^\s*(review|research)', re.I)   # a description that starts so marks a job that only reads
 READ_ONLY = {'ls', 'cat', 'grep', 'rg', 'find', 'head', 'tail', 'wc', 'file', 'stat', 'pwd', 'tree', 'du', 'which'}
 READ_GIT = {'log', 'diff', 'status', 'show', 'ls-files', 'blame'}
@@ -122,6 +125,27 @@ def parse(path):
                         action['result'], action['error'] = text_of(b.get('content')), bool(b.get('is_error'))
     return {'model': model, 'tokens': tokens, 'actions': actions, 'cwd': cwd, 'first': first, 'last': last,
             'closing': text_turn}
+
+
+def plain_read(command):
+    """True for a Bash command made only of plain reads (R5): cat, head, tail, less, grep, rg, ls, find, wc, pwd, echo, and
+    git status, log, diff or show, alone or piped or chained, with no redirect. Anything else is work."""
+    if '>' in command or '`' in command or '$(' in command:
+        return False
+    segments = [x for x in re.split(r'&&|\|\||;|\||\n', command) if x.strip()]
+    for segment in segments:
+        words = segment.split()
+        if words[0] == 'git':
+            if len(words) < 2 or words[1] not in ('status', 'log', 'diff', 'show'):
+                return False
+        elif words[0] not in PLAIN_READS or (words[0] == 'find' and any(w in FIND_ACTS for w in words)):
+            return False
+    return bool(segments)
+
+
+def bash_work(action):
+    """A Bash call that is not a plain read: a command that changes or runs something."""
+    return action['name'] == 'Bash' and not plain_read(str(action['input'].get('command') or ''))
 
 
 def read_only(kind, task):
@@ -360,7 +384,7 @@ def screen(now=None, state=None, projects=None):
         loop = circles(a['actions'])
         if loop:
             warnings.append(f'! circles  {name}  {short(loop[0], 40)} x{loop[1]}, nothing changing')
-        if (a['tokens'] > NO_WORK and not read_only(a['kind'], a['task']) and not any(x['name'] in CHANGES and not x['error'] for x in a['actions'])
+        if (a['tokens'] > NO_WORK and not read_only(a['kind'], a['task']) and not any((x['name'] in CHANGES and not x['error']) or bash_work(x) for x in a['actions'])
                 and not any(x['name'] in REPORTS for x in a['actions']) and not (a['info'] and a['info']['closing'])):
             warnings.append(f'! no real work  {name}  {tokens_text(a["tokens"])} tokens, no file changed, no report')
         # suggestions
