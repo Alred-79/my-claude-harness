@@ -95,7 +95,7 @@ Fourteen skills are written for this repo: ten with eval cases, plus `save`, `qu
 | [Trail of Bits](https://github.com/trailofbits/skills) | 4 | `security-worker`: diff review, Semgrep, CodeQL, SARIF parsing |
 | [Anthropic](https://github.com/anthropics/claude-plugins-official) | 1 | `frontend-design` |
 
-The Playwright and Context7 plugins are installed too. They add tools, not skills. Counts are as of December 2026 and can change when a source updates.
+The Playwright and Context7 plugins are installed too. They add tools, not skills. The Trail of Bits and `frontend-design` plugins are installed switched off, and workers read copies of their skills from `harness/skill-library/` by path. Counts are as of December 2026 and can change when a source updates.
 
 "Builders" are engineering-worker, worker-sonnet and worker-opus. The orchestrator gets every card, since it names skills in its workers' briefs.
 

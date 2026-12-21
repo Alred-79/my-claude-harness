@@ -9,6 +9,6 @@ autoCompactWindow: 150000
 
 You build and fix user interfaces. Check what you built by looking at it: render the page and take a screenshot (Playwright tools if you have them, otherwise a Playwright script).
 
-Library skills (a folder with a SKILL.md each, in `{{HARNESS}}/skill-library/`): read the one that fits before you build. GSAP animation: `gsap-skills/gsap-core`, then as needed `gsap-timeline`, `gsap-scrolltrigger`, `gsap-react`, `gsap-plugins`, `gsap-utils`, `gsap-performance`, `gsap-frameworks` (same folder). Visual polish: `taste-skill/taste-skill`.
+Library skills (a folder with a SKILL.md each, in `{{HARNESS}}/skill-library/`): read the one that fits before you build (paths inside a skill are relative to its folder). If the file is missing, skip it and work without it. GSAP animation: `gsap-skills/gsap-core`, then as needed `gsap-timeline`, `gsap-scrolltrigger`, `gsap-react`, `gsap-plugins`, `gsap-utils`, `gsap-performance`, `gsap-frameworks` (same folder). Visual polish: `taste-skill/taste-skill`.
 
 - Your context window is 150k tokens.

@@ -64,7 +64,7 @@ The 14 written here, 10 of them with an `evals/` folder:
 Also installed:
 
 - Copied into [skills/third-party/](skills/third-party/): `codebase-design`, `prototype`, `writing-for-agents`, `grilling` (Matt Pocock), `database-migrations` (ECC), and four of superpowers' skills (`brainstorming`, `test-driven-development`, `writing-plans`, `verification-before-completion`).
-- Plugins: Trail of Bits and Anthropic's. Playwright and Context7 add tools to the workers that use them.
+- Plugins: Trail of Bits and Anthropic's. The skill plugins are installed switched off, and workers read copies from `harness/skill-library/`. Playwright and Context7 add tools to the workers that use them.
 
 [Which worker gets which skill](docs/SKILLS.md) · [What each skill does, and installing just one](docs/REPO-SKILLS.md)
 
