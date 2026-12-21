@@ -13,12 +13,21 @@ Status: built (commits 7d55b3a..c0f1f3e, local, not pushed). Agreed 2026-12-20.
 - Checkers run on Sonnet by default. Opus only for security, risky changes or public work. A private artifact is not public. Checkers open the builder's listed sources instead of re-deriving everything. Why: the map run cost about twice what it should; Opus checks were a third of its cost, repeat full checks 35%.
 - Small jobs (one build plus its checks) skip the orchestrator. The main chat runs rounds 2-3 itself for a single-worker job (assumed; still open, see STATE).
 - Rejected: an 8-workers-per-orchestrator cap; "don't start on something still being changed" (snapshots are fine). Keep cheap-agent.
+- Speed rules (agreed 2026-12-20): while working, run only the tests that cover what changed, and the full suite once at the end. Orchestrators launch independent steps together and split a large build across 2 or 3 workers that own separate files. Why: 8 orchestrator runs (6.8 h) spent 16% of the time in full test-suite runs and long serial chains. Not: changing models (speeds were similar).
 
 ## Bloat cuts (done)
 - Turned off, not uninstalled: superpowers, mattpocock-skills, fp-check, sharp-edges, understand-anything and the six 3D/web packs. Kept static-analysis and differential-review.
 - Copied only `grilling` into skills/third-party.
 - MEMORY line trimmed, evidence-protocol copies trimmed, compaction bug fixed (compacted subagents now get their own rules).
-- Not approved: lowering the 15-spawn limit, merging engineering-worker into worker-sonnet (waits for the trial week), turning off connectors.
+- Not approved: lowering the 15-spawn limit, merging engineering-worker into worker-sonnet (waits for the trial week).
+
+## Start-load cuts (done, f9f3284; effort 4ccb747)
+- Canva and Gamma blocked in Claude Code only, through `deniedMcpServers`. The Calendar and Claude Docs connectors stay on (the owner named only Canva and Gamma).
+- Every skill except save, brainstorming and grilling is name-only through `skillOverrides`. Plugin skills cannot be hidden, so the earlier 39-45k estimate was wrong.
+- `vercel-worker` has its own Vercel connection, loaded only for that agent. claude.ai Vercel gets blocked only after a passing signed-in test; until then Vercel work falls back to the Apps: worker. Next: the owner signs in with /mcp, then a read-only test.
+- Result: a fresh chat in an empty project starts at about 57.8k tokens, down from about 59.9k.
+- Rejected: Vercel as a normal user-level server (loads in the main chat); `disable-model-invocation` (blocks preloading).
+- Effort per agent: Opus workers at medium through the global modelSettings. Orchestrator, review-worker, security-worker and adversarial-verifier have `effort: high` in their frontmatter. Sonnet stays high.
 
 ## Open
 - Stale wording still to fix: docs/HARNESS.md:49 omits the changed-list reviewers get; routing.md dropped "well trodden"; docs/ACCURACY.md:120-121 old round wording; docs/assets/flow-light.svg and flow-dark.svg say "loops review until clean"; orchestrator hook text is at 9,989 of 10,000 characters.
