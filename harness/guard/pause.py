@@ -6,7 +6,7 @@ commands (pause() and unpause()) and refuses a main chat's new agents while it i
 tool, this script waits while the flag is set, reading it every POLL seconds, when the call comes from a subagent (the
 hook input has an agent_id); a main chat returns at once. A pause lapses after LAPSE, inside the hook's timeout.
 Everything fails open: a missing, unreadable or corrupt flag, or any error, holds nothing. Spec: docs/specs/pause.md."""
-import contextlib, glob, json, os, sys, time
+import contextlib, glob, json, os, re, sys, time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 STATE = os.environ.get('CLAUDE_GUARD_STATE') or os.path.join(HERE, 'state')
@@ -30,6 +30,28 @@ def since(now=None, state=None):
     if isinstance(t, bool) or not isinstance(t, (int, float)) or not now - LAPSE <= t <= now + AHEAD:
         return None
     return t
+
+
+def forges(tool, args):
+    """Whether a tool call from an agent would set or clear the pause in the user's place (route.py refuses it).
+
+    Bash: a command that runs this script with --pause or --unpause, imports it, or names the flag file. Reading stays free:
+    one grep or one git commit -m passes, as in burst.forges_heavy. Other tools: a write aimed at the flag file. It stops the
+    shortcuts, not a program written to get around it: anything that runs as the user can write the file. A typed command or a
+    skill's ! injection is not a tool call, and a terminal has no hook in front of it, so none of them reach this."""
+    if not isinstance(args, dict):
+        return False
+    if tool == 'Bash':
+        command = str(args.get('command'))
+        sys.path.insert(0, HERE)
+        import burst
+        return bool((re.search(r'\bhold\.json\b', command) or re.search(r'\b(?:import|from)\s+pause\b', command)
+                     or (re.search(r'\bpause\.py\b', command) and re.search(r'--(?:un)?pause\b', command)))
+                    and not burst.PLAIN.fullmatch(command))
+    if tool in ('Read', 'Grep', 'Glob'):
+        return False
+    return any(isinstance(args.get(k), str) and os.path.basename(os.path.realpath(os.path.expanduser(args[k]))) == 'hold.json'
+               for k in ('file_path', 'notebook_path', 'path'))
 
 
 def plural(n, word):
@@ -76,7 +98,9 @@ def pause(now=None, state=None):
         with contextlib.suppress(OSError):
             os.remove(tmp)
         return f'Could not pause ({type(e).__name__}). Nothing is held.'
-    return f'Paused {plural(n, "agent")} in {plural(m, "chat")}. Type /unpause to continue.'
+    return (f'Paused {plural(n, "agent")} in {plural(m, "chat")}. Type /unpause in any chat that\'s free, or run '
+            f'`python3 ~/.claude/harness/guard/pause.py --unpause` in a terminal. A chat waiting on a paused agent can\'t '
+            f'take /unpause until you press Esc.')
 
 
 def shift(begun, end, state=None):
@@ -108,14 +132,18 @@ def unpause(now=None, state=None):
         return 'Nothing is paused.'
     except (OSError, ValueError, AttributeError):
         begun = None
-    with contextlib.suppress(FileNotFoundError):
-        os.remove(flag_path(state))   # cleared first: a crash below leaves nothing held
     if isinstance(begun, bool) or not isinstance(begun, (int, float)) or begun > now + AHEAD:
+        with contextlib.suppress(FileNotFoundError):
+            os.remove(flag_path(state))
         return 'Nothing was paused (the flag was unreadable); it is cleared.'
     begun = min(begun, now)
     end = min(now, begun + LAPSE)   # a lapsed pause stopped holding at the lapse
-    n, m = running(begun, state)
-    shift(begun, end, state)
+    try:
+        n, m = running(begun, state)
+        shift(begun, end, state)   # first, while the flag still holds: a SubagentStart in between is not aged by the gap
+    finally:
+        with contextlib.suppress(FileNotFoundError):
+            os.remove(flag_path(state))   # cleared whatever happened above: a crash leaves nothing held
     return f'Resumed {plural(n, "agent")} in {plural(m, "chat")} (paused {int((end - begun) // 60)} min).'
 
 

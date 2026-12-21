@@ -4586,6 +4586,9 @@ class AgentView(unittest.TestCase):
 class Pause(unittest.TestCase):
     """/pause and /unpause: one flag for every chat; subagents wait at their next tool call (docs/specs/pause.md)."""
 
+    HOW = ("Type /unpause in any chat that's free, or run `python3 ~/.claude/harness/guard/pause.py --unpause` in a terminal. "
+           "A chat waiting on a paused agent can't take /unpause until you press Esc.")
+
     def setUp(self):
         self.state = own_state(self)
         self.now = time.time()
@@ -4638,14 +4641,14 @@ class Pause(unittest.TestCase):
         self.spawn('s1', 'a1'), self.spawn('s1', 'a2'), self.spawn('s2', 'b1')
         self.spawn('s2', 'b2', stopped=True), self.spawn('s3', None)   # finished, and never started: not counted
         out = self.prompt('/pause')
-        self.assertEqual(out, {'decision': 'block', 'reason': 'Paused 3 agents in 2 chats. Type /unpause to continue.'})
+        self.assertEqual(out, {'decision': 'block', 'reason': 'Paused 3 agents in 2 chats. ' + self.HOW})
         self.assertAlmostEqual(pause.since(), time.time(), delta=5)
         for other in ('/pauses', 'pause', 'why does /pause exist'):
             self.assertNotEqual((self.prompt(other) or {}).get('decision'), 'block', other)
 
     def test_one_agent_in_one_chat_reads_right(self):
         self.spawn('s1', 'a1')
-        self.assertEqual(pause.pause(), 'Paused 1 agent in 1 chat. Type /unpause to continue.')
+        self.assertEqual(pause.pause(), 'Paused 1 agent in 1 chat. ' + self.HOW)
 
     def test_pause_twice_keeps_the_first_time(self):
         pause.pause(now=self.now - 300)
@@ -4656,7 +4659,7 @@ class Pause(unittest.TestCase):
 
     def test_the_skill_fallback_runs_the_same_script(self):
         env = dict(os.environ, CLAUDE_GUARD_STATE=self.state)
-        for arg, want in (('--pause', 'Paused 0 agents in 0 chats. Type /unpause to continue.'),
+        for arg, want in (('--pause', 'Paused 0 agents in 0 chats. ' + self.HOW),
                           ('--unpause', 'Resumed 0 agents in 0 chats (paused 0 min).')):
             done = subprocess.run([sys.executable, os.path.join(HERE, 'pause.py'), arg], env=env, cwd=TMP, capture_output=True,
                                   text=True, timeout=20)
@@ -4815,6 +4818,73 @@ class Pause(unittest.TestCase):
         self.spawn('s1', 'a1', age=2 * 3600)   # past the router's hour
         route.decide({'hook_event_name': 'SubagentStop', 'session_id': 's1', 'agent_id': 'other'})
         self.assertEqual(self.spawns('s1'), [])
+
+
+    # Review fixes: an agent cannot set or clear the pause, a held chat can be freed from a terminal, /unpause is not racy
+    def agent_pre(self, tool, **args):
+        return route.decide(pre(tool, 'chat', agent_id='sub1', tool_input=args))
+
+    def refused_for_hold(self, out):
+        return ((out or {}).get('hookSpecificOutput', {}).get('permissionDecision') == 'deny'
+                and 'pause' in out['hookSpecificOutput']['permissionDecisionReason'])
+
+    def test_a_subagent_cannot_run_pause_or_touch_the_flag(self):
+        script = os.path.expanduser('~/.claude/harness/guard/pause.py')
+        flag = os.path.expanduser('~/.claude/harness/guard/state/hold.json')
+        for command in (f'python3 {script} --pause', f'python3 "{script}" --unpause', f'cd /x && python3 pause.py --pause',
+                        f'echo \'{{"since": 1}}\' > {flag}', f'rm -f {flag}', f'python3 -c "import pause; pause.pause()"',
+                        f'cat <<EOF > {flag}\n{{}}\nEOF'):
+            self.assertTrue(self.refused_for_hold(self.agent_pre('Bash', command=command)), command)
+        for tool, key in (('Write', 'file_path'), ('Edit', 'file_path'), ('MultiEdit', 'file_path'),
+                          ('NotebookEdit', 'notebook_path')):
+            for path in (flag, os.path.join(self.state, 'hold.json'), os.path.join(self.state, '..', 'state', 'hold.json')):
+                self.assertTrue(self.refused_for_hold(self.agent_pre(tool, **{key: path})), (tool, path))
+
+    def test_the_refusal_leaves_the_user_paths_and_ordinary_work_alone(self):
+        self.assertIsNone(self.agent_pre('Bash', command='git add harness/guard/pause.py && git status'))   # develop pause.py
+        self.assertIsNone(self.agent_pre('Bash', command='python3 harness/guard/tests.py Pause'))
+        self.assertIsNone(self.agent_pre('Edit', file_path=os.path.join(HERE, 'pause.py'), old_string='a', new_string='b'))
+        self.assertIsNone(self.agent_pre('Read', file_path=os.path.join(self.state, 'hold.json')))
+        self.assertIsNone(self.agent_pre('Write', file_path=os.path.join(self.state, 'other.json'), content='{}'))
+        # typed commands are prompts and a main chat's own calls carry no agent_id: neither is refused
+        self.assertEqual(self.prompt('/pause')['decision'], 'block')
+        self.assertIsNotNone(pause.since())
+        main = route.decide(pre('Bash', 'chat', tool_input={'command': 'python3 /x/pause.py --unpause'}))
+        self.assertFalse(self.refused_for_hold(main))   # the main chat's Bash limit may refuse it, but not as a forged pause
+        self.assertEqual(self.prompt('/unpause')['decision'], 'block')
+        self.assertIsNone(pause.since())
+
+    def test_the_hook_in_pause_py_still_holds_and_the_script_still_runs_from_a_terminal(self):
+        pause.pause(now=self.now - 120)
+        env = dict(os.environ, CLAUDE_GUARD_STATE=self.state)
+        done = subprocess.run([sys.executable, os.path.join(HERE, 'pause.py'), '--unpause'], env=env, cwd=TMP,
+                              capture_output=True, text=True, timeout=20)   # a human's shell has no hook in front of it
+        self.assertEqual((done.returncode, done.stderr), (0, ''))
+        self.assertTrue(done.stdout.startswith('Resumed 0 agents in 0 chats (paused 2 min)'), done.stdout)
+        self.assertIsNone(pause.since())
+
+    def test_unpause_moves_the_spawn_times_before_it_clears_the_flag(self):
+        self.spawn('s1', 'a1', age=3 * 3600)
+        pause.pause(now=self.now - 3 * 3600 + 600)
+        seen = []
+        real = pause.shift
+
+        def shift(*a, **kw):
+            seen.append(pause.since() is not None)   # a SubagentStart in this gap must still see the pause
+            return real(*a, **kw)
+        with unittest.mock.patch.object(pause, 'shift', shift):
+            pause.unpause(now=self.now)
+        self.assertEqual(seen, [True])
+        self.assertIsNone(pause.since())
+        self.assertAlmostEqual(self.spawns('s1')[0]['t'], self.now - 600, delta=1)
+
+    def test_unpause_clears_the_flag_even_if_moving_the_times_crashes(self):
+        pause.pause(now=self.now - 600)
+        with unittest.mock.patch.object(pause, 'shift', side_effect=RuntimeError('boom')):
+            with self.assertRaises(RuntimeError):
+                pause.unpause(now=self.now)
+        self.assertIsNone(pause.since())
+        self.assertFalse(os.path.exists(pause.flag_path(self.state)))
 
 
 if __name__ == '__main__':

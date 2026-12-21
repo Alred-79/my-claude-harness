@@ -115,6 +115,15 @@ def paused_since():
         return None
 
 
+def agent_forges_pause(tool, args):
+    try:
+        sys.path.insert(0, HERE)
+        import pause
+        return pause.forges(tool, args)
+    except Exception:
+        return False   # fails open, like the pause itself
+
+
 def typed_pause(command):
     """The reply to a typed /pause or /unpause. Any failure clears the flag, so a broken pause holds nothing."""
     sys.path.insert(0, HERE)
@@ -322,6 +331,9 @@ def decide(hook):
         child_event(hook)
         return None
     tool, args = hook.get('tool_name') or '', hook.get('tool_input') or {}
+    if hook.get('agent_id') and agent_forges_pause(tool, args):
+        return deny('Only the user can pause or unpause the harness, by typing /pause or /unpause themselves. Do not run '
+                    'pause.py or touch its flag file. Tell the user if you think it should change.')
     if not hook.get('agent_id') and tool in ('Agent', 'Task', 'Workflow') and paused_since():
         # a subagent's spawn is not refused here: pause.py holds it like any other tool call
         return deny('The harness is paused: no new agent starts until the user types /unpause. Do not do this work '
