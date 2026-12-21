@@ -2,23 +2,23 @@
 
 *A harness for Claude Code that delegates, checks and rate limits itself.*
 
-It changes how a Claude Code session runs, and it adds 14 custom skills. It stops four things that cost you time and usage.
+It changes how a Claude Code session runs, and it adds 14 custom skills. It guards against four things that cost you time and usage.
 
 - A chat that fills up with file reads and loses the thread. Here the main chat only talks and decides, and workers do the reading.
-- A burst that eats 30% of your usage window in 30 minutes. The window is the rolling five hour limit on Claude Code plans.
+- A burst that eats 30% of your usage window in 30 minutes. The window is the five hour usage limit on Claude Code plans, which resets at a set time.
 - Two chats editing the same repo at once.
-- A result called done that nobody checked.
+- A result called done that nobody checked. Here a separate worker checks results before they count.
 
 Packs such as Matt Pocock's skills, Superpowers and Trail of Bits add skills and methods for coding, planning, review and security. The Karpathy rules are guidelines distilled from Andrej Karpathy's posts. CodeGraph helps Claude find code, and this harness neither uses nor ships it. This harness goes beyond those packs, because it changes how the session itself runs. It works alongside them and builds on several of them, credited below.
 
 This is one author's setup. It is new and has not been benchmarked against plain Claude Code.
 
-## Only here
+## What this adds
 
 - **Burst guard.** New workers, background `claude -p` runs and queued jobs are refused when 30% of your window goes in 30 minutes.
 - **Cross chat edit lock.** A second chat can't edit a repo that another chat holds, and it is told who holds it.
-- **Save reminders at 350k and 390k tokens.** Project notes survive compaction, which is when Claude Code summarises a long chat to free space.
-- **Wake up after a usage reset.** A stopped chat sets itself a wake up just after your limit resets.
+- **Save reminders.** A save reminder at 350k, and again at 390k if there is new unsaved work. Project notes survive compaction, which is when Claude Code summarises a long chat to free space.
+- **Wake up after a usage reset.** A stopped chat sets itself a wake up just after your limit resets, while that chat stays open.
 - **`cq` job queue.** Start a long command, and Claude comes back to decide when it ends, once there is room in your usage.
 - **A main chat that only delegates.** A hook refuses its work tools and names the worker to use.
 
@@ -34,7 +34,7 @@ This is one author's setup. It is new and has not been benchmarked against plain
 | A main chat that only talks | A hook refuses the main chat's work tools and names the worker to use. The main chat stays small and stays focused on the conversation |
 | Burst guard | If 30% of the window goes in 30 minutes, new workers, background `claude -p` runs and queued jobs are refused and running `claude -p` runs are paused |
 | Cross chat edit lock | Two chats can't edit the same repo at once. The second one is told who holds it and what for |
-| Save reminders before compaction | A hook asks for a save at 350k and again at 390k tokens. `/compact yes` saves and compacts in one step. Compaction is Claude Code's summary of a long chat |
+| Save reminders before compaction | A hook gives a save reminder at 350k, and again at 390k if there is new unsaved work. `/compact yes` saves and compacts in one step. Compaction is Claude Code's summary of a long chat |
 | Resume after a reset | A stopped chat sets a wake up for just after the reset, and the wake up only fires while that chat stays open. Work it left over is queued as a job that carries on from its handoff note, a short file saying where the work stands. The queued job needs the queue scheduler to be running |
 | `cq` job queue | Start a command, and Claude comes back to decide when it ends. Jobs wait for room in your usage |
 | Workers and an orchestrator | Scoped workers on Haiku, Sonnet or Opus. An orchestrator is a planning agent. It plans any task with more than one step and runs the workers |
