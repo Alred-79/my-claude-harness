@@ -3919,6 +3919,13 @@ class Installer(unittest.TestCase):
         self.assertEqual(out.returncode, 0, out.stderr)
         self.assertNotIn('left out', out.stdout)  # every card has its skill
 
+    def test_the_install_copies_plugin_skills_into_the_library(self):
+        self.full_install()
+        lib = os.path.join(self.cfg, 'harness', 'skill-library')
+        for group, skill in [('frontend-design', 'frontend-design'), ('trailofbits', 'differential-review'),
+                             ('trailofbits', 'semgrep')]:
+            self.assertTrue(os.path.exists(os.path.join(lib, group, skill, 'SKILL.md')), (group, skill))
+
     def agents(self):
         out = {}
         for name in os.listdir(os.path.join(self.cfg, 'agents')):

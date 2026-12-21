@@ -3,6 +3,7 @@
 
 Run after adding or removing skills or plugins:
     python3 <config dir>/harness/menus.py        (config dir = $CLAUDE_CONFIG_DIR or ~/.claude)
+    python3 <config dir>/harness/menus.py --library    also rebuild harness/skill-library/ from the local plugin cache
 
 SKILLS is the one place that says when a worker opens a skill and which workers get it. Each worker's cards go into
 harness/cards/<agent>.md, which guard/context.py adds when that worker starts. A card costs about 50 tokens; a skill's
@@ -88,8 +89,63 @@ MCP_TOOL = {
 }
 
 
+# Plugins whose skills (and agents) are copied from the local plugin cache into harness/skill-library/, so a plugin can be
+# switched off and its skill descriptions stay out of the main chat. Workers read the copies by path. Nothing is vendored
+# into this repo. The library folder of a plugin is its name; every trailofbits plugin shares one folder.
+LIBRARY_PLUGINS = [
+    'gsap-skills@gsap-skills', 'taste-skill@taste-skill', 'frontend-design@claude-plugins-official',
+    'skill-creator@claude-plugins-official', 'conductor@conductor-skills',
+    'insecure-defaults@trailofbits', 'supply-chain-risk-auditor@trailofbits', 'agentic-actions-auditor@trailofbits',
+    'static-analysis@trailofbits', 'semgrep-rule-creator@trailofbits', 'differential-review@trailofbits',
+    'variant-analysis@trailofbits',
+]
+LIBRARY_IGNORE = shutil.ignore_patterns('.DS_Store', '.git', 'node_modules', '__pycache__')
+
+
 def config_dir():
     return os.environ.get('CLAUDE_CONFIG_DIR') or os.path.expanduser('~/.claude')
+
+
+def library_dir(cfg):
+    return os.path.join(cfg, 'harness', 'skill-library')
+
+
+def copy_folder(src, dst):
+    if os.path.isdir(dst):
+        shutil.rmtree(dst)
+    shutil.copytree(src, dst, ignore=LIBRARY_IGNORE)
+
+
+def build_library(cfg):
+    """Copy the skills of LIBRARY_PLUGINS, and the claude.ai synced skills, into harness/skill-library/. Returns {group: skills copied}.
+
+    Layout: <group>/<skill>/ (the whole skill folder), <group>/agents/<agent>.md for a plugin's agents, <group>/LICENSE*.
+    Sources that are absent are skipped, and nothing already in the library is deleted."""
+    root = library_dir(cfg)
+    installed = load_json(os.path.join(cfg, 'plugins', 'installed_plugins.json'), {}).get('plugins', {})
+    sources = {}  # group -> plugin folders
+    for key in LIBRARY_PLUGINS:
+        name, _, market = key.partition('@')
+        entries = installed.get(key) or []
+        path = entries[0].get('installPath', '') if entries else ''
+        if os.path.isdir(os.path.join(path, 'skills')):
+            sources.setdefault('trailofbits' if market == 'trailofbits' else name, []).append(path)
+    out = {}
+    for group, paths in sources.items():
+        for path in paths:
+            for skill in sorted(glob.glob(os.path.join(path, 'skills', '*', 'SKILL.md'))):
+                copy_folder(os.path.dirname(skill), os.path.join(root, group, os.path.basename(os.path.dirname(skill))))
+                out[group] = out.get(group, 0) + 1
+            for agent in sorted(glob.glob(os.path.join(path, 'agents', '*.md'))):
+                os.makedirs(os.path.join(root, group, 'agents'), exist_ok=True)
+                shutil.copy2(agent, os.path.join(root, group, 'agents', os.path.basename(agent)))
+            for lic in sorted(glob.glob(os.path.join(path, 'LICENSE*'))):
+                os.makedirs(os.path.join(root, group), exist_ok=True)
+                shutil.copy2(lic, os.path.join(root, group, os.path.basename(lic)))
+    for skill in sorted(glob.glob(os.path.join(cfg, 'skills', 'synced', '*', '*', 'SKILL.md'))):
+        copy_folder(os.path.dirname(skill), os.path.join(root, 'anthropic-skills', os.path.basename(os.path.dirname(skill))))
+        out['anthropic-skills'] = out.get('anthropic-skills', 0) + 1
+    return out
 
 
 def load_json(path, default):
@@ -113,7 +169,7 @@ def enabled_plugins(cfg):
 
 def skill_dirs(cfg):
     """Skill name -> folder, with plugin version folders replaced by *."""
-    roots = [os.path.join(cfg, 'skills', '*', 'SKILL.md')]
+    roots = [os.path.join(cfg, 'skills', '*', 'SKILL.md'), os.path.join(library_dir(cfg), '*', '*', 'SKILL.md')]
     roots += [os.path.join(p, '**', 'SKILL.md') for p in enabled_plugins(cfg).values() if p]
     found = {}
     for pattern in roots:
@@ -142,7 +198,7 @@ def cards(agent, dirs, cfg):
             'Open a skill only when its card fits the step in front of you.')
     head += f' Its file is `{shown(root)}/<name>/SKILL.md`'
     if '/SKILL.md`): ' in '\n'.join(rows):
-        head += ' unless the card gives a path (a `*` in one is a version folder: take the newest)'
+        head += ' unless the card gives a path' + (' (a `*` in one is a version folder: take the newest)' if '/*/' in '\n'.join(rows) else '')
     if agent != ROUTER:
         head += '. Paths inside a skill are relative to its folder'
     return f'## Skill cards\n\n{head}.\n\n' + '\n'.join(rows) + '\n'
@@ -185,7 +241,10 @@ if __name__ == '__main__':
     cfg = config_dir()
     manifest = load_json(os.path.join(cfg, 'harness', 'manifest.json'), {})
     names = [os.path.splitext(os.path.basename(p))[0] for p in manifest.get('agents', [])]
+    built = build_library(cfg) if '--library' in sys.argv[1:] else {}
     missing = regenerate(cfg, names)
     print(f'skill cards written for {len(names)} agents')
+    if '--library' in sys.argv[1:]:
+        print('skill library: ' + (', '.join(f'{g} {n}' for g, n in sorted(built.items())) or 'nothing to copy'))
     if missing:
         print('no installed skill by these names, left out of the cards: ' + ' '.join(sorted(missing)), file=sys.stderr)

@@ -1,5 +1,5 @@
 {
-  "_comment": "Third-party plugins the workers use. The installer fetches each from its own marketplace; nothing here is copied into this repo. Licences as declared by each source on 2026-12-12. The superpowers skills the workers use are copied into skills/third-party/ instead (see skills/third-party/README.md).",
+  "_comment": "Third-party plugins the workers use. The installer fetches each from its own marketplace; nothing here is copied into this repo. A plugin marked library is installed switched off, and its skills are copied into harness/skill-library/ (see menus.py) for workers to read by path. Licences as declared by each source on 2026-12-12. The superpowers skills the workers use are copied into skills/third-party/ instead (see skills/third-party/README.md).",
   "marketplaces": {
     "claude-plugins-official": "anthropics/claude-plugins-official",
     "trailofbits": "trailofbits/skills"
@@ -9,7 +9,8 @@
       "id": "frontend-design@claude-plugins-official",
       "for": "new UI work in frontend-worker",
       "source": "github.com/anthropics/claude-plugins-official",
-      "licence": "see LICENSE in plugin"
+      "licence": "see LICENSE in plugin",
+      "library": true
     },
     {
       "id": "playwright@claude-plugins-official",
@@ -27,13 +28,15 @@
       "id": "differential-review@trailofbits",
       "for": "security-worker: review a diff or PR",
       "source": "github.com/trailofbits/skills",
-      "licence": "CC-BY-SA-4.0"
+      "licence": "CC-BY-SA-4.0",
+      "library": true
     },
     {
       "id": "static-analysis@trailofbits",
       "for": "security-worker: Semgrep and CodeQL scans (both programs installed separately)",
       "source": "github.com/trailofbits/skills",
-      "licence": "CC-BY-SA-4.0"
+      "licence": "CC-BY-SA-4.0",
+      "library": true
     }
   ]
 }

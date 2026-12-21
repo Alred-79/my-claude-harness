@@ -13,7 +13,11 @@ What it touches, all recorded in <config>/harness/manifest.json so uninstall can
   settings.json               hooks, status line, autoCompactWindow and skillOverrides merged in, after a backup
   CLAUDE.md                   one marked block: the working rules that sessions and workers both need
   plugins                     third-party plugins from harness/plugins.json, installed from their own sources;
-                              a plugin this installer added that the list no longer names is uninstalled
+                              a plugin this installer added that the list no longer names is uninstalled. The ones
+                              marked "library" are installed switched off: their skills load nowhere by themselves
+  harness/skill-library/      copies of the skills of those and some other local plugins, and of the claude.ai synced
+                              skills, taken from the local plugin cache when present (never stored in this repo);
+                              workers read them by path, so the main chat lists none of them
 It never loads the scheduler; the summary says how to.
 """
 import argparse, datetime, json, os, re, shlex, shutil, stat, subprocess, sys
@@ -172,6 +176,7 @@ class Install:
         self.cfg = os.path.abspath(cfg)
         self.h = os.path.join(self.cfg, 'harness')
         self.skip_plugins = skip_plugins
+        self.switch_off = []  # library plugins installed in this run: settings() turns them off
         self.py = shutil.which('python3') or sys.executable  # a stable path survives Python upgrades
         self.mpath = os.path.join(self.h, 'manifest.json')
         self.m = load_json(self.mpath, None)
@@ -364,6 +369,8 @@ class Install:
             r = claude_cli([claude, 'plugin', 'install', p['id'], '--scope', 'user'], env)
             if r is not None and r.returncode == 0:
                 ok += 1
+                if p.get('library'):
+                    self.switch_off.append(p['id'])
             else:
                 failed.append(p['id'])
                 if r is not None:  # after a timeout it may be half installed, so uninstall still tries it
@@ -371,6 +378,11 @@ class Install:
                     self.save()
         log(f'  plugins: {ok} installed, {len(spec.get("plugins", [])) - ok - len(failed)} already present'
             + (f', failed: {" ".join(failed)} (rerun later; the harness works without them)' if failed else ''))
+
+    def library(self):
+        built = menus.build_library(self.cfg)
+        log('  skill library: ' + (', '.join(f'{g} {n}' for g, n in sorted(built.items())) if built else
+                                   'nothing to copy (no plugin cache or synced skills here); those skills are not offered'))
 
     def drop_unlisted(self, spec, claude, env):
         """Uninstall plugins an earlier run added that plugins.json no longer lists (superpowers is now copied in part)."""
@@ -405,6 +417,10 @@ class Install:
             s['statusLine']['command'] = self.hook_cmd('statusline.py')
         else:
             log('  status line: kept yours (the usage guard does not need it)')
+        for pid in self.switch_off:  # just installed, so the user has not chosen anything for it yet
+            if pid in s.get('enabledPlugins', {}):
+                s['enabledPlugins'][pid] = False
+                log(f'  settings.json: {pid} switched off; its skills are in harness/skill-library')
         overrides, added = s.setdefault('skillOverrides', {}), self.m.setdefault('overrides_added', [])
         for name in [n for n in added if n not in repo_skills()]:  # set by an earlier version for a skill now gone
             if overrides.get(name) == 'name-only':
@@ -488,6 +504,7 @@ class Install:
         self.skills()
         self.agents()
         self.plugins()
+        self.library()
         self.settings()
         self.claude_md()
         self.save()
@@ -643,7 +660,7 @@ def uninstall(cfg):
         shutil.move(queue, kept)
         log(f'  queued jobs kept in {kept}')
     resume_paused(os.path.join(h, 'guard', 'state'))
-    shutil.rmtree(h)
+    shutil.rmtree(h)  # takes harness/skill-library with it: copies, not originals
     log(f'Done. The backup dir is left in place: {m["backup_dir"]}')
     plist = os.path.expanduser('~/Library/LaunchAgents/local.claude-queue.plist')
     loaded = ''

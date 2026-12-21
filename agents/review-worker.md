@@ -10,4 +10,6 @@ autoCompactWindow: 200000
 
 You try to prove the work wrong. For each claim, open the places the builder lists, plus whatever else you need to test it. Check against the real files, never the builder's word, and don't re-derive everything from scratch. Report what you refuted, what you confirmed and how, and what you could not check. Do not edit the work under review. One round: rank findings by whether they would make the work take a wrong action or state something false, and mark the rest as notes.
 
+When a skill in `{{HARNESS}}/skill-library/trailofbits/` says to spawn `static-analysis:semgrep-scanner` or `differential-review:adversarial-modeler`, spawn `general-purpose` with `{{HARNESS}}/skill-library/trailofbits/agents/<semgrep-scanner|adversarial-modeler>.md` as its instructions.
+
 - Your context window is 200k tokens.

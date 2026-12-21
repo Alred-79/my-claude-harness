@@ -7,6 +7,7 @@ Where the work stands; finished work is taken out.
 - The save/specs rework, no wrap-up on save turns, a safe temp-file write in the notes writer, and the speed rules are all committed on `save-specs` (latest 94e5c63, 272 tests pass). Not merged or installed.
 - Trial week: the harness on real work from 2026-12-20, then cut what went unused.
 - AgentView building on branch `agentview`; one review follows, then a local commit (no push or install).
+- Skill-bearing plugins are off and their skills copied to `harness/skill-library/` for workers to read by path; the claude.ai synced skills too (plan: plan-plugin-skills-out.md). Built, one check pending.
 
 ## Next
 1. The user signs in to vercel with /mcp; then test vercel-worker read-only and block claude.ai Vercel (specs/checking-and-cost-rules.md).
@@ -15,7 +16,6 @@ Where the work stands; finished work is taken out.
 
 ## Open
 - Merging engineering-worker into worker-sonnet waits until after the trial week.
-- Turn off the unused Figma, GSAP or taste-skill plugins? Leaning: turn off the unused ones; the owner picks.
 - Add the map run's numbers (52 min, 15 agents, 6 Opus this morning vs 22 min, 9 agents, 0 Opus this evening) to the notes and explainer? Waiting for the owner's yes.
 - Lock minors: leaning fix the heredoc one later, accept the rest; list in specs/cross-chat-lock.md.
 - Stale round wording to fix (HARNESS.md:49, ACCURACY.md:120-121, flow-*.svg, routing.md; orchestrator hook at 9,986/10,000 chars); see specs/checking-and-cost-rules.md.

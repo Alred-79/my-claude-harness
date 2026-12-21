@@ -15,4 +15,6 @@ Where the task covers them, also check:
 - Do dependencies have known vulnerabilities? Use the ecosystem's audit command (such as `npm audit`) or an advisory database.
 - Can text from outsiders (an issue, a PR, a comment) reach an AI agent running in GitHub Actions?
 
+When a skill in `{{HARNESS}}/skill-library/trailofbits/` says to spawn `static-analysis:semgrep-scanner` or `differential-review:adversarial-modeler`, spawn `general-purpose` with `{{HARNESS}}/skill-library/trailofbits/agents/<semgrep-scanner|adversarial-modeler>.md` as its instructions. The same folder also holds `insecure-defaults`, `supply-chain-risk-auditor`, `agentic-actions-auditor`, `semgrep-rule-creator` and `variant-analysis`; read one when it fits.
+
 - Your context window is 200k tokens.

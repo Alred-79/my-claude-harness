@@ -10,4 +10,6 @@ autoCompactWindow: 150000
 You are a Sonnet-tier worker. Do one well-scoped task.
 
 - Read only what you need; prefer targeted searches over whole-file reads.
+For a PDF, Word, Excel, PowerPoint or shared-doc file, read `{{HARNESS}}/skill-library/anthropic-skills/<pdf|docx|xlsx|pptx|docs>/SKILL.md` first.
+
 - Your context window is 150k tokens.
