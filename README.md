@@ -19,7 +19,9 @@ Start a new Claude Code session to pick up the changes. Both scripts take `--con
 
 - The main chat can no longer use Read, Edit or Bash on your project itself. A hook refuses those calls and names the worker to use instead. Start Claude Code with `CLAUDE_MAIN_TOOLS=all` to keep the normal tools.
 - The installer writes one marked block into your `CLAUDE.md`. Text outside the block is untouched.
-- It sets `autoCompactWindow` to 433000 in `settings.json`, so the main session compacts at about 400k tokens. A value you set yourself is kept. The cap needs a model whose context window is larger than 400k.
+- It sets `autoCompactWindow` to 433000 in `settings.json`, so the main session compacts at about 400k tokens. This replaces a value you already set. Uninstall puts your value back.
+- It adds a status line that shows model and usage, only if you have none.
+- It sets `skillOverrides` to name-only for 20 of the skills, so only their names load until a task needs them. An entry of yours for a skill wins. Uninstall removes the ones it added.
 - The hooks run on every tool call.
 - It installs plugins from their authors' sources over the internet. `--skip-plugins` leaves them out.
 - An agent file of yours with the same name as one of these is moved to the backup folder. Uninstall puts it back.
@@ -43,7 +45,7 @@ Once installed, the files are laid out like this.
     ├── rules/main.md          main chat rules for discussing, deciding, commissioning and wrapping up
     ├── rules/routing.md       who does what, briefs, scouting and when to verify (main chat and orchestrator)
     ├── rules/subagent.md      follow the brief, short returns and handoffs (workers and orchestrator)
-    ├── cards/*.md             one per worker, the skill cards that say when to use each of its skills
+    ├── cards/*.md             one per worker that gets skills, the skill cards that say when to use each of its skills
     ├── guard/                 usage guards, router (spawn limits, main-chat tool limit), project-files hook, save reminders, job queue (cq), wrap-up hook
     └── bin/cheap-agent        low-cost Haiku chat, about 3k tokens
 ```
@@ -100,17 +102,17 @@ Also installed.
 - After a prompt that used workers or many tool calls, every turn end but a save's gets a wrap-up, even while work is still running. Each wrap-up replaces the last and covers the run so far. It says what you asked, the latest result, what is still running and what needs you. Read only the latest.
 - The main chat discusses, decides and commissions. One step, or one build plus one check, goes to one worker and then one `review-worker`. A task with more pieces, gathering first or rounds of iteration you asked for goes to one `orchestrator`, which plans it. Independent features go to one orchestrator each.
 - A hook limits the main chat to delegating, messaging agents, asking you, running skills and plan mode. It refuses its other tools and names the worker to use. You shape a spec by talking, and it is built once you have agreed to it and asked for the build.
-- When a topic is settled, the main chat shows you one numbered list. It holds what needs your call, with a recommendation, then what was decided, dropped or kept for later. Answer `yes` or by number. Only then is it written to `docs/PROJECT.md`, `docs/STATE.md` and `docs/specs/`, as a local git commit of those files. A changed decision is replaced, so later plans do not see the old one. Every new session gets the first two files from a hook.
+- When a topic is settled, the main chat shows you one numbered list. It holds what needs your call, with a recommendation, then what was decided, dropped or kept for later. Answer `yes` or by number. Only then is it written to `docs/PROJECT.md`, `docs/STATE.md` and `docs/specs/`. The write is a local git commit of those files. A changed decision is replaced, so later plans do not see the old one. Every new session gets the first two files from a hook.
 - If another chat saved to the project after your list was made, nothing is written and the list is made again from the notes as they are now. [HARNESS.md](docs/HARNESS.md#project-files-and-save) says which of this is enforced by code and which is only instructed.
-- Work goes to the cheapest worker that can do it. There are 14 workers on Haiku, Sonnet or Opus, each scoped to one kind of job. A hook refuses `general-purpose` calls and web lookups on Opus, and names what to send instead. Vercel work goes to `vercel-worker`, which alone loads the Vercel MCP server. A job for your other connected apps (Gmail, Drive) goes to Claude Code's own `general-purpose` agent on Sonnet, because no worker here has those tools.
+- Work goes to the cheapest worker that can do it. There are 14 workers on Haiku, Sonnet or Opus, each scoped to one kind of job. A hook refuses `general-purpose` calls and web lookups on Opus, and names what to send instead. Vercel work goes to `vercel-worker`, which alone loads the Vercel MCP server. A job for your other connected apps (Gmail, Drive) goes to Claude Code's own `general-purpose` agent on Sonnet. No worker here has those tools.
 - The installer writes a short card for each installed skill. A card says when to use the skill and how it fits with the others. A hook hands each worker its own cards as it starts, and the worker opens a skill when a step calls for it.
 
 ## Requirements and limits
 
-- This is a one-author setup. It is in a trial week and has not been measured against plain Claude Code.
+- This is a one-author setup. It is new and has not been measured against plain Claude Code.
 - Python 3 and the `claude` CLI on your PATH. Without the CLI, plugins are skipped and their skills get no card.
 - The save and compact hooks were tried on Claude Code 2.1.346 and 2.1.353. No minimum version is claimed.
-- The queue scheduler ships as a macOS launchd job, and notifications use `osascript`. On other systems the installer prints a cron line that runs `cq tick` every 5 minutes, and notifications are skipped. The repo documents no other Linux or Windows steps.
+- The queue scheduler ships as a macOS launchd job, and notifications use `osascript`. On other systems the installer prints a cron line that runs `cq tick` every 5 minutes. Notifications are skipped there. The repo documents no other Linux or Windows steps.
 - Semgrep and CodeQL scans need those two programs, which you install separately.
 - The guard and queue are built for plans with 5-hour and weekly limits. An account billed per token has no windows, so the guard never blocks and queued jobs start right away.
 - The 400k main-session cap needs a model whose context window is larger than 400k.
@@ -122,7 +124,7 @@ Also installed.
 
 This repo is [MIT](LICENSE). It builds on skills from [superpowers](https://github.com/obra/superpowers), [Matt Pocock](https://github.com/mattpocock/skills), [Everything Claude Code](https://github.com/affaan-m/ECC) (ECC) and [Trail of Bits](https://github.com/trailofbits/skills). Its working rules are inspired by [guidelines distilled from Andrej Karpathy's posts](https://github.com/multica-ai/andrej-karpathy-skills).
 
-The skills in [skills/third-party/](skills/third-party/) are copied, with a few edits listed there, from [mattpocock/skills](https://github.com/mattpocock/skills) (MIT, Matt Pocock), [affaan-m/ECC](https://github.com/affaan-m/ECC) (MIT, Affaan Mustafa) and [obra/superpowers](https://github.com/obra/superpowers) (MIT, Jesse Vincent). Four of the superpowers skills are included, so this harness is inspired by superpowers and includes parts of it. Each folder keeps its author's LICENSE, and [skills/third-party/README.md](skills/third-party/README.md) records the source commits.
+The skills in [skills/third-party/](skills/third-party/) are copied, with a few edits listed there, from [mattpocock/skills](https://github.com/mattpocock/skills) (MIT, Matt Pocock), [affaan-m/ECC](https://github.com/affaan-m/ECC) (MIT, Affaan Mustafa) and [obra/superpowers](https://github.com/obra/superpowers) (MIT, Jesse Vincent). Four of the superpowers skills are included, so this harness includes parts of superpowers. Each folder keeps its author's LICENSE, and [skills/third-party/README.md](skills/third-party/README.md) records the source commits.
 
 Plugins install from their authors under their own licences. Anthropic's plugins come from an Apache-2.0 marketplace and Trail of Bits is CC-BY-SA-4.0. See [docs/HARNESS.md](docs/HARNESS.md).
 
