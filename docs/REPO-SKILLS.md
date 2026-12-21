@@ -6,7 +6,7 @@ A pack of Claude Code skills for the part of AI work that is actually hard now, 
 
 The models write the code, the analysis, and the answer. What they will not do unprompted is prove any of it is right or admit what they could not check. Each skill here takes one spot where you would otherwise have to take an AI's word for something and replaces the word with grounded, cited evidence, so you can act on the output without getting burned.
 
-Every skill encodes only the delta a frontier model will not produce on its own, most name the well-known skill they improve on, and each ships eval cases and fixtures (each case run once on 2026-12-19; no benchmark results are claimed or committed yet).
+Every skill encodes only the delta a frontier model will not produce on its own, most name the well-known skill they improve on, and 10 of the 14 ship eval cases and fixtures. Each case has run once, on 2026-12-19, and no benchmark results are claimed or committed.
 
 ## What makes them different
 
@@ -14,7 +14,7 @@ The gap this pack fills is not a longer prompt, it is what you can rely on after
 
 - **Findings come with their evidence.** The ledger-emitting skills ask the model for an evidence ledger where each claim is tied to a real artifact, a code hunk, a command's output, or a registry lookup. You read a cited finding, not the model's recollection.
 - **The skills check each other.** The ledger-emitting skills share one assertion format, so adversarial-verify can audit their output directly. Verification is the ground the whole pack stands on, not a feature bolted onto one skill.
-- **A skill is only as good as its evals.** So every skill ships its own, the seeded fixtures and the gates and a no-skill baseline to score against, in its evals/ folder. The rule is that a skill must beat that baseline to earn its place and should be retired the day the base model closes the gap (no baseline runs are committed yet), and the evals reward real capability without punishing creative divergence. Each skill below names what its eval seeds and scores.
+- **Some skills have evals.** 10 of the 14 skills have eval cases, with seeded fixtures and gates, in an evals/ folder. The cases have run once, and no gain over plain Claude Code is claimed. The aim is that a skill beats a no-skill baseline and is retired once the base model closes the gap, but no baseline runs are committed yet. Each skill below names what its eval seeds and scores.
 - **They point at what they could not verify.** An unchecked claim is surfaced as a finding, never smoothed into a confident sentence. What the model cannot confirm is where your risk lives, so the skills put it in front of you.
 
 The shared discipline lives in [docs/specs/](specs/), one evidence-protocol assertion format the skills share, and an eval architecture per skill.

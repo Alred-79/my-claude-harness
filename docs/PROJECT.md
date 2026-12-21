@@ -33,7 +33,7 @@ What is true now; anything reversed is taken out.
 
 ## How we work
 - Maps and visuals come as private artifacts with the link. Compacting handles topic changes; no new chat per topic. (you, 2026-12-20)
-- A new main chat starts at about 39.2k tokens (was 57.9k); harness rules are about 3k. Details: specs/checking-and-cost-rules.md. (measured 2026-12-21)
+- A new main chat starts at about 39.2k tokens (was 59.9k before any cuts, 57.9k after the first cuts); harness rules are about 3k. Details: specs/checking-and-cost-rules.md. (measured 2026-12-21)
 
 ## Later
 Not agreed work. Do not build or design for these.

@@ -2,7 +2,7 @@
 
 Status: Agreed 2026-12-20
 
-Built (commits 7d55b3a..c0f1f3e, local, not pushed). Agreed 2026-12-20.
+Built (commits 7d55b3a..c0f1f3e). Agreed 2026-12-20.
 
 ## Checking rounds (the owner's rule)
 - R1. Normal work: round 1 is one full check that also runs the thing where it can. Then up to 2 rounds checking only what changed and similar spots nearby, stopping at the first clean one.
@@ -28,7 +28,7 @@ Built (commits 7d55b3a..c0f1f3e, local, not pushed). Agreed 2026-12-20.
 - Canva and Gamma blocked in Claude Code only, through `deniedMcpServers`. The Calendar and Claude Docs connectors stay on (the owner named only Canva and Gamma).
 - Every skill except save, brainstorming and grilling is name-only through `skillOverrides`. Plugin skills cannot be hidden, so the earlier 39-45k estimate was wrong.
 - `vercel-worker` has its own Vercel connection, loaded only for that agent. claude.ai Vercel is blocked in `deniedMcpServers` (2026-12-21) after a passing signed-in background test. Vercel goes only to `vercel-worker`; if it reports no sign-in, the owner re-runs `claude --agent vercel-worker`, then `/mcp`, then Authenticate.
-- Result: a fresh chat in an empty project started at about 59.9k tokens, then 57.8k after the cuts above; with the plugin skills moved out (below) and claude.ai Vercel blocked it is about 39.2k (measured 2026-12-21, was 57.9k).
+- Result: a fresh chat in an empty project started at about 59.9k tokens, then 57.9k after the cuts above; with the plugin skills moved out (below) and claude.ai Vercel blocked it is about 39.2k (measured 2026-12-21).
 - Plugin skills out of the main chat, kept for workers (you, 2026-12-21; commits 43fbd4d, fa450eb, 462ab19). 14 plugins are off, not uninstalled: figma, gsap-skills, taste-skill, frontend-design, skill-creator, conductor, telegram and the 7 trailofbits plugins. `syncClaudeAiSkills` is false. Their skills are copied to `~/.claude/harness/skill-library/`, which Claude Code does not auto-load; the installer builds it from the local plugin cache, so no third-party content is in the repo (licences).
 - Library readers (pointers say paths are relative to the skill folder and to skip a missing file, 4da8f7f; Apps: workers get the file-skill pointer from a card file, so the orchestrator hook text is untouched, 7d4dd99): frontend-worker reads gsap and taste; writing-worker, data-worker and worker-sonnet read the pdf, docx, xlsx, pptx and docs skills; security-worker and review-worker read trailofbits. Kept on: playwright, context7, security-guidance, warp. ralph-loop and code-review are turned off in the author's install.
 - Rejected: `skillOverrides` for plugin skills (it does not apply to marketplace plugin skills).

@@ -1,21 +1,46 @@
 # mySkillsPublic
 
-The packs people already install, such as Matt Pocock's skills, Superpowers, Trail of Bits and the Karpathy rules, teach Claude Code how to code. Tools like CodeGraph help it find code. This harness builds on those packs, credited below, and goes a step further into how Claude Code runs. Your main chat only talks and decides, workers do the job, a separate worker checks it, and a usage guard keeps the whole run inside your plan limits. It also adds 14 custom skills of its own.
+*A harness for Claude Code that delegates, checks and rate limits itself.*
+
+It changes how a Claude Code session runs, and it adds 14 custom skills. It stops four things that cost you time and usage.
+
+- A chat that fills up with file reads and loses the thread. Here the main chat only talks and decides, and workers do the reading.
+- A burst that eats 30% of your usage window in 30 minutes. The window is the rolling five hour limit on Claude Code plans.
+- Two chats editing the same repo at once.
+- A result called done that nobody checked.
+
+Packs such as Matt Pocock's skills, Superpowers and Trail of Bits add skills and methods for coding, planning, review and security. The Karpathy rules are guidelines distilled from Andrej Karpathy's posts. CodeGraph helps Claude find code, and this harness neither uses nor ships it. This harness goes beyond those packs, because it changes how the session itself runs. It works alongside them and builds on several of them, credited below.
+
+This is one author's setup. It is new and has not been benchmarked against plain Claude Code.
+
+## Only here
+
+- **Burst guard.** New workers, background `claude -p` runs and queued jobs are refused when 30% of your window goes in 30 minutes.
+- **Cross chat edit lock.** A second chat can't edit a repo that another chat holds, and it is told who holds it.
+- **Save reminders at 350k and 390k tokens.** Project notes survive compaction, which is when Claude Code summarises a long chat to free space.
+- **Wake up after a usage reset.** A stopped chat sets itself a wake up just after your limit resets.
+- **`cq` job queue.** Start a long command, and Claude comes back to decide when it ends, once there is room in your usage.
+- **A main chat that only delegates.** A hook refuses its work tools and names the worker to use.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/flow-dark.svg">
+  <img src="docs/assets/flow-light.svg" width="100%" alt="Diagram of one request moving through the harness. The main chat sends work to a worker or an orchestrator, a review worker checks the result, and a usage guard watches every tool call.">
+</picture>
 
 ## What you get
 
 | Feature | What it does for you |
 |---|---|
-| A main chat that only talks | A hook refuses the main chat's work tools and names the worker to use. The main chat stays small and keeps its attention on you |
-| Workers and an orchestrator | 14 scoped workers on Haiku, Sonnet or Opus. An orchestrator plans any task with more than one step and runs the workers |
+| A main chat that only talks | A hook refuses the main chat's work tools and names the worker to use. The main chat stays small and stays focused on the conversation |
+| Burst guard | If 30% of the window goes in 30 minutes, new workers, background `claude -p` runs and queued jobs are refused and running `claude -p` runs are paused |
+| Cross chat edit lock | Two chats can't edit the same repo at once. The second one is told who holds it and what for |
+| Save reminders before compaction | A hook asks for a save at 350k and again at 390k tokens. `/compact yes` saves and compacts in one step. Compaction is Claude Code's summary of a long chat |
+| Resume after a reset | A stopped chat sets a wake up for just after the reset, and the wake up only fires while that chat stays open. Work it left over is queued as a job that carries on from its handoff note, a short file saying where the work stands. The queued job needs the queue scheduler to be running |
+| `cq` job queue | Start a command, and Claude comes back to decide when it ends. Jobs wait for room in your usage |
+| Workers and an orchestrator | Scoped workers on Haiku, Sonnet or Opus. An orchestrator is a planning agent. It plans any task with more than one step and runs the workers |
 | Checking rounds | A separate worker tries to refute a result before it counts as done. Normal work gets one full check, and important work gets two by different methods |
 | Project notes and `/save` | What you settle is shown as a list and written to `docs/PROJECT.md` and `docs/STATE.md` only on your yes. Every new chat starts with those notes |
-| Save reminders before compaction | A hook asks for a save at 350k and again at 390k tokens. `/compact yes` saves and compacts in one step |
-| Usage guard | New workers stop at 90% of the 5 hour window, and the chat writes a handoff note |
-| Burst guard | If 30% of the window goes in 30 minutes, new workers, test runs and queued jobs are refused and running `claude -p` runs are paused |
-| Resume after a reset | A stopped chat sets a wake up for just after the reset. Work it left over is queued as a job that carries on from its handoff note |
-| `cq` job queue | Start a command, and Claude comes back to decide when it ends. Jobs wait for room in your usage |
-| Cross chat edit lock | Two chats cannot edit the same repo at once. The second one is told who holds it and what for |
+| Usage guard | Watches your usage and blocks new workers near your limit. New workers stop at 90% of the five hour window, and the chat writes a handoff note |
 | Smaller start | A fresh chat starts at about 39k tokens on the author's machine, down from about 60k |
 | Wrap up on every long run | A Stop hook asks for one standalone summary of what you asked, what finished, what still runs and what needs you |
 
@@ -41,12 +66,7 @@ Start a new Claude Code session to pick up the changes. Both scripts take `--con
 - It installs plugins from their authors' sources over the internet. `--skip-plugins` leaves them out.
 - An agent file of yours with the same name as one of these is moved to the backup folder. Uninstall puts it back.
 
-## How the pieces fit
-
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/flow-dark.svg">
-  <img src="docs/assets/flow-light.svg" width="100%" alt="Diagram of one request moving through the harness. The main chat sends work to a worker or an orchestrator, a review worker checks the result, and a usage guard watches every tool call.">
-</picture>
+## Where the files go
 
 Once installed, the files are laid out like this.
 
@@ -85,23 +105,23 @@ The save reminder runs on the main session's size. [`guard/autosave.py`](harness
 
 ### Usage guard, burst guard and resume after a reset
 
-The guard keeps the last 10% of your 5 hour window. At 90% of the window or 95% of the week it blocks new workers and asks the chat for a handoff note. A second check, the burst guard, catches fast use. If 30% of the 5 hour window goes within 30 minutes (40% when the Fable model is in use), it blocks new workers, test runs and queued jobs, and pauses running `claude -p` runs. A ninth subagent or run at once needs your yes. Anything running past 30 minutes is reported to you once. `/heavy` lifts the burst block and the limit of eight until the window resets.
+The guard keeps the last 10% of your five hour window. At 90% of the window or 95% of the week it blocks new workers and asks the chat for a handoff note. A second check, the burst guard, catches fast use. If 30% of the five hour window goes within 30 minutes (40% when the Fable model is in use), it blocks new workers, background `claude -p` runs and queued jobs, and pauses running `claude -p` runs. A ninth subagent or run at once needs your yes. Anything running past 30 minutes is reported to you once. `/heavy` lifts the burst block and the limit of eight until the window resets.
 
-After a limit, the chat is told to set one wake up for 3 minutes after the reset. The wake up fires only while that chat stays open. When the guard stops a chat at 95% of the 5 hour window or 98% of the week, it also queues a read only job that carries on from the chat's handoff note. Your next message in that chat cancels the job. The queued job needs the scheduler to be running. See [Requirements and limits](#requirements-and-limits).
+After a limit, the chat is told to set one wake up for 3 minutes after the reset. The wake up fires only while that chat stays open. When the guard stops a chat at 95% of the five hour window or 98% of the week, it also queues a job that can't write files and carries on from the chat's handoff note. Your next message in that chat cancels the job. The queued job needs the scheduler to be running. See [Requirements and limits](#requirements-and-limits).
 
 Each wrap up carries a usage line, such as `Usage: 18% of 5 hours, +12 in 30 min, about 33% by the 10:10 reset; week 48%.` The numbers behind the guards are fixed. They come from one user's logs and judgement, not a benchmark. The code is in [`guard/guard.py`](harness/guard/guard.py) and [`guard/burst.py`](harness/guard/burst.py).
 
 ### The cq job queue
 
-`cq` waits for jobs without using Claude, then starts Claude when there is room in your usage.
+`cq` waits for jobs without using Claude, then starts Claude when there is room in your usage. The installer does not put `cq` on your PATH, so the examples use its full path. You can add `alias cq=~/.claude/harness/guard/cq` to your shell profile. The path is under `$CLAUDE_CONFIG_DIR` if you set it.
 
 ```sh
-cq run train --then "decide if the loss curve looks healthy" -- python train.py
-cq add review --then "read the new logs and summarise them"
-cq list
+~/.claude/harness/guard/cq run train --then "decide if the loss curve looks healthy" -- python train.py
+~/.claude/harness/guard/cq add review --then "read the new logs and summarise them"
+~/.claude/harness/guard/cq list
 ```
 
-`cq run` starts your command and has Claude come back to decide when it ends. A queued run has no write tools unless you add `--edits`. A job counts as done only if its run ends with `STATUS: DONE`. Otherwise it is retried or left blocked, and `cq retry <name>` runs it again. The commands match the tool's own help text. They were not run end to end for this page. The queue is [`guard/cq`](harness/guard/cq).
+`cq run` starts your command and has Claude come back to decide when it ends. A queued run can't write files unless you add `--edits`. A job counts as done only if its run ends with `STATUS: DONE`. Otherwise it is retried or left blocked, and `cq retry <name>` runs it again. The queue needs its scheduler. See [Requirements and limits](#requirements-and-limits). The commands match the tool's own help text. They were not run end to end for this page. The queue is [`guard/cq`](harness/guard/cq).
 
 ### Cross chat edit lock
 
@@ -109,7 +129,7 @@ The first edit in a repo claims it for that chat. If another chat tries to edit 
 
 ### A smaller start
 
-Most skills load by name only, and each worker is handed short cards for only its own skills. Vercel tools come through `vercel-worker`'s own connection and not through the main chat. Plugin skills that only workers use are kept in a library folder that Claude Code does not load. On the author's machine a fresh chat in an empty project started at about 59.9k tokens and now starts at about 39.2k (measured 2026-12-21). The installer does the skill part. The rest came from turning off unused plugins and connectors in the author's own settings, which the installer does not do for you. See [harness/install.py](harness/install.py), [harness/menus.py](harness/menus.py) and [docs/specs/checking-and-cost-rules.md](docs/specs/checking-and-cost-rules.md).
+Most skills load by name only, and each worker is handed short cards that say when to use its own skills. Plugin skills that only workers use are kept in a library folder that Claude Code does not load. On the author's machine a fresh chat in an empty project started at about 59.9k tokens before any cuts and now starts at about 39.2k (measured on 21 December 2026). The installer does the skill part. The rest came from turning off unused plugins and connectors in the author's own settings, which the installer does not do for you. That includes keeping Vercel out of the main chat, which is the author's own `deniedMcpServers` setting. Vercel tools then come only through `vercel-worker`'s own connection. See [harness/install.py](harness/install.py), [harness/menus.py](harness/menus.py) and [docs/specs/checking-and-cost-rules.md](docs/specs/checking-and-cost-rules.md).
 
 ### Wrap up on long runs
 
@@ -118,9 +138,9 @@ After a prompt that used workers or many tool calls, a Stop hook asks for a wrap
 ### Other details
 
 - Workers compact at 100k to 200k tokens depending on the model. One that nears its limit ends with a handoff block, and a fresh worker of the same tier finishes.
-- Work goes to the cheapest worker that can do it. A hook refuses `general-purpose` calls and web lookups on Opus, and names what to send instead.
+- Work goes to the cheapest worker that can do it. A hook refuses `general-purpose` calls unless the description starts with `Apps:`, which marks a connected app job that runs on Sonnet. It refuses web lookups only from an Opus or Fable main chat, and names the worker to use instead.
 - The installer writes a short card for each installed skill that says when to use it and how it fits with the others. A hook hands each worker its own cards as it starts.
-- `/quick` has the main chat do one prompt itself. `/think` sends three different directions at once and recommends one. `/heavy` lifts the burst and eight at once limits.
+- `/quick` has the main chat do one prompt itself. `/think` sends three different directions at once and recommends one. `/heavy` lifts the burst limit and the limit of eight at once.
 
 ## Workers
 
@@ -132,7 +152,7 @@ After a prompt that used workers or many tool calls, a Stop hook asks for a wrap
 
 The installer also adds `orchestrator` (Opus), a subagent the main chat sends any multistep task to. It designs a plan for that task, runs workers, helpers and a verifier, and returns a short report. The `adversarial-verifier` agent comes with the `adversarial-verify` skill. That makes 16 agents installed.
 
-`harness/bin/cheap-agent` is a launcher and not a worker. It starts a plain low cost Haiku conversation, about 3k tokens at first load, with web search and file read, write and edit. It loads no user settings, so the usage guard does not run in it.
+`harness/bin/cheap-agent` is a launcher. It starts a plain, low cost Haiku conversation, about 3k tokens at first load, with web search and file read, write and edit. It loads no user settings, so the usage guard does not run in it.
 
 ## The 14 custom skills
 
@@ -151,7 +171,7 @@ The installer also adds `orchestrator` (Opus), a subagent the main chat sends an
 | [save](skills/save/) | Shows you what was settled as a short list and records it in the project's files on your yes. The main chat runs it and you can type `/save` too |
 | [quick](skills/quick/) | Type `/quick` before a prompt and the main chat does it itself, with no subagents |
 | [think](skills/think/) | Type `/think` before a prompt to get three different directions at once, then one recommendation |
-| [heavy](skills/heavy/) | Type `/heavy` before or during expensive work to lift the fast usage and 8 at once limits until the 5 hour window resets |
+| [heavy](skills/heavy/) | Type `/heavy` before or during expensive work to lift the fast usage limit and the limit of eight at once until the five hour window resets |
 
 Also installed.
 
@@ -162,12 +182,12 @@ Also installed.
 
 ## Requirements and limits
 
-- This is a one author setup. It is new and has not been measured against plain Claude Code. Claims that were corrected are logged in [docs/ACCURACY.md](docs/ACCURACY.md).
+- This is one author's setup. It is new and has not been measured against plain Claude Code. Claims that were corrected are logged in [docs/ACCURACY.md](docs/ACCURACY.md).
 - Python 3 and the `claude` CLI on your PATH. Without the CLI, plugins are skipped and their skills get no card.
 - The save and compact hooks were tried on Claude Code 2.1.346 and 2.1.353. No minimum version is claimed.
-- The queue scheduler ships as a macOS launchd job, and notifications use `osascript`. On other systems the installer prints a cron line that runs `cq tick` every 5 minutes. Notifications are skipped there. The repo documents no other Linux or Windows steps.
+- The queue scheduler ships as a macOS launchd job, and notifications use `osascript`. On macOS the installer prints the `launchctl` command but does not load the scheduler, so you copy the plist and run it yourself. On other systems the installer prints a cron line that runs `cq tick` every 5 minutes. Notifications are skipped there. The repo documents no other Linux or Windows steps.
 - Semgrep and CodeQL scans need those two programs, which you install separately.
-- The guard and queue are built for plans with 5 hour and weekly limits. An account billed per token has no windows, so the guard never blocks and queued jobs start right away.
+- The guard and queue are built for plans with five hour and weekly limits. An account billed per token has no windows, so the guard never blocks and queued jobs start right away.
 - The 400k main session cap needs a model whose context window is larger than 400k.
 - The installer's tests do not cover signing in, the scheduler running jobs, or live agents and hooks inside a real session.
 - Plugins install from their authors' sources and can change when those update.
