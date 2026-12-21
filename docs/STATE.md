@@ -4,9 +4,8 @@ Where the work stands; finished work is taken out.
 
 ## Now
 - Explainer update running (main-chat tool ban, save mechanic, more features); link in PROJECT.md.
-- save-specs (save/specs rework, speed rules) merged into main 2026-12-21; not installed.
+- save-specs merged into main (23dcb82). Branch `agentview` holds AgentView, workers at medium, and /pause; it merges after its live check and one small fix (the pause flag check must ignore letter case).
 - Trial week: the harness on real work from 2026-12-20, then cut what went unused.
-- AgentView building on branch `agentview`; one review follows, then a local commit (no push or install).
 
 ## Next
 1. The user signs in to Vercel (`claude --agent vercel-worker`, then `/mcp`); then a background-reuse test, then block claude.ai Vercel (about 8.6k more), per specs/checking-and-cost-rules.md.
@@ -23,7 +22,6 @@ Where the work stands; finished work is taken out.
 - An app worker ("Apps:") starting in a real auto-mode chat has not been seen since the fix; leaning: check during the trial week.
 - When to push the local commits to GitHub; leaning only on the owner's word.
 - The guard's state files (project.py, route.py, install.py) still use fixed `.tmp` names, the pattern just fixed in the notes writer; leaning fix in a separate small change.
-- Speed research and a check of github.com/anthropics/rattle are running.
 - ralph-loop and code-review plugins: turned off in the author's install (2026-12-21, owner's call); the installer does not list them, so a new install starts without them.
 - Raise the 10,000-character hook limit so Apps: briefs can carry the file-skill pointer? Leaning: leave it.
 - frontend-worker, security-worker and review-worker library pointers don't say paths are relative to the skill folder; leaning: a small fix later.
