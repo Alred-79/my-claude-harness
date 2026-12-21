@@ -41,9 +41,9 @@ COMMANDS = ('--draft', '--ready', '--apply', '--discard', '--progress', '--trust
 STALE_COMMITS = 10  # commits outside docs/ since STATE.md was last committed; one task often takes several
 LIST_MAX, SHOWN_MAX = 2500, 9000  # characters: what the worker writes, and with the lines added below it
 
-LINK = re.compile(r'\]\(([^)\s]+)\)|(?<![\w/.(-])((?:docs/)?(?:specs|notes|decisions|ideas|plans)/[^\s)\]`]+?\.md)\b')
-WIKILINK = re.compile(r'\[\[([^\]|#\n]+)(?:#[^\]|\n]*)?(?:\|[^\]\n]*)?\]\]')
 # Bounded, and starting only where a word starts, so a long token costs linear time.
+LINK = re.compile(r'\]\(([^)\s]{1,300})\)|(?<![\w/.(-])((?:docs/)?(?:specs|notes|decisions|ideas|plans)/[^\s)\]`]{1,300}?\.md)\b')
+WIKILINK = re.compile(r'\[\[([^\[\]|#\n]{1,200})(?:#[^\]|\n]{0,200})?(?:\|[^\]\n]{0,200})?\]\]')
 TICKED = re.compile(r'`([^`\s/]{1,200}/[^`\s]{0,300}\.\w{1,40})`')  # a path in code font
 SCRIPT_FLAG = re.compile(r'(?<![\w./-])([\w./-]{1,300}\.(?:py|sh|js|mjs))\s+(--[a-z][\w-]*)')
 SUPERSEDED = re.compile(r'(?im)^[\s>*_-]*superseded\b[^\n]*\bby\b')
@@ -558,7 +558,7 @@ def scripts_in(root):
     for here, dirs, names in os.walk(root):
         dirs[:] = [d for d in dirs if d not in ('.git', 'node_modules', '.venv', '__pycache__', 'work')]
         for n in names:
-            if n.endswith(('.py', '.sh', '.js', '.mjs')):
+            if n.endswith(('.py', '.sh', '.js', '.mjs')) and os.path.isfile(os.path.join(here, n)):  # not a FIFO, which blocks a read
                 found.setdefault(n, []).append(os.path.join(here, n))
     return found
 
@@ -973,7 +973,7 @@ def main(args):
         code, lines = command(args)
         print('\n'.join(lines))
         return code
-    if args not in ([], ['--waiting']):  # an old or mistyped command must not fall through to the hook, which waits on stdin for its JSON
+    if set(args) - {'--waiting'}:  # an old or mistyped command must not fall through to the hook, which waits on stdin for its JSON
         unknown = [a for a in args if a != '--waiting']
         print(f'unknown option {unknown[0]}; commands: {", ".join(COMMANDS)}', file=sys.stderr)
         return 2

@@ -2715,6 +2715,11 @@ class Project(ProjectCase):
                                'source': 'startup', 'cwd': self.root, 'session_id': 'S1'}), capture_output=True, text=True)
             self.assertEqual((r.returncode, r.stderr), (0, ''), args)
 
+    def test_a_repeated_waiting_flag_is_the_same_as_one(self):
+        r = subprocess.run([sys.executable, project.__file__, '--waiting', '--waiting'], input=json.dumps(
+            {'hook_event_name': 'SessionStart', 'source': 'startup', 'cwd': self.root, 'session_id': 'S1'}), capture_output=True, text=True)
+        self.assertEqual((r.returncode, r.stderr), (0, ''))
+
     def test_both_files_load_from_the_git_root_and_history_never_does(self):
         self.assertIsNone(self.added())
         self.repo()
@@ -3097,6 +3102,27 @@ class Save(ProjectCase):
         began = time.time()
         self.warned()
         self.assertLess(time.time() - began, 5)
+
+    def test_a_100kb_token_of_any_link_shape_runs_the_note_check_in_linear_time(self):
+        for unit in ('](', '[[', '+specs/', '[[a#'):
+            text = '# Note\n\n' + unit * (100_000 // len(unit)) + '\n'
+            began = time.time()
+            project.note_check(self.root, {'docs/STATE.md': dict(new=text, base=None)}, [])
+            self.assertLess(time.time() - began, 1, unit)
+
+    def test_a_script_named_like_a_pipe_is_never_read(self):
+        self.repo()
+        os.makedirs(os.path.join(self.root, 'harness'))
+        os.mkfifo(os.path.join(self.root, 'harness', 'ff.py'))
+        out = []
+        t = threading.Thread(target=lambda: out.append(project.note_warnings(self.root, {'docs/STATE.md': 'Run `ff.py --go`.\n'})), daemon=True)
+        t.start()
+        t.join(5)
+        if t.is_alive():  # free the blocked read so the thread ends
+            os.close(os.open(os.path.join(self.root, 'harness', 'ff.py'), os.O_WRONLY | os.O_NONBLOCK))
+            t.join(2)
+        self.assertEqual(out, [[]])
+        self.assertNotIn('ff.py', project.scripts_in(self.root))
 
     def test_a_stale_reference_already_in_the_notes_is_not_blamed_on_this_save(self):
         self.repo()
@@ -4345,8 +4371,15 @@ class EditLock(unittest.TestCase):
         self.assertTrue(stop(agent_id='w1', agent_type='worker-sonnet'))  # not the main chat
         self.assertFalse(stop())
 
+    def test_any_background_task_but_a_shell_or_monitor_holds_the_lock_at_stop(self):
+        for task in ({'type': 'in_process_teammate'}, {'type': 'something_new'}, {}):
+            self.assertIsNone(self.write('A', os.path.join(self.repo, 'a')))
+            lock.decide(dict(hook_event_name='Stop', session_id='A', background_tasks=[task]))
+            self.assertTrue(self.held(), task)
+            lock.decide(dict(hook_event_name='SessionEnd', session_id='A'))
+
     def test_a_background_shell_or_monitor_does_not_hold_the_lock_at_stop(self):
-        for task in ({'type': 'shell', 'command': 'npm run dev'}, {'type': 'shell', 'command': 'sleep 99'}, {'type': 'monitor'}):
+        for task in ({'type': 'shell', 'command': 'npm run dev'}, {'type': 'shell', 'command': 'sleep 99'}, {'type': 'monitor'}, {'type': 'Local_Bash'}, {'type': 'MONITOR'}):
             self.assertIsNone(self.write('A', os.path.join(self.repo, 'a')))
             lock.decide(dict(hook_event_name='Stop', session_id='A', background_tasks=[task]))
             self.assertEqual(self.held(), {}, task)

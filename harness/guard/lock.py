@@ -419,14 +419,14 @@ def release(session):
 
 
 def agent_tasks(hook):
-    """The background agents and workflows in the hook input, or None when it is not a list of tasks (then unsure).
-    A background shell or monitor does not count: it is not a chat that edits."""
+    """The background tasks in the hook input that may edit, or None when it is not a list of tasks (then unsure).
+    Every task counts except a shell, bash or monitor: it is not a chat that edits."""
     tasks = hook.get('background_tasks')
     if tasks is None:
         return []
     if not isinstance(tasks, list) or not all(isinstance(t, dict) for t in tasks):
         return None
-    return [t for t in tasks if re.search('agent|workflow', str(t.get('type')), re.I)]
+    return [t for t in tasks if not re.search('shell|bash|monitor', str(t.get('type')), re.I)]
 
 
 def alive(route, s, now, grace):
