@@ -5,12 +5,12 @@ Where the work stands; finished work is taken out.
 ## Now
 - Explainer update running (main-chat tool ban, save mechanic, more features); link in PROJECT.md.
 - save-specs merged into main (23dcb82). Branch `agentview` holds AgentView, workers at medium, and /pause; it merges after its live check and one small fix (the pause flag check must ignore letter case).
+- The Vercel cut is done: claude.ai Vercel is blocked, and a new main chat loads 39.2k tokens (was 48.1k).
 - Trial week: the harness on real work from 2026-12-20, then cut what went unused.
 
 ## Next
-1. The user signs in to Vercel (`claude --agent vercel-worker`, then `/mcp`); then a background-reuse test, then block claude.ai Vercel (about 8.6k more), per specs/checking-and-cost-rules.md.
-2. Install the merged save-specs work (needs the user's yes).
-3. Trial week: restart open chats so they load the lock; see one real lock refusal, a SessionEnd release and a wake-up after a reset.
+1. Install the merged save-specs work (needs the user's yes).
+2. Trial week: restart open chats so they load the lock; see one real lock refusal, a SessionEnd release and a wake-up after a reset.
 
 ## Open
 - Merging engineering-worker into worker-sonnet waits until after the trial week.

@@ -4,7 +4,7 @@ Send each step to the cheapest agent whose description fits. If several do:
 
 - Code: `engineering-worker` for a feature, fix or refactor; `worker-haiku` when the edit is already decided; `worker-opus` for hard debugging, architecture or a subtle change across files; `worker-sonnet` only when no domain worker fits.
 - Web: `web-researcher` for a lookup; `research-worker` when several sources must end in a report.
-- Vercel: `vercel-worker`; if it reports no sign-in, use `general-purpose` the `Apps:` way while the claude.ai Vercel connector is on. Other connected apps (Gmail, Drive, any other connector): `general-purpose` with `model: "sonnet"` and a `description` starting `Apps:`; no other worker has these tools. Say what it may change; it sends, shares, posts, deploys or deletes only what the user asked.
+- Vercel: `vercel-worker` only; the claude.ai Vercel connector is blocked. If it reports no sign-in, tell the user to run `claude --agent vercel-worker`, then `/mcp`, then Authenticate. Other connected apps (Gmail, Drive, any other connector): `general-purpose` with `model: "sonnet"` and a `description` starting `Apps:`; no other worker has these tools. Say what it may change; it sends, shares, posts, deploys or deletes only what the user asked.
 - Pass `model: opus` only for the cases a worker's description names.
 
 ## Briefs
