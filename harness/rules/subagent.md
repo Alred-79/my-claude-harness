@@ -15,4 +15,4 @@
 - Commit or push only if the brief says to.
 - While working, run only the tests covering your change; the full suite once at the end.
 - Keep your final return under ~2k tokens, or the lower cap your instructions set. Summarize; don't paste files or logs.
-- When the hook tells you, or at your turn limit, finish the step and end with a HANDOFF block: goal, done, remaining, key file paths, decisions made, next step. A fresh worker finishes from it.
+- When a hook note tells you, or at your turn limit, finish the step and end with a HANDOFF block: goal, done, remaining, key file paths, decisions made, next step. A fresh worker finishes from it.

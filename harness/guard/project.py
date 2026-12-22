@@ -295,6 +295,10 @@ def close(rec, saved, session=None):
         no_links(rec['root'], to)
         os.makedirs(os.path.dirname(os.path.join(rec['root'], to)), exist_ok=True)
         shutil.move(folder(rec), os.path.join(rec['root'], to))
+        for here, dirs, files in os.walk(os.path.join(rec['root'], to)):  # kept 30 days from now, not from the old edits
+            for n in files + dirs + ['']:
+                with contextlib.suppress(OSError):
+                    os.utime(os.path.join(here, n), None, follow_symlinks=False)
     keep({'id': rec['id'], 'made': rec['made'], 'session': session or rec['session'],
           'sealed': rec['sealed'] if saved else 0, 'done': time.time()})
     return to
@@ -361,11 +365,13 @@ def safe(root, name):
 
 def newest(path):
     """When the newest file under a top level entry was written, by lstat and without following a link; the entry's own
-    time when it holds no file."""
+    time when it holds no file. A part that cannot be read counts as new, so the entry is kept."""
     st = os.lstat(path)
     times = []
     if stat.S_ISDIR(st.st_mode):
-        for here, dirs, files in os.walk(path, followlinks=False):
+        def unreadable(e):
+            times.append(time.time())
+        for here, dirs, files in os.walk(path, followlinks=False, onerror=unreadable):
             for n in files + [d for d in dirs if os.path.islink(os.path.join(here, d))]:
                 with contextlib.suppress(OSError):
                     times.append(os.lstat(os.path.join(here, n)).st_mtime)
@@ -390,6 +396,10 @@ def tidy_removed(root):
         with contextlib.suppress(OSError):
             if time.time() - newest(path) <= KEEP_DAYS * 86400:
                 continue
+            if any(os.path.islink(os.path.join(root, *p)) for p in (('docs',), ('docs', 'work'), ('docs', 'work', 'removed'))) \
+                    or os.path.realpath(os.path.dirname(path)) != os.path.realpath(top) \
+                    or os.path.realpath(top) != os.path.join(os.path.realpath(root), 'docs', 'work', 'removed'):
+                return  # swapped for a link since the check above
             if os.path.islink(path) or not os.path.isdir(path):
                 os.unlink(path)
             else:
@@ -412,7 +422,7 @@ def aside(root, old, texts, names):
         if text not in (None, texts[name]) and (texts[name] is None or name not in names or not in_head(root, name)):
             why = 'old text not in git'
             if texts[name] is None:
-                why = {'docs/plans/': 'finished', 'docs/specs/': 'dropped'}.get(os.path.dirname(name) + '/', 'taken out')
+                why = next((w for d, w in (('docs/plans/', 'finished'), ('docs/specs/', 'dropped')) if name.startswith(d)), 'taken out')
             found.append((name, why))
     return found
 
@@ -780,7 +790,7 @@ def ready(start, headline):
             cut = max(40, min(400, (SHOWN_MAX - len(final) - 40) // len(removed) - max(len(name) for name, _ in removed) - 8))
             final += f'\n\n{REMOVED}' + ''.join(f'\n- {name}: {d if len(d) <= cut else d[:cut].rstrip() + "..."}' for name, d in removed)
         if len(final) > SHOWN_MAX:
-            problems.append(f'{len(added)} lines would be added and {len(removed)} taken out, too many to show: do it in two saves')
+            problems.append(f'{len(added)} lines would be added, {len(removed)} taken out and {len(moved)} files moved aside, too many to show: do it in two saves')
         if problems:
             return 1, list(dict.fromkeys(problems))
         for name, f in files.items():

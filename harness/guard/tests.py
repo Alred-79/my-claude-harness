@@ -6830,7 +6830,71 @@ class SaveCleanup(ProjectCase):
         self.addCleanup(os.chmod, os.path.join(self.root, 'docs/work/removed'), 0o700)
         self.assertIn('Saved', self.go(at))
 
+    def test_an_entry_with_an_unreadable_part_is_kept_whole(self):
+        at = self.prepare()
+        self.old_file('docs/work/removed/e/old.txt')
+        self.old_file('docs/work/removed/e/locked/fresh.txt')
+        locked = os.path.join(self.root, 'docs/work/removed/e/locked')
+        os.chmod(locked, 0)
+        self.addCleanup(os.chmod, locked, 0o700)
+        self.go(at)
+        os.chmod(locked, 0o700)
+        self.assertTrue(self.removed('e/old.txt'))
+
+    def test_a_link_swapped_in_during_the_run_deletes_nothing_outside(self):
+        self.prepare()
+        out, mine = self.outside()
+        os.makedirs(os.path.join(out, 'removed'))
+        keep = os.path.join(out, 'removed', 'old.md')
+        with open(keep, 'w') as f:
+            f.write('x')
+        os.utime(keep, (self.OLD, self.OLD))
+        self.old_file('docs/work/removed/old.md')
+        real = project.newest
+
+        def swap(path):
+            found = real(path)
+            work = os.path.join(self.root, 'docs/work')
+            os.rename(work, work + '-moved')
+            os.symlink(out, work)
+            return found
+        with unittest.mock.patch.object(project, 'newest', swap):
+            project.tidy_removed(self.root)
+        self.assertTrue(os.path.exists(keep) and os.path.exists(mine))
+
+    def test_a_discarded_old_draft_is_kept_30_days_from_the_discard(self):
+        self.repo()
+        self.notes()
+        at = self.simple()
+        for here, _, files in os.walk(at):
+            for n in files:
+                os.utime(os.path.join(here, n), (self.OLD, self.OLD))
+        self.cli('--discard', self.root)
+        project.tidy_removed(self.root)
+        self.assertTrue(self.removed(os.path.basename(at) + '/new/docs/STATE.md'))
+
     # ---- R3, R4
+    def test_a_list_too_long_only_for_moved_files_counts_them(self):
+        self.repo()
+        self.notes()
+        names = [f'docs/plans/{n:02d}-' + 'p' * 230 + '.md' for n in range(45)]
+        for name in names:
+            self.put(name, '# Plan\n')
+        self.commit('plans')
+        at = self.draft('docs/STATE.md', *names)
+        for name in names:
+            self.edit(at, name, None)
+        self.assertIn('45 files moved aside', self.not_ready('1. Done: plans'))
+
+    def test_a_nested_plan_taken_out_is_finished(self):
+        self.repo()
+        self.notes()
+        self.put('docs/plans/sub/deep plan.md', '# Plan\n')
+        self.commit('plan')
+        at = self.draft('docs/STATE.md', 'docs/plans/sub/deep plan.md')
+        self.edit(at, 'docs/plans/sub/deep plan.md', None)
+        self.assertIn('Moved aside: docs/plans/sub/deep plan.md (finished)', self.ready('1. Done: x'))
+
     def moving(self):
         """A plan that is finished and a spec that is dropped, both committed."""
         self.repo()
