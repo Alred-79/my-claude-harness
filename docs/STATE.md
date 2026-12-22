@@ -1,4 +1,4 @@
-# State, 2026-12-21
+# State, 2026-12-22
 
 Where the work stands; finished work is taken out.
 
@@ -10,14 +10,12 @@ Where the work stands; finished work is taken out.
 - specs/usage-hold.md: R1-R8 built and checked (2026-12-21 22:15)
 
 ## Now
-- Main pushed (origin/main 1abc9b4). Gate fix 1873147 committed locally, not pushed. Harness on main, not installed in ~/.claude. Save cleanup built and checked.
+- Main pushed through 290ae67 (gate fix, wrap-up redesign, approval fixes) and installed. Save cleanup built and checked.
 - Trial week: the harness on real work from 2026-12-20, then cut what went unused.
 
 ## Next
-1. Push the gate fix (1873147), then install the harness into ~/.claude with a backup, once the user says yes.
-2. Wrap-up redesign (decided, not built): only while work runs or just finished, only what changed, no empty sections; keep the `Usage:` line as the hook writes it.
-3. Count parallel launches after a week of real use.
-4. Trial week: restart open chats so they load the lock. Still to see: a SessionEnd release and a wake-up after a reset. Watch the real Stop and SubagentStop hook payload shapes (`background_tasks`), still unverified.
+1. Count parallel launches after a week of real use.
+2. Trial week: restart open chats so they load the lock and drop old hooks (superpowers text came from chats opened before 2026-12-20). Still to see: a SessionEnd release, a wake-up after a reset, real Stop and SubagentStop payload shapes (`background_tasks`).
 
 ## Open
 - Gate choices in 1873147 (list item 2); leaning keep all three.
@@ -28,7 +26,7 @@ Where the work stands; finished work is taken out.
 - Follow-up checking rounds for small jobs: leaning main chat.
 - Does the orchestrator beat plain Claude Code? Unmeasured; leaning a 54-run test after the trial week.
 - An "Apps:" worker in a real auto-mode chat is unseen since the fix; leaning check in the trial week.
-- The orchestrator's start context is close to the 10,000 character cap; any rules addition needs a matching cut.
+- The orchestrator's start context is 9,997 of its 10,000 character cap; any rules addition needs a matching cut.
 - Fixed `.tmp` names remain in project.py:221, route.py:100, install.py:71-92; leaning a small fix.
 - After /unpause of a usage hold the 5% reserve is gone; leaning fix only if it bites.
 - context7 shows "Needs authentication"; fix in /mcp.
