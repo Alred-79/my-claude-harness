@@ -6841,6 +6841,26 @@ class SaveCleanup(ProjectCase):
         os.chmod(locked, 0o700)
         self.assertTrue(self.removed('e/old.txt'))
 
+    def test_an_entry_with_a_folder_that_lists_but_cannot_be_searched_is_kept_whole(self):
+        at = self.prepare()
+        self.old_file('docs/work/removed/ent/old.md')
+        self.put('docs/work/removed/ent/sub/new.md', 'new')
+        sub = os.path.join(self.root, 'docs/work/removed/ent/sub')
+        os.chmod(sub, 0o600)
+        self.addCleanup(os.chmod, sub, 0o700)
+        self.go(at)
+        os.chmod(sub, 0o700)
+        self.assertTrue(self.removed('ent/old.md'))
+
+    def test_dropping_a_draft_that_is_a_link_leaves_the_files_it_points_at_alone(self):
+        self.prepare()
+        out, mine = self.outside()
+        rec = next(iter(project.waiting(self.root)))
+        shutil.rmtree(project.folder(rec))
+        os.symlink(out, project.folder(rec))
+        project.close(rec, False)
+        self.assertEqual(os.stat(mine).st_mtime, self.OLD)
+
     def test_a_link_swapped_in_during_the_run_deletes_nothing_outside(self):
         self.prepare()
         out, mine = self.outside()

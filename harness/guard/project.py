@@ -295,10 +295,13 @@ def close(rec, saved, session=None):
         no_links(rec['root'], to)
         os.makedirs(os.path.dirname(os.path.join(rec['root'], to)), exist_ok=True)
         shutil.move(folder(rec), os.path.join(rec['root'], to))
-        for here, dirs, files in os.walk(os.path.join(rec['root'], to)):  # kept 30 days from now, not from the old edits
-            for n in files + dirs + ['']:
+        top = os.path.join(rec['root'], to)
+        for here, dirs, files in ([] if os.path.islink(top) else os.walk(top)):  # kept 30 days from now, not from the old edits
+            for n in files + dirs:
                 with contextlib.suppress(OSError):
                     os.utime(os.path.join(here, n), None, follow_symlinks=False)
+            with contextlib.suppress(OSError):
+                os.utime(here, None, follow_symlinks=False)
     keep({'id': rec['id'], 'made': rec['made'], 'session': session or rec['session'],
           'sealed': rec['sealed'] if saved else 0, 'done': time.time()})
     return to
@@ -373,8 +376,10 @@ def newest(path):
             times.append(time.time())
         for here, dirs, files in os.walk(path, followlinks=False, onerror=unreadable):
             for n in files + [d for d in dirs if os.path.islink(os.path.join(here, d))]:
-                with contextlib.suppress(OSError):
+                try:
                     times.append(os.lstat(os.path.join(here, n)).st_mtime)
+                except OSError:
+                    times.append(time.time())
     else:
         times.append(st.st_mtime)
     return max(times, default=st.st_mtime)

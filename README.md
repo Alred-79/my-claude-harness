@@ -4,7 +4,7 @@
 
 **A Claude Code harness that delegates, checks its own work and watches your usage.**
 
-![skills](https://img.shields.io/badge/skills-17-blue) ![tests](https://img.shields.io/badge/tests-471%20passing-brightgreen)
+![skills](https://img.shields.io/badge/skills-17-blue) ![tests](https://img.shields.io/badge/tests-490%20passing-brightgreen)
 
 </div>
 
