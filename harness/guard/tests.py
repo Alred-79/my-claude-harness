@@ -6405,6 +6405,27 @@ class UsageHold(unittest.TestCase):
         self.assertFalse(self.stopped(guard.decide(self.sub(), self.at(), False)))
         self.assertEqual(self.flag()['reason'], 'usage')   # the next call at 95% sets the hold
 
+    def test_the_mark_follows_the_hold_set_not_a_later_read_of_the_flag(self):
+        data = self.at()
+        real = pause.hold_for_usage
+        def then_the_user_pauses(*a, **k):   # another chat types /pause after the lock is released
+            out = real(*a, **k)
+            pause.pause(now=self.now)
+            return out
+        with unittest.mock.patch.object(pause, 'hold_for_usage', then_the_user_pauses):
+            self.assertTrue(guard.usage_hold(data))
+        self.assertTrue(os.path.exists(guard.mark(data, 'usage-hold')))   # the usage hold was set: the mark stays spent
+        os.remove(guard.mark(data, 'usage-hold'))
+        pause.unpause()
+        pause.pause(now=self.now - 60)
+        def then_the_user_unpauses(*a, **k):
+            out = real(*a, **k)
+            pause.unpause()
+            return out
+        with unittest.mock.patch.object(pause, 'hold_for_usage', then_the_user_unpauses):
+            self.assertTrue(guard.usage_hold(data))
+        self.assertFalse(os.path.exists(guard.mark(data, 'usage-hold')))   # the user's hold stood: the mark is unspent
+
     def test_typing_pause_makes_a_usage_hold_the_users(self):
         guard.decide(self.sub(), self.at(), False)
         since = self.flag()['since']

@@ -138,20 +138,20 @@ def release(now=None, state=None):
 
 def hold_for_usage(resets_at, now=None, state=None):
     """guard.py at the hard 5-hour limit: set a usage hold that ends AFTER past `resets_at`, or WINDOW from now when the
-    reset is not known. A hold that stands is left alone, and a user hold of any age is never touched. True when a hold
-    now stands."""
+    reset is not known. A hold that stands is left alone, and a user hold of any age is never touched. Says which hold
+    stands, read under the lock: 'user' or 'usage', or False when none does."""
     now = time.time() if now is None else now
     until = resets_at + AFTER if number(resets_at) and now < resets_at <= now + WINDOW else now + WINDOW
     with locked(state):
         flag = read(state)
         if flag and flag['reason'] == 'user':
-            return held(now, state) is not None
+            return 'user' if held(now, state) is not None else False
         if flag and now < flag['until']:
-            return True
+            return 'usage'
         if flag:
             let_go(flag, state)   # an earlier window's hold, not yet released
         write({'since': now, 'reason': 'usage', 'until': until}, state)
-    return True
+    return 'usage'
 
 
 def forges(tool, args):

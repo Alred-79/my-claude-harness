@@ -57,9 +57,9 @@ def usage_hold(data):
         if not once(data, 'usage-hold'):
             return True
         import pause
-        if pause.hold_for_usage((data.get('session') or {}).get('resets_at')):
-            flag = pause.read()
-            if flag and flag['reason'] == 'user':   # the user's hold stood and no usage flag was written: keep the mark unspent
+        stands = pause.hold_for_usage((data.get('session') or {}).get('resets_at'))   # which hold, read under its lock
+        if stands:
+            if stands == 'user':   # the user's hold stood and no usage flag was written: keep the mark unspent
                 os.remove(mark(data, 'usage-hold'))
             return True
     except Exception as e:
