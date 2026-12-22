@@ -2,14 +2,21 @@
 
 Where the work stands; finished work is taken out.
 
+## Progress
+- specs/commission-lookups.md: R1-R3 built and checked (2026-12-21 22:15)
+- specs/handoff-hook.md: R1-R6 built and checked (2026-12-21 22:15)
+- specs/usage-hold.md: R1-R8 built and checked (2026-12-21 22:15)
+
 ## Now
-- AgentView, /pause and medium effort for workers are on main, but not pushed or installed.
+- AgentView, /pause, medium effort for workers, the 95% usage hold, the handoff hook and the lookup rule are on main, but not pushed or installed.
 - Trial week: the harness on real work from 2026-12-20, then cut what went unused.
 
 ## Next
 1. Trial week: restart open chats so they load the lock. Still to see: a SessionEnd release and a wake-up after a reset. Watch the real Stop and SubagentStop hook payload shapes (`background_tasks`), still unverified.
 
 ## Open
+- The usage hold's release is tested in unit tests only, not live after a real reset (2026-12-21).
+- The handoff note's real token counts are not yet seen live (2026-12-21).
 - Merging engineering-worker into worker-sonnet waits until after the trial week.
 - Lock minors: leaning fix the heredoc one later, accept the rest; list in specs/cross-chat-lock.md.
 - Stale round wording to fix; list in specs/checking-and-cost-rules.md (Open).
