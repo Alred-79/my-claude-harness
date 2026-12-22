@@ -3,7 +3,7 @@
 Where the work stands; finished work is taken out.
 
 ## Now
-- Branch `agentview` holds AgentView, workers at medium, and /pause; it merges after its live check and one small fix (the pause flag check must ignore letter case).
+- AgentView, /pause and medium effort for workers are on main, but not pushed or installed.
 - Trial week: the harness on real work from 2026-12-20, then cut what went unused.
 
 ## Next

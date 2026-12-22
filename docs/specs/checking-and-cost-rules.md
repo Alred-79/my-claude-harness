@@ -34,7 +34,7 @@ Built (commits 7d55b3a..c0f1f3e). Agreed 2026-12-20.
 - Rejected: `skillOverrides` for plugin skills (it does not apply to marketplace plugin skills).
 - Figma removed from the harness entirely (you, 2026-12-21; commit 43fbd4d): plugin off, claude.ai Figma in `deniedMcpServers`, every harness mention removed.
 - Rejected: Vercel as a normal user-level server (loads in the main chat); `disable-model-invocation` (blocks preloading).
-- Effort per agent: Opus workers at medium through the global modelSettings. Orchestrator, review-worker, security-worker and adversarial-verifier have `effort: high` in their frontmatter. Sonnet stays high.
+- Effort per agent (you, 2026-12-21): every worker runs at `effort: medium` in its agent file, Opus, Sonnet and Haiku alike. Orchestrator, review-worker, security-worker and adversarial-verifier have `effort: high` in their frontmatter.
 
 ## Open
 - Stale wording still to fix: docs/HARNESS.md:49 omits the changed-list reviewers get; routing.md dropped "well trodden"; docs/ACCURACY.md:120-121 old round wording; orchestrator hook text is at 9,989 of 10,000 characters.
