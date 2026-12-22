@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
 """/pause and /unpause: hold every subagent in every chat at its next tool call, and let them go again.
 
-One flag file, state/hold.json ({"since": <epoch>}), for every chat on the machine. route.py answers the typed
+One flag file, state/hold.json ({"since": <epoch>, "reason": "user" | "usage", "until": <epoch>}), for every chat on the
+machine. A user hold is set by a typed /pause, a usage hold by guard.py at the hard 5-hour limit (hold_for_usage), which
+lets go by itself at `until`, just after the reset (docs/specs/usage-hold.md). A flag with no reason is a user hold. route.py answers the typed
 commands (pause() and unpause(); the command line has --unpause only, so no command pauses) and refuses a main chat's new agents while it is set. As a PreToolUse hook on every
 tool, this script waits while the flag is set, reading it every POLL seconds, when the call comes from a subagent (the
 hook input has an agent_id); a main chat returns at once. A pause lapses after LAPSE, inside the hook's timeout.
@@ -13,23 +15,143 @@ STATE = os.environ.get('CLAUDE_GUARD_STATE') or os.path.join(HERE, 'state')
 POLL = 2          # seconds between reads of the flag while held
 LAPSE = 86400     # a pause older than this is ignored, so no hold reaches the hook's timeout (install.py)
 AHEAD = 60        # a flag this far in the future is corrupt
+WINDOW = 5 * 3600 # the 5-hour window: a usage hold with no known reset lasts this long
+AFTER = 180       # a usage hold ends this long after the reset, with the main chat's wake-up (guard.wake_time)
 
 
 def flag_path(state=None):
     return os.path.join(state or STATE, 'hold.json')   # not burst.py's file of the runs it stopped
 
 
-def since(now=None, state=None):
-    """When the pause began, or None when nothing is paused, the flag is bad, or the pause has lapsed."""
-    now = time.time() if now is None else now
+def number(x):
+    return isinstance(x, (int, float)) and not isinstance(x, bool)
+
+
+def read(state=None):
+    """The flag as {'since', 'reason'[, 'until']}, or None when it is missing or bad. No reason means a user hold."""
     try:
         with open(flag_path(state)) as f:
-            t = json.load(f).get('since')
+            flag = json.load(f)
+        t, reason, until = flag.get('since'), flag.get('reason', 'user'), flag.get('until')
     except (OSError, ValueError, AttributeError):
         return None
-    if isinstance(t, bool) or not isinstance(t, (int, float)) or not now - LAPSE <= t <= now + AHEAD:
+    if not number(t):
         return None
-    return t
+    if reason == 'user':
+        return {'since': t, 'reason': 'user'}
+    if reason == 'usage' and number(until) and t < until <= t + WINDOW + AFTER + AHEAD:
+        return {'since': t, 'reason': 'usage', 'until': until}
+    return None
+
+
+def held(now=None, state=None):
+    """The flag while it holds, else None: nothing set, a bad flag, a lapsed user hold, or a usage hold past `until`."""
+    now = time.time() if now is None else now
+    flag = read(state)
+    if not flag or not now - LAPSE <= flag['since'] <= now + AHEAD or flag['reason'] == 'usage' and now >= flag['until']:
+        return None
+    return flag
+
+
+def since(now=None, state=None):
+    """When the pause began, or None when nothing is paused, the flag is bad, or the pause has lapsed."""
+    flag = held(now, state)
+    return flag['since'] if flag else None
+
+
+def hard():
+    """The 5-hour mark of a usage hold, for the words."""
+    try:
+        sys.path.insert(0, HERE)
+        import guard
+        return guard.HARD['session']
+    except Exception:
+        return 95
+
+
+def words(flag):
+    """How a hold reads: 'paused by you since HH:MM' or 'paused at 95% usage until HH:MM'."""
+    if flag['reason'] == 'usage':
+        return f'paused at {hard()}% usage until {clock(flag["until"])}'
+    return f'paused by you since {clock(flag["since"])}'
+
+
+@contextlib.contextmanager
+def locked(state=None, wait=True):
+    """The flag's lock, giving True while it is held. Without `wait` it gives False when another holder has it. Fails
+    open: when the lock file cannot be made it gives True with no lock, so /unpause still clears the flag."""
+    try:
+        lock = open(flag_path(state) + '.lock', 'w')
+    except OSError:
+        yield True
+        return
+    with lock:
+        try:
+            import fcntl
+            fcntl.flock(lock, fcntl.LOCK_EX if wait else fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except ImportError:   # no lock on Windows
+            pass
+        except OSError:
+            yield False
+            return
+        yield True
+
+
+def write(flag, state=None):
+    tmp = f'{flag_path(state)}.{os.getpid()}.tmp'
+    try:
+        os.makedirs(state or STATE, exist_ok=True)
+        with open(tmp, 'w') as f:
+            json.dump(flag, f)
+        os.replace(tmp, flag_path(state))
+    except OSError:
+        with contextlib.suppress(OSError):
+            os.remove(tmp)
+        raise
+
+
+def let_go(flag, state=None):
+    """Clear a usage hold past its time, with the lock held: the spawn records move forward by the time it held, as on
+    /unpause, and the flag goes even if that fails."""
+    try:
+        shift(flag['since'], flag['until'], state)
+    finally:
+        with contextlib.suppress(FileNotFoundError):
+            os.remove(flag_path(state))
+
+
+def release(now=None, state=None):
+    """Clear a usage hold whose time has passed, once. Of hooks releasing at the same moment, the one that gets the lock
+    does it, and the rest skip or find it gone. Never raises."""
+    now = time.time() if now is None else now
+    try:
+        flag = read(state)   # no lock for the common case, nothing to release
+        if not flag or flag['reason'] != 'usage' or now < flag['until']:
+            return
+        with locked(state, wait=False) as mine:
+            flag = read(state)
+            if mine and flag and flag['reason'] == 'usage' and now >= flag['until']:
+                let_go(flag, state)
+    except Exception:
+        pass
+
+
+def hold_for_usage(resets_at, now=None, state=None):
+    """guard.py at the hard 5-hour limit: set a usage hold that ends AFTER past `resets_at`, or WINDOW from now when the
+    reset is not known. A hold that stands is left alone, and a user hold of any age is never touched. True when a hold
+    now stands."""
+    now = time.time() if now is None else now
+    until = resets_at + AFTER if number(resets_at) and now < resets_at <= now + WINDOW else now + WINDOW
+    with locked(state):
+        flag = read(state)
+        if flag and flag['reason'] == 'user':
+            return held(now, state) is not None
+        if flag and now < flag['until']:
+            return True
+        if flag:
+            let_go(flag, state)   # an earlier window's hold, not yet released
+        write({'since': now, 'reason': 'usage', 'until': until}, state)
+    return True
 
 
 def forges(tool, args):
@@ -97,21 +219,24 @@ def clock(epoch):
 def pause(now=None, state=None):
     """Set the flag; the reply for /pause."""
     now = time.time() if now is None else now
-    begun = since(now, state)
-    if begun is not None:
-        return f'Already paused since {clock(begun)} ({int((now - begun) // 60)} min). Type /unpause to continue.'
-    n, m = running(now, state)   # counted first: a crash here leaves nothing set
-    tmp = flag_path(state) + '.tmp'
-    try:
-        os.makedirs(state or STATE, exist_ok=True)
-        with open(tmp, 'w') as f:
-            json.dump({'since': now}, f)
-        os.replace(tmp, flag_path(state))
-    except OSError as e:
-        with contextlib.suppress(OSError):
-            os.remove(tmp)
-        return f'Could not pause ({type(e).__name__}). Nothing is held.'
-    return (f'Paused {plural(n, "agent")} in {plural(m, "chat")}. Type /unpause in any chat that\'s free, or run '
+    taken = ''
+    with locked(state):
+        flag = held(now, state)
+        if flag and flag['reason'] == 'user':
+            begun = flag['since']
+            return f'Already paused since {clock(begun)} ({int((now - begun) // 60)} min). Type /unpause to continue.'
+        old = None if flag else read(state)
+        if old and old['reason'] == 'usage':
+            let_go(old, state)   # a usage hold past its time goes first, with its own shift
+        begun = flag['since'] if flag else now
+        n, m = running(begun, state)   # counted first: a crash here leaves nothing set
+        try:
+            write({'since': begun, 'reason': 'user'}, state)   # a usage hold that stands becomes the user's
+        except OSError as e:
+            return f'Could not pause ({type(e).__name__}). Nothing is held.'
+        if flag:
+            taken = f'The hold at {hard()}% usage is now yours, so it stays after the reset. '
+    return (f'Paused {plural(n, "agent")} in {plural(m, "chat")}. {taken}Type /unpause in any chat that\'s free, or run '
             f'`python3 ~/.claude/harness/guard/pause.py --unpause` in a terminal. A chat waiting on a paused agent can\'t '
             f'take /unpause until you press Esc.')
 
@@ -138,34 +263,40 @@ def shift(begun, end, state=None):
 def unpause(now=None, state=None):
     """Clear the flag; the reply for /unpause."""
     now = time.time() if now is None else now
-    try:
-        with open(flag_path(state)) as f:
-            begun = json.load(f).get('since')
-    except FileNotFoundError:
-        return 'Nothing is paused.'
-    except (OSError, ValueError, AttributeError):
-        begun = None
-    if isinstance(begun, bool) or not isinstance(begun, (int, float)) or begun > now + AHEAD:
-        with contextlib.suppress(FileNotFoundError):
-            os.remove(flag_path(state))
-        return 'Nothing was paused (the flag was unreadable); it is cleared.'
-    begun = min(begun, now)
-    end = min(now, begun + LAPSE)   # a lapsed pause stopped holding at the lapse
-    try:
-        n, m = running(begun, state)
-        shift(begun, end, state)   # first, while the flag still holds: a SubagentStart in between is not aged by the gap
-    finally:
-        with contextlib.suppress(FileNotFoundError):
-            os.remove(flag_path(state))   # cleared whatever happened above: a crash leaves nothing held
+    with locked(state):   # not at the same time as a usage hold's own release, so the records move once
+        try:
+            with open(flag_path(state)) as f:
+                begun = json.load(f).get('since')
+        except FileNotFoundError:
+            return 'Nothing is paused.'
+        except (OSError, ValueError, AttributeError):
+            begun = None
+        if isinstance(begun, bool) or not isinstance(begun, (int, float)) or begun > now + AHEAD:
+            with contextlib.suppress(FileNotFoundError):
+                os.remove(flag_path(state))
+            return 'Nothing was paused (the flag was unreadable); it is cleared.'
+        begun = min(begun, now)
+        flag = read(state) or {}
+        end = min(now, flag['until'] if flag.get('reason') == 'usage' else begun + LAPSE)   # it stopped holding there
+        end = max(end, begun)
+        try:
+            n, m = running(begun, state)
+            shift(begun, end, state)   # first, while the flag still holds: a SubagentStart in between is not aged by the gap
+        finally:
+            with contextlib.suppress(FileNotFoundError):
+                os.remove(flag_path(state))   # cleared whatever happened above: a crash leaves nothing held
     return f'Resumed {plural(n, "agent")} in {plural(m, "chat")} (paused {int((end - begun) // 60)} min).'
 
 
 def hold(hook, state=None, sleep=time.sleep, clock=time.time):
-    """Wait while the pause holds, when the call comes from a subagent."""
-    if not hook.get('agent_id'):
-        return
-    while since(clock(), state) is not None:
-        sleep(POLL)
+    """Wait while the pause holds, when the call comes from a subagent. Any call, a main chat's too, then clears a usage
+    hold past its time, so the release needs no subagent."""
+    now = clock()
+    if hook.get('agent_id'):
+        while since(now, state) is not None:
+            sleep(POLL)
+            now = clock()
+    release(now, state)
 
 
 if __name__ == '__main__':

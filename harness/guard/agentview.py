@@ -409,8 +409,11 @@ def screen(now=None, state=None, projects=None):
     slots = len([a for a in rows if not (a.get('unbound') and now - a['start'] >= route.START_GRACE)]) + len(headless)
     plan = burst.usage_line() or 'Usage: ?'
     out = [f'{plan}  Slots {slots}/{burst.AT_ONCE}']
-    if paused:
-        out.insert(0, f'PAUSED since {clock(paused)} ({int((now - paused) // 60)} min). Type /unpause to continue.')
+    flag = paused and pause.held(now, state)
+    if flag and flag['reason'] == 'usage':
+        out.insert(0, f'PAUSED at {pause.hard()}% usage until {clock(flag["until"])}. It lifts by itself then, or type /unpause.')
+    elif paused:
+        out.insert(0, f'PAUSED by you since {clock(paused)} ({int((now - paused) // 60)} min). Type /unpause to continue.')
     if warnings:
         out += ['', 'Warnings'] + warnings
     if rows or headless:

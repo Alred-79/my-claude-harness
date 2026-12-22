@@ -2,7 +2,8 @@
 """PreToolUse/PostToolUse hook: keep a reserve of the 5-hour and weekly limits.
 
 Interactive sessions: at SOFT, no new subagents or workflows and a one-time wrap-up
-note; at HARD, stop once and queue the rest for after the reset (your next message cancels that and carries on).
+note; at HARD, a main chat stops once and queues the rest for after the reset (your next message cancels that and carries
+on), and the subagents of every chat are held by pause.py until just after the reset (usage_hold).
 Once the limits it was told about have reset, a chat or subagent hears so (reset_note).
 Unattended queue runs (CLAUDE_UNATTENDED=1): wrap up at SOFT, stop at UNATTENDED_STOP.
 Turn off for one 5-hour window: touch <this folder>/state/reserve-off
@@ -30,15 +31,40 @@ def over(data, limits):
     return None
 
 
+def mark(data, name):
+    window = int(((data or {}).get('session') or {}).get('resets_at') or time.time() // 18000)
+    return os.path.join(usage.STATE, f'mark-{window}-{name}')
+
+
 def once(data, name):
     """True the first time `name` is seen in the current 5-hour window."""
-    window = int(((data or {}).get('session') or {}).get('resets_at') or time.time() // 18000)
-    path = os.path.join(usage.STATE, f'mark-{window}-{name}')
     try:
-        os.close(os.open(path, os.O_CREAT | os.O_EXCL))
+        os.close(os.open(mark(data, name), os.O_CREAT | os.O_EXCL))
         return True
     except FileExistsError:
         return False
+
+
+def usage_hold(data):
+    """At HARD of the 5-hour window, with the weekly limit under its HARD mark: set the /pause hold for the subagents of
+    every chat until just after the reset, once per window (docs/specs/usage-hold.md). True when the hold applies, so a
+    subagent is held at its next call instead of stopped. After /unpause the window does not set it again, and its
+    subagents go on. An error sets nothing and gives False, so the stop stands, and the next call tries again."""
+    if usage.percent(data, 'session') < HARD['session'] or usage.percent(data, 'week') >= HARD['week']:
+        return False
+    try:
+        if not once(data, 'usage-hold'):
+            return True
+        import pause
+        if pause.hold_for_usage((data.get('session') or {}).get('resets_at')):
+            return True
+    except Exception as e:
+        print(f'usage guard: {e}', file=sys.stderr)
+    try:
+        os.remove(mark(data, 'usage-hold'))
+    except OSError:
+        pass
+    return False
 
 
 UNATTENDED_WRAP = ('. Keep the reserve: start no new work. Note what is done and what is left, hand off the way your '
@@ -78,6 +104,8 @@ def decide(hook, data, unattended):
         wrap = soft + UNATTENDED_WRAP
     if event == 'PreToolUse':
         stop = over(data, UNATTENDED_STOP if unattended else HARD)
+        if stop and not unattended and usage_hold(data) and hook.get('agent_id'):
+            stop = None   # held by pause.py from its next call, with its context, rather than stopped
         if stop and (unattended or once(data, f'halt-{who}')):
             reason = f'{stop}: stopped to keep your reserve. ' + (
                 'The queue will retry after the reset.' if unattended else AGAIN)

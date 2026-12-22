@@ -115,6 +115,17 @@ def paused_since():
         return None
 
 
+def hold_words():
+    """How the hold that stands reads ('paused by you since HH:MM', 'paused at 95% usage until HH:MM'), or None."""
+    try:
+        sys.path.insert(0, HERE)
+        import pause
+        flag = pause.held(state=STATE)
+        return pause.words(flag) if flag else None
+    except Exception:
+        return None
+
+
 def agent_forges_pause(tool, args):
     try:
         sys.path.insert(0, HERE)
@@ -353,10 +364,12 @@ def decide(hook):
     if hook.get('agent_id') and agent_forges_pause(tool, args):
         return deny('Only the user can pause or unpause the harness, by typing /pause or /unpause themselves. Do not run '
                     'pause.py or touch its flag file. Tell the user if you think it should change.')
-    if not hook.get('agent_id') and tool in ('Agent', 'Task', 'Workflow') and paused_since():
+    held = not hook.get('agent_id') and tool in ('Agent', 'Task', 'Workflow') and hold_words()
+    if held:
         # a subagent's spawn is not refused here: pause.py holds it like any other tool call
-        return deny('The harness is paused: no new agent starts until the user types /unpause. Do not do this work '
-                    'another way. Tell the user it waits for /unpause.')
+        until = (' or until it lifts by itself just after the 5-hour reset' if 'usage' in held else '')
+        return deny(f'The harness is {held}: no new agent starts until the user types /unpause{until}. Do not do this '
+                    'work another way. Tell the user it waits.')
     if os.environ.get('CLAUDE_UNATTENDED') == 'read-only':  # also holds for the searcher, whose hooks run here too
         if tool in CHANGES:
             return deny(f'This queued job is read-only, so {tool} is off.')
