@@ -2,7 +2,7 @@
 """A subagent near the end of its window is told once to finish its step and end with a HANDOFF block
 (docs/specs/handoff-hook.md). guard.py calls note() on PostToolUse, so no second Python start is added.
 
-The window is `autoCompactWindow` in the agent's own file. The current context is the input, cache read, cache creation
+The window is `autoCompactWindow` in the agent's own file, and the note is measured against OFFSET below it, where it compacts. The current context is the input, cache read, cache creation
 and output tokens of the transcript's latest assistant reply, read from the tail of the file only (R5). agentview.py uses
 the same reader (R6). Any error adds nothing (R4)."""
 import json, os, re
@@ -11,13 +11,14 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 # installed at <config>/harness/guard, with the agents at <config>/agents, and the repo has the same layout
 AGENTS = os.environ.get('CLAUDE_GUARD_AGENTS') or os.path.join(os.path.dirname(os.path.dirname(HERE)), 'agents')
 SHARE = 0.85
+OFFSET = 33000   # Claude Code compacts about this far below autoCompactWindow (install.py MAIN_WINDOW: 433000 compacts at 400,000)
 CHUNK = 64 << 10   # bytes read per step back from the end
 CAP = 2 << 20      # at most this many bytes are read, and a reply further back is not looked for
 CONTEXT = ('input_tokens', 'cache_read_input_tokens', 'cache_creation_input_tokens', 'output_tokens')
 SPENT = ('input_tokens', 'cache_creation_input_tokens', 'output_tokens')   # what agentview counts as used up
 NAME = re.compile(r'[\w.-]+')
 FIELD = re.compile(r'^autoCompactWindow:\s*(\d+)\s*$', re.M)
-NOTE = ('Your context is past 85% of your window ({used:,} of {window:,} tokens). Finish your current step, then stop and '
+NOTE = ('Your context is past 85% of the point where you compact ({used:,} of {window:,} tokens). Finish your current step, then stop and '
         'end your reply with a HANDOFF block that gives the goal, what is done, what is remaining, the key file paths, the '
         'decisions made and the next step, as your worker rules say. A fresh worker finishes from it. Start no new work.')
 
@@ -96,8 +97,9 @@ def note(hook, state=None):
             return ''
         size = window(hook.get('agent_type'))
         path = size and own_transcript(hook)
-        used = path and last_context(path)
-        if not used or used < SHARE * size:
+        point = size - OFFSET   # where it really compacts
+        used = path and point > 0 and last_context(path)
+        if not used or used < SHARE * point:
             return ''
         if not state:
             import usage
@@ -106,4 +108,4 @@ def note(hook, state=None):
         os.close(os.open(os.path.join(state, f'handoff-{safe}'), os.O_CREAT | os.O_EXCL | os.O_WRONLY))
     except Exception:   # R4, and FileExistsError for R2
         return ''
-    return NOTE.format(used=used, window=size)
+    return NOTE.format(used=used, window=point)

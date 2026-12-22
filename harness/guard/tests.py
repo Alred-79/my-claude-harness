@@ -6396,6 +6396,15 @@ class UsageHold(unittest.TestCase):
         pause.hold(pre('Bash', 'chat'), sleep=self.never)
         self.assertEqual(self.flag(), before)
 
+    def test_a_user_pause_standing_at_95_does_not_spend_the_windows_mark(self):
+        pause.pause(now=self.now - 60)
+        guard.decide(self.sub(), self.at(), False)   # held by the user's pause, no usage flag written
+        self.assertEqual(self.flag()['reason'], 'user')
+        self.typed('/unpause')
+        self.assertIsNone(self.flag())
+        self.assertFalse(self.stopped(guard.decide(self.sub(), self.at(), False)))
+        self.assertEqual(self.flag()['reason'], 'usage')   # the next call at 95% sets the hold
+
     def test_typing_pause_makes_a_usage_hold_the_users(self):
         guard.decide(self.sub(), self.at(), False)
         since = self.flag()['since']
@@ -6485,7 +6494,7 @@ class HandoffHook(unittest.TestCase):
         p = unittest.mock.patch.object(handoff, 'AGENTS', self.agents)
         p.start()
         self.addCleanup(p.stop)
-        self.agent_file('worker-sonnet', 'autoCompactWindow: 100000\n')
+        self.agent_file('worker-sonnet', 'autoCompactWindow: 150000\n')
         self.proj = tempfile.mkdtemp(dir=TMP)
         self.chat = os.path.join(self.proj, 'S1.jsonl')
         open(self.chat, 'w').close()
@@ -6522,38 +6531,47 @@ class HandoffHook(unittest.TestCase):
         return {k: v for k, v in h.items() if v is not None}
 
     def test_r1_told_at_85_percent_of_the_agent_file_window(self):
-        self.write(self.turn(1000, 80000, 3000, 999, 'a'), self.result('a'))
-        self.assertEqual(handoff.note(self.hook()), '')   # 84,999
-        self.write(self.turn(1000, 80000, 3000, 1000, 'a'), self.result('a'))
+        self.write(self.turn(1000, 95000, 3000, 449, 'a'), self.result('a'))
+        self.assertEqual(handoff.note(self.hook()), '')   # 99,449, just under 85% of 117,000 (150,000 less 33,000)
+        self.write(self.turn(1000, 95000, 3000, 450, 'a'), self.result('a'))
         note = handoff.note(self.hook())
+        self.assertIn('99,450 of 117,000 tokens', note)
         for word in ('HANDOFF', 'goal', 'done', 'remaining', 'key file paths', 'decisions made', 'next step', '85%'):
             self.assertIn(word, note)
 
     def test_r1_counts_the_latest_message_not_the_sum(self):
-        self.write(self.turn(90000, mid='a'), self.result('a'), self.turn(40000, mid='b'), self.turn(40000, mid='b'),
+        self.write(self.turn(120000, mid='a'), self.result('a'), self.turn(40000, mid='b'), self.turn(40000, mid='b'),
                    self.result('b'))
         self.assertEqual(handoff.note(self.hook()), '')
-        self.write(self.turn(40000, mid='a'), self.result('a'), self.turn(1, 86000, mid='b'), self.result('b'))
+        self.write(self.turn(40000, mid='a'), self.result('a'), self.turn(1, 100000, mid='b'), self.result('b'))
         self.assertIn('HANDOFF', handoff.note(self.hook()))
 
     def test_r1_finds_the_own_transcript_whichever_path_the_hook_names(self):
-        path = self.write(self.turn(90000))
+        path = self.write(self.turn(100000))
         self.assertIn('HANDOFF', handoff.note(self.hook(transcript=path)))
-        self.write(self.turn(90000), aid='a2')
+        self.write(self.turn(100000), aid='a2')
         self.assertIn('HANDOFF', handoff.note(self.hook('a2')))
 
+    def test_r1_window_at_or_below_the_offset_fails_open(self):
+        self.agent_file('tiny', 'autoCompactWindow: 33000\n')
+        self.agent_file('small', 'autoCompactWindow: 20000\n')
+        self.write(self.turn(500000))
+        self.assertEqual(handoff.note(self.hook(kind='tiny')), '')
+        self.assertEqual(handoff.note(self.hook(kind='small')), '')
+        self.assertEqual(os.listdir(self.state), [])
+
     def test_r2_once_per_agent(self):
-        self.write(self.turn(90000))
+        self.write(self.turn(100000))
         self.assertIn('HANDOFF', handoff.note(self.hook()))
-        self.write(self.turn(95000))
+        self.write(self.turn(105000))
         self.assertEqual(handoff.note(self.hook()), '')
-        self.write(self.turn(90000), aid='a2')
+        self.write(self.turn(100000), aid='a2')
         self.assertIn('HANDOFF', handoff.note(self.hook('a2')))   # another agent still hears it
 
     def test_r2_below_the_mark_leaves_no_marker(self):
         self.write(self.turn(10000))
         self.assertEqual(handoff.note(self.hook()), '')
-        self.write(self.turn(90000))
+        self.write(self.turn(100000))
         self.assertIn('HANDOFF', handoff.note(self.hook()))
 
     def test_r3_main_chat_untouched(self):
@@ -6579,7 +6597,7 @@ class HandoffHook(unittest.TestCase):
         self.assertIn('HANDOFF', handoff.note(self.hook()))                   # and nothing was used up
 
     def test_r4_guard_still_answers_when_the_check_breaks(self):
-        self.write(self.turn(90000))
+        self.write(self.turn(100000))
         with unittest.mock.patch.object(handoff, 'note', side_effect=RuntimeError('boom')), \
                 contextlib.redirect_stderr(io.StringIO()):
             self.assertIsNone(guard.handoff_note(None, self.hook()))
@@ -6637,12 +6655,12 @@ class HandoffHook(unittest.TestCase):
         return json.loads(done.stdout)['hookSpecificOutput']['additionalContext'] if done.stdout.strip() else ''
 
     def test_guard_post_tool_use_says_it_once(self):
-        self.write(self.turn(90000))
+        self.write(self.turn(100000))
         self.assertIn('HANDOFF', self.run_guard(self.hook()))
         self.assertEqual(self.run_guard(self.hook()), '')
-        self.write(self.turn(90000), aid='a2')
+        self.write(self.turn(100000), aid='a2')
         self.assertIn('HANDOFF', self.run_guard(self.hook('a2'), CLAUDE_UNATTENDED='1'))   # a queued run's workers too
-        self.write(self.turn(90000), aid='a3')
+        self.write(self.turn(100000), aid='a3')
         self.assertEqual(self.run_guard(dict(self.hook('a3'), hook_event_name='PreToolUse')), '')
 
     def test_installed_guard_reads_the_installed_agents(self):
