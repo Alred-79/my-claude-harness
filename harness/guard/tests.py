@@ -5087,6 +5087,35 @@ class Installer(unittest.TestCase):
         self.assertEqual(self.install('--uninstall').returncode, 0)
         self.assertEqual(self.files(), before)
 
+    @unittest.skipUnless(sys.platform == 'darwin', 'launchd is macOS only')
+    def test_load_hint_only_when_this_scheduler_is_not_loaded(self):
+        fake = os.path.join(self.bin, 'launchctl')
+        mine = os.path.join(self.cfg, 'harness', 'guard', 'cq')
+        for body, shown in (('exit 113', True),                        # not loaded
+                            (f"echo '\t\t\"{mine}\";'", False),        # loaded, runs this queue
+                            ("echo '\t\t\"/elsewhere/cq\";'", True)):  # loaded for another config dir
+            with open(fake, 'w') as f:
+                f.write(f'#!/bin/sh\n{body}\n')
+            os.chmod(fake, 0o755)
+            out = self.install('--skip-plugins').stdout
+            self.assertIn('Done.', out)
+            self.assertEqual('launchctl load' in out, shown, body)
+
+    @unittest.skipUnless(sys.platform == 'darwin', 'launchd is macOS only')
+    def test_load_hint_is_shown_when_launchctl_cannot_run(self):
+        sys.path.insert(0, os.path.join(ROOT, 'harness'))
+        import install
+        from unittest import mock
+        real, said = install.subprocess.run, []
+        def missing(args, **kw):
+            if args[0] == 'launchctl':
+                raise FileNotFoundError('launchctl')
+            return real(args, **kw)
+        with mock.patch.object(install.subprocess, 'run', missing), mock.patch.dict(os.environ, PATH=self.env['PATH']), \
+                mock.patch.object(install, 'log', said.append):
+            install.Install(self.cfg, True).run()
+        self.assertIn('launchctl load', '\n'.join(said))
+
     def test_unload_hint_only_for_this_config_dir(self):
         plist = os.path.join(self.base, 'home', 'Library', 'LaunchAgents', 'local.claude-queue.plist')
         os.makedirs(os.path.dirname(plist))

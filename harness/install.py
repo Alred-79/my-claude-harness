@@ -520,11 +520,22 @@ class Install:
         self.save()
         log(f'Done. Backup of what was there before: {self.backup}')
         if sys.platform == 'darwin':
-            log('Job queue scheduler (not loaded): cp '
-                f'"{os.path.join(self.h, "launchd", "local.claude-queue.plist")}" ~/Library/LaunchAgents/ '
-                '&& launchctl load ~/Library/LaunchAgents/local.claude-queue.plist')
+            if not scheduler_runs(os.path.join(self.h, 'guard', 'cq')):
+                log('Job queue scheduler (not loaded): cp '
+                    f'"{os.path.join(self.h, "launchd", "local.claude-queue.plist")}" ~/Library/LaunchAgents/ '
+                    '&& launchctl load ~/Library/LaunchAgents/local.claude-queue.plist')
         else:
             log(f'Job queue scheduler: run "{self.py} {os.path.join(self.h, "guard", "cq")} tick" from cron every 5 minutes')
+
+
+def scheduler_runs(cq):
+    """True if launchd has the queue job loaded and it runs this cq, not one from another config dir."""
+    try:
+        r = subprocess.run(['launchctl', 'list', 'local.claude-queue'], capture_output=True, text=True,
+                           errors='replace', timeout=10)
+    except (OSError, subprocess.SubprocessError):
+        return False
+    return r.returncode == 0 and f'"{cq}"' in r.stdout
 
 
 def strip_our_hooks(hooks, harness_dir):

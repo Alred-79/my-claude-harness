@@ -4,7 +4,7 @@
 
 **A Claude Code harness that delegates, checks its own work and watches your usage.**
 
-![skills](https://img.shields.io/badge/skills-17-blue) ![tests](https://img.shields.io/badge/tests-490%20passing-brightgreen)
+![skills](https://img.shields.io/badge/skills-17-blue) ![tests](https://img.shields.io/badge/tests-505%20passing-brightgreen)
 
 </div>
 
@@ -176,7 +176,7 @@ Also installed.
 - Claims that were corrected are logged in [docs/ACCURACY.md](docs/ACCURACY.md).
 - Python 3 and the `claude` CLI on your PATH. Without the CLI, plugins are skipped and their skills get no card.
 - The save and compact hooks were tried on Claude Code 2.1.346 and 2.1.353. No minimum version is claimed.
-- The queue scheduler ships as a macOS launchd job, and notifications use `osascript`. On macOS the installer prints the `launchctl` command but does not load the scheduler, so you copy the plist and run it yourself. On other systems the installer prints a cron line that runs `cq tick` every 5 minutes. Notifications are skipped there. The repo documents no other Linux or Windows steps.
+- The queue scheduler ships as a macOS launchd job, and notifications use `osascript`. The installer does not load the scheduler on macOS. When it is not loaded, the installer prints the command that copies the plist and runs `launchctl load`, and you run it yourself. On other systems the installer prints a cron line that runs `cq tick` every 5 minutes. Notifications are skipped there. The repo documents no other Linux or Windows steps.
 - Semgrep and CodeQL scans need those two programs, which you install separately.
 - The guard and queue are built for plans with five hour and weekly limits. An account billed per token has no windows, so the guard never blocks and queued jobs start right away.
 - The 400k main session cap needs a model whose context window is larger than 400k.
