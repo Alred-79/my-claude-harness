@@ -595,6 +595,57 @@ class Route(unittest.TestCase):
                      'Another Claude session sent a message: quick question'):
             self.assertFalse(self.quick_is_on(text), text)
 
+    def test_a_read_only_run_stays_read_only_when_its_text_says_quick(self):
+        def refused(tool, sid, **args):
+            with unittest.mock.patch.dict(os.environ, CLAUDE_UNATTENDED='read-only'):
+                out = route.decide(pre(tool, sid, tool_input=args, transcript_path=self.transcript('claude-opus-5-5')))
+            return (out or {}).get('hookSpecificOutput', {}).get('permissionDecision') == 'deny'
+        for text in ('summarise logs. quick question later', '/quick summarise logs', 'summarise logs /quick', 'Quick Question'):
+            sid = 'ro-quick-' + str(abs(hash(text)))
+            with unittest.mock.patch.dict(os.environ, CLAUDE_UNATTENDED='read-only'):
+                route.decide({'hook_event_name': 'UserPromptSubmit', 'session_id': sid, 'prompt': text})
+            for tool, args in (('WebFetch', {}), ('WebSearch', {}), ('Write', {}), ('Bash', {'command': 'rm -rf x'})):
+                self.assertTrue(refused(tool, sid, **args), (text, tool))
+
+    def test_no_quick_marker_is_set_in_a_queue_run(self):
+        for env in ('1', 'read-only'):
+            for text in ('quick question', '/quick go', 'go /quick'):
+                sid = 'unat-' + env + str(abs(hash(text)))
+                with unittest.mock.patch.dict(os.environ, CLAUDE_UNATTENDED=env):
+                    route.decide({'hook_event_name': 'UserPromptSubmit', 'session_id': sid, 'prompt': text})
+                self.assertFalse(os.path.exists(route.quick_mark({'session_id': sid})), (env, text))
+
+    def test_a_marker_left_by_a_chat_does_not_open_a_read_only_run_that_resumes_it(self):
+        route.decide({'hook_event_name': 'UserPromptSubmit', 'session_id': 'resumed', 'prompt': 'quick question'})
+        with unittest.mock.patch.dict(os.environ, CLAUDE_UNATTENDED='read-only'):
+            out = route.decide(pre('Write', 'resumed', tool_input={}, transcript_path=self.transcript('claude-opus-5-5')))
+        self.assertEqual(out['hookSpecificOutput']['permissionDecision'], 'deny')
+
+    def quick_added(self, text):
+        sid = 'ctx-' + str(abs(hash(text)))
+        out = route.decide({'hook_event_name': 'UserPromptSubmit', 'session_id': sid, 'prompt': text})
+        return ((out or {}).get('hookSpecificOutput') or {}).get('additionalContext', '')
+
+    def test_the_phrase_and_a_mid_message_slash_quick_add_the_quick_skills_instructions(self):
+        for text in ('also quick question, where is X?', 'what is in README.md? /quick'):
+            said = self.quick_added(text)
+            self.assertIn('subagents are off', said, text)
+            self.assertIn('Skip scouting, planning', said, text)
+        path = os.path.join(ROOT, 'skills', 'quick', 'SKILL.md')
+        if os.path.exists(path):   # an installed copy has no repo beside it
+            with open(path) as f:
+                skill = f.read()
+            for line in route.QUICK_NOTE.split('\n')[1:]:   # after its first line, the note is the skill's own text
+                self.assertIn(line, skill)
+
+    def test_a_leading_slash_quick_adds_nothing_because_the_skill_loads(self):
+        for text in ('/quick what is X?', '  /quick\nwhat is X?', '/quick quick question'):
+            self.assertNotIn('subagents are off', self.quick_added(text), text)
+
+    def test_other_prompts_and_reports_add_no_quick_instructions(self):
+        for text in ('what is X?', '/quickly please', '<task-notification>quick question</task-notification>'):
+            self.assertNotIn('subagents are off', self.quick_added(text), text)
+
     def test_a_read_only_queue_run_gets_only_the_searcher(self):
         def refused(tool, env='read-only', agent=None, **args):
             with unittest.mock.patch.dict(os.environ, CLAUDE_UNATTENDED=env):

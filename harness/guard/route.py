@@ -306,6 +306,16 @@ def main_tool_limit(tool, args):
 QUICK = re.compile(r'(?<!\S)/quick(?![\w/])|(?<!\w)quick\s+question(?!\w)', re.I)
 
 
+# What the quick skill tells the model. A /quick at the start loads the skill; the phrase or a /quick later in the message
+# does not, so the hook says it here. Lines after the first are the skill's own text (a test keeps them in step). A hook
+# cannot change effort, so the phrase runs at the chat's normal effort.
+QUICK_NOTE = (
+    'The user asked for quick in this message. Follow the quick skill:\n'
+    'Do it yourself in as few steps as it takes. Your tool limit is off for this prompt and subagents are off. '
+    'Take the plain reading of the request. Skip scouting, planning, review rounds, skills and the wrap-up; run a check only if there is an obvious quick one.\n'
+    'Reply with the answer or what you changed, in a few lines. If you changed something risky (stored data, sign-in, deployment, deletion), say in one line that nobody reviewed it.')
+
+
 def quick_mark(hook):
     return os.path.join(STATE, 'quick-' + re.sub(r'[^\w-]', '', str(hook.get('session_id') or 'x'))[:100])
 
@@ -325,12 +335,17 @@ def decide(hook):
         if command:   # answered here like /agentview
             return {'decision': 'block', 'reason': typed_pause(command.group(1))}
         burst.typed(hook)
-        if not guard.is_report(prompt) and QUICK.search(prompt):
+        # a queue run never starts quick mode: its prompt or the data it reads could carry the words
+        quick = not guard.is_report(prompt) and not os.environ.get('CLAUDE_UNATTENDED') and QUICK.search(prompt)
+        if quick:
             os.makedirs(STATE, exist_ok=True)
             open(quick_mark(hook), 'w').close()
         elif not guard.is_report(prompt) and os.path.exists(quick_mark(hook)):  # a worker's report is not a new prompt
             os.remove(quick_mark(hook))
-        return guard.prompted(hook)
+        out = guard.prompted(hook)
+        if quick and not re.match(r'/quick(?![\w/])', prompt):   # a leading /quick loads the skill, which says this itself
+            out = guard.add_context(out, 'UserPromptSubmit', QUICK_NOTE)
+        return out
     if hook.get('hook_event_name') in ('SubagentStart', 'SubagentStop'):
         child_event(hook)
         return None
@@ -342,11 +357,6 @@ def decide(hook):
         # a subagent's spawn is not refused here: pause.py holds it like any other tool call
         return deny('The harness is paused: no new agent starts until the user types /unpause. Do not do this work '
                     'another way. Tell the user it waits for /unpause.')
-    if not hook.get('agent_id') and os.path.exists(quick_mark(hook)):
-        if tool in ('Agent', 'Task', 'Workflow') and not str(args.get('description')).startswith('Save:'):
-            return deny('The user asked for quick (/quick or "quick question"): do this yourself, without subagents. Your tool limit is off for this prompt.')
-        if tool not in ('Agent', 'Task'):
-            return None
     if os.environ.get('CLAUDE_UNATTENDED') == 'read-only':  # also holds for the searcher, whose hooks run here too
         if tool in CHANGES:
             return deny(f'This queued job is read-only, so {tool} is off.')
@@ -359,6 +369,11 @@ def decide(hook):
                         'and put no private file content in its brief.')
         if tool in ('Agent', 'Task') and args.get('subagent_type') != 'web-researcher':
             return deny('This queued job is read-only. The only agent it may start is `web-researcher`.')
+    if not hook.get('agent_id') and os.path.exists(quick_mark(hook)):
+        if tool in ('Agent', 'Task', 'Workflow') and not str(args.get('description')).startswith('Save:'):
+            return deny('The user asked for quick (/quick or "quick question"): do this yourself, without subagents. Your tool limit is off for this prompt.')
+        if tool not in ('Agent', 'Task'):
+            return None
     if not hook.get('agent_id'):
         reason = main_tool_limit(tool, args)
         if reason:
