@@ -1,46 +1,43 @@
+<div align="center">
+
 # mySkillsPublic
 
-*A harness for Claude Code that delegates, checks and rate limits itself.*
+**A Claude Code harness that delegates, checks its own work and watches your usage.**
 
-It changes how a Claude Code session runs, and it adds 17 custom skills. It guards against four things that cost you time and usage.
+![skills](https://img.shields.io/badge/skills-17-blue) ![tests](https://img.shields.io/badge/tests-433%20passing-brightgreen)
 
-- A chat that fills up with file reads and loses the thread. Here the main chat only talks and decides, and workers do the reading.
-- A burst that eats 30% of your usage window in 30 minutes. The window is the five hour usage limit on Claude Code plans, which resets at a set time.
-- Two chats editing the same repo at once.
-- A result called done that nobody checked. Here a separate worker checks results before they count.
+</div>
 
-Packs such as Matt Pocock's skills, Superpowers and Trail of Bits add skills and methods for coding, planning, review and security. The Karpathy rules are guidelines distilled from Andrej Karpathy's posts. This harness goes beyond those packs, because it changes how the session itself runs. It works alongside them and builds on several of them, credited below.
+The main chat talks with you and decides. Workers do the work in the background, and a fresh reviewer checks it before you hear it's done.
 
-## What this adds
+```mermaid
+flowchart LR
+  You --> Main[Main chat<br/>talks and decides]
+  Main --> Orch[Orchestrator<br/>plans the steps]
+  Orch --> Workers[Workers<br/>cheapest model that fits]
+  Workers --> Review[Fresh reviewer]
+  Review --> Main
+```
 
-- **Burst guard.** New workers, background `claude -p` runs and queued jobs are refused when 30% of your window goes in 30 minutes.
-- **Cross chat edit lock.** A second chat can't edit a repo that another chat holds, and it is told who holds it.
-- **Save reminders.** A save reminder at 350k, and again at 390k if there is new unsaved work. Project notes survive compaction, which is when Claude Code summarises a long chat to free space.
-- **Wake up after a usage reset.** A stopped chat sets itself a wake up just after your limit resets, while that chat stays open.
-- **`cq` job queue.** Start a long command, and Claude comes back to decide when it ends, once there is room in your usage.
-- **A main chat that only delegates.** A hook refuses its work tools and names the worker to use.
+| Problem | What the harness does |
+|---|---|
+| A chat fills up with file reads and loses the thread | The main chat only talks. Workers read files and send back short reports. Say "quick question" or type `/quick` to let it work directly for one turn. |
+| Work called done that nobody checked | A fresh reviewer checks it, two for important work. Up to two more rounds look only at what changed. |
+| Running out of your 5 hour window | New agents stop at 90%. At 95% running agents are held too, and everything picks up a few minutes after the reset. |
+| A burst that burns 30% of the window in 30 minutes | New background work is refused until you type `/heavy`. At most 8 agents and test runs run at once across all chats. |
+| Two chats editing the same repo | A lock stops the second chat's edits while the first is working, and `/save` never overwrites notes another chat changed. |
+| Long chats and long tasks | A worker near its limit is told to hand off to a fresh one. The main chat compacts at 400k tokens, with a save reminder before it does. |
+| You can't see what agents are doing | `/agentview` lists every agent in every chat with a finish estimate. It warns when one is idle, blocked or going in circles. |
+| You need everything to stop now | `/pause` holds every agent in every chat at its next step. `/unpause` lets them carry on. |
+| Decisions lost at compaction or across chats | `/save` shows what was settled, changed or dropped and records it on your yes. `/compact yes` saves, then compacts. |
+| Specs that drift from the work | Specs are Draft or Agreed, with numbered requirements and a progress line. Changing a requirement reopens the work it touched. |
+
+It ships 17 skills of its own and 9 from Matt Pocock's skills, Superpowers and Trail of Bits. It leaves out the parts Claude Code now does itself.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/assets/flow-dark.svg">
   <img src="docs/assets/flow-light.svg" width="100%" alt="Diagram of one request moving through the harness. The main chat sends work to a worker or an orchestrator, a review worker checks the result, and a usage guard watches every tool call.">
 </picture>
-
-## What you get
-
-| Feature | What it does for you |
-|---|---|
-| A main chat that only talks | A hook refuses the main chat's work tools and names the worker to use. The main chat stays small and stays focused on the conversation |
-| Burst guard | If 30% of the window goes in 30 minutes, new workers, background `claude -p` runs and queued jobs are refused and running `claude -p` runs are paused |
-| Cross chat edit lock | Two chats can't edit the same repo at once. The second one is told who holds it and what for |
-| Save reminders before compaction | A hook gives a save reminder at 350k, and again at 390k if there is new unsaved work. `/compact yes` saves and compacts in one step. Compaction is Claude Code's summary of a long chat |
-| Resume after a reset | A stopped chat sets a wake up for just after the reset, and the wake up only fires while that chat stays open. Work it left over is queued as a job that carries on from its handoff note, a short file saying where the work stands. The queued job needs the queue scheduler to be running |
-| `cq` job queue | Start a command, and Claude comes back to decide when it ends. Jobs wait for room in your usage |
-| Workers and an orchestrator | Scoped workers on Haiku, Sonnet or Opus. An orchestrator is a planning agent. It plans any task with more than one step and runs the workers |
-| Checking rounds | A separate worker tries to refute a result before it counts as done. Normal work gets one full check, and important work gets two by different methods. Later rounds check only what changed, so each one costs much less than a full check. There are at most two of them, and anything still open after that is listed instead of looped on |
-| Project notes and `/save` | What you settle is shown as a list and written to `docs/PROJECT.md` and `docs/STATE.md` only on your yes. Every new chat starts with those notes |
-| Usage guard | Watches your usage and blocks new workers near your limit. New workers stop at 90% of the five hour window, and the chat writes a handoff note |
-| Smaller start | A fresh chat starts at about 39k tokens on the author's machine, down from about 60k |
-| Wrap up on every long run | A Stop hook asks for one standalone summary of what you asked, what finished, what still runs and what needs you |
 
 ## Install and uninstall
 
@@ -86,6 +83,8 @@ Once installed, the files are laid out like this.
 Every file the installer touches, and why it is not a plugin, is in [docs/HARNESS.md](docs/HARNESS.md).
 
 ## The features in detail
+
+Full detail for every part is in [docs/HARNESS.md](docs/HARNESS.md).
 
 ### The main chat only talks
 
