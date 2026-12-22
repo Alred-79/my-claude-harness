@@ -17,7 +17,7 @@
 6. A read-only queue run may start web-researcher only, and neither may change files. The run reads
    local files and the searcher opens the web, never both in one agent. This is not a seal: the run writes the searcher's
    brief, so a planted instruction could still pass file contents on in it.
-7. A prompt that starts with /quick turns rules 2 and 5 off until the next prompt, and refuses subagents other than a save.
+7. A prompt with /quick or "quick question" in it turns rules 2 and 5 off until the next prompt, and refuses subagents other than a save.
 8. A typed /pause or /unpause is answered here (pause.py), and while paused a main chat's Agent, Task or Workflow call
    is refused. A subagent's spawn is held by pause.py's own hook instead. Spawn logs drop no entry for age while paused.
 
@@ -302,6 +302,10 @@ def main_tool_limit(tool, args):
             '(The user can lift this limit by starting Claude Code with CLAUDE_MAIN_TOOLS=all.)')
 
 
+# /quick after a space or at the start, not followed by a letter or slash (so /quickly and skills/quick/ stay off); or "quick question"
+QUICK = re.compile(r'(?<!\S)/quick(?![\w/])|(?<!\w)quick\s+question(?!\w)', re.I)
+
+
 def quick_mark(hook):
     return os.path.join(STATE, 'quick-' + re.sub(r'[^\w-]', '', str(hook.get('session_id') or 'x'))[:100])
 
@@ -321,7 +325,7 @@ def decide(hook):
         if command:   # answered here like /agentview
             return {'decision': 'block', 'reason': typed_pause(command.group(1))}
         burst.typed(hook)
-        if re.match(r'/quick(\s|$)', prompt):
+        if not guard.is_report(prompt) and QUICK.search(prompt):
             os.makedirs(STATE, exist_ok=True)
             open(quick_mark(hook), 'w').close()
         elif not guard.is_report(prompt) and os.path.exists(quick_mark(hook)):  # a worker's report is not a new prompt
@@ -340,7 +344,7 @@ def decide(hook):
                     'another way. Tell the user it waits for /unpause.')
     if not hook.get('agent_id') and os.path.exists(quick_mark(hook)):
         if tool in ('Agent', 'Task', 'Workflow') and not str(args.get('description')).startswith('Save:'):
-            return deny('The user typed /quick: do this yourself, without subagents. Your tool limit is off for this prompt.')
+            return deny('The user asked for quick (/quick or "quick question"): do this yourself, without subagents. Your tool limit is off for this prompt.')
         if tool not in ('Agent', 'Task'):
             return None
     if os.environ.get('CLAUDE_UNATTENDED') == 'read-only':  # also holds for the searcher, whose hooks run here too

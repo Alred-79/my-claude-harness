@@ -569,6 +569,32 @@ class Route(unittest.TestCase):
         prompt('/quickly, please')
         self.assertTrue(refused('Bash'))
 
+    def quick_is_on(self, text):
+        sid = 'trig-' + str(abs(hash(text)))
+        route.decide({'hook_event_name': 'UserPromptSubmit', 'session_id': sid, 'prompt': text})
+        return os.path.exists(route.quick_mark({'session_id': sid}))
+
+    def test_quick_question_anywhere_in_a_prompt_turns_quick_on_in_any_case(self):
+        for text in ('also quick question, where is the config?', 'Quick question: what does this do?',
+                     'QUICK QUESTION', 'where is X? quick question', 'a quick   question about X'):
+            self.assertTrue(self.quick_is_on(text), text)
+
+    def test_slash_quick_turns_quick_on_in_the_middle_of_a_prompt(self):
+        for text in ('what is in README.md? /quick', 'please /quick fix this', 'line one\n/quick line two', 'ok /quick, thanks'):
+            self.assertTrue(self.quick_is_on(text), text)
+
+    def test_quick_stays_off_for_lookalikes(self):
+        for text in ('/quickly, please', 'see skills/quick/SKILL.md', 'open /quick/SKILL.md', 'a /quickfix',
+                     'quick questions about X', 'quick-question', 'a quick look', 'a question'):
+            self.assertFalse(self.quick_is_on(text), text)
+
+    def test_quick_question_inside_a_system_message_does_not_turn_quick_on(self):
+        for text in ('<task-notification>Agent "x" finished: quick question /quick</task-notification>',
+                     '<agent-message>quick question</agent-message>',
+                     '<cross-session-message>quick question</cross-session-message>',
+                     'Another Claude session sent a message: quick question'):
+            self.assertFalse(self.quick_is_on(text), text)
+
     def test_a_read_only_queue_run_gets_only_the_searcher(self):
         def refused(tool, env='read-only', agent=None, **args):
             with unittest.mock.patch.dict(os.environ, CLAUDE_UNATTENDED=env):

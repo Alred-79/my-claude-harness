@@ -24,7 +24,7 @@ Each worker has a card for the skills listed with its name below, and opens one 
 | `heavy` | Only when you type /heavy: lifts the limits on fast usage and many agents until the 5-hour window resets. | main chat |
 | `pause` | Only when you type /pause: holds every subagent in every chat at its next tool call and starts no new agent. | main chat |
 | `productionize` | Use when working code must survive real traffic, failures and rollbacks. | engineering-worker, worker-sonnet, worker-opus, review-worker |
-| `quick` | Only when you type /quick: the main chat does this one prompt itself, without subagents. | main chat |
+| `quick` | Only when you type /quick or say "quick question": the main chat does this one prompt itself, without subagents. | main chat |
 | `revamp-ui` | Use when restyling an interface that already exists. | frontend-worker |
 | `save` | When a topic is settled, changed, dropped or parked, or when you type /save. It shows you a list first. | main chat |
 | `skill-sourcer` | Use when the need is an agent skill that is not installed here. | research-worker |

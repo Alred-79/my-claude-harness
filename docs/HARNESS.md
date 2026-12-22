@@ -58,7 +58,7 @@ The limit is also off in a queued run, and at the usage guard's soft limit, when
 
 ### /quick and /think
 
-Both last for one prompt, and only you can start them. `/quick` has the main chat do the work itself at low effort: the router lifts its tool limit and refuses subagents, other than a save, until your next prompt. `/think` runs at `xhigh` effort, sends three directions that differ in kind to workers or orchestrators at the same time, has the leading one reviewed, and recommends one. The spawn limits below still apply. Thinking cannot be switched off for a prompt on current models, so low effort is the least there is.
+Both last for one prompt, and only you can start them. `/quick` anywhere in your prompt, or the words "quick question" in any case, has the main chat do the work itself (at low effort only when the prompt starts with `/quick`): the router lifts its tool limit and refuses subagents, other than a save, until your next prompt. `/think` runs at `xhigh` effort, sends three directions that differ in kind to workers or orchestrators at the same time, has the leading one reviewed, and recommends one. The spawn limits below still apply. Thinking cannot be switched off for a prompt on current models, so low effort is the least there is.
 
 ### /agentview
 
