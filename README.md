@@ -9,9 +9,7 @@ It changes how a Claude Code session runs, and it adds 14 custom skills. It guar
 - Two chats editing the same repo at once.
 - A result called done that nobody checked. Here a separate worker checks results before they count.
 
-Packs such as Matt Pocock's skills, Superpowers and Trail of Bits add skills and methods for coding, planning, review and security. The Karpathy rules are guidelines distilled from Andrej Karpathy's posts. CodeGraph helps Claude find code, and this harness neither uses nor ships it. This harness goes beyond those packs, because it changes how the session itself runs. It works alongside them and builds on several of them, credited below.
-
-This is one author's setup. It is new and has not been benchmarked against plain Claude Code.
+Packs such as Matt Pocock's skills, Superpowers and Trail of Bits add skills and methods for coding, planning, review and security. The Karpathy rules are guidelines distilled from Andrej Karpathy's posts. This harness goes beyond those packs, because it changes how the session itself runs. It works alongside them and builds on several of them, credited below.
 
 ## What this adds
 
@@ -38,7 +36,7 @@ This is one author's setup. It is new and has not been benchmarked against plain
 | Resume after a reset | A stopped chat sets a wake up for just after the reset, and the wake up only fires while that chat stays open. Work it left over is queued as a job that carries on from its handoff note, a short file saying where the work stands. The queued job needs the queue scheduler to be running |
 | `cq` job queue | Start a command, and Claude comes back to decide when it ends. Jobs wait for room in your usage |
 | Workers and an orchestrator | Scoped workers on Haiku, Sonnet or Opus. An orchestrator is a planning agent. It plans any task with more than one step and runs the workers |
-| Checking rounds | A separate worker tries to refute a result before it counts as done. Normal work gets one full check, and important work gets two by different methods |
+| Checking rounds | A separate worker tries to refute a result before it counts as done. Normal work gets one full check, and important work gets two by different methods. Later rounds check only what changed, so each one costs much less than a full check. There are at most two of them, and anything still open after that is listed instead of looped on |
 | Project notes and `/save` | What you settle is shown as a list and written to `docs/PROJECT.md` and `docs/STATE.md` only on your yes. Every new chat starts with those notes |
 | Usage guard | Watches your usage and blocks new workers near your limit. New workers stop at 90% of the five hour window, and the chat writes a handoff note |
 | Smaller start | A fresh chat starts at about 39k tokens on the author's machine, down from about 60k |
