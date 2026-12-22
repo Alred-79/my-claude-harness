@@ -11,8 +11,8 @@ sys.path.insert(0, HERE)
 import menus
 
 SOURCE = {
-    'this repo': '3d-ui-optimizer adversarial-verify better-tools cost-optimizer explain-changes fix-issue '
-                 'heavy productionize quick revamp-ui save skill-sourcer statistician think',
+    'this repo': '3d-ui-optimizer adversarial-verify agentview better-tools cost-optimizer explain-changes fix-issue '
+                 'heavy pause productionize quick revamp-ui save skill-sourcer statistician think unpause',
     'superpowers (four of its skills, in skills/third-party/)': 'brainstorming test-driven-development '
                    'verification-before-completion writing-plans',
     'Trail of Bits': 'differential-review semgrep codeql sarif-parsing',
@@ -25,6 +25,9 @@ MAIN_CHAT = {
     'save': 'When a topic is settled, changed, dropped or parked, or when you type /save. It shows you a list first.',
     'quick': 'Only when you type /quick: the main chat does this one prompt itself, without subagents.',
     'think': 'Only when you type /think: three different directions at once, compared, one recommended.',
+    'agentview': 'Only when you type /agentview: one screen of every running agent, with warnings and what to cut.',
+    'pause': 'Only when you type /pause: holds every subagent in every chat at its next tool call and starts no new agent.',
+    'unpause': 'Only when you type /unpause: lets the held agents carry on and new agents start again.',
     'heavy': 'Only when you type /heavy: lifts the limits on fast usage and many agents until the 5-hour window resets.',
 }
 

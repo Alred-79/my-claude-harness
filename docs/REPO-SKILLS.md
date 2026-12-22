@@ -14,7 +14,7 @@ The gap this pack fills is not a longer prompt, it is what you can rely on after
 
 - **Findings come with their evidence.** The ledger-emitting skills ask the model for an evidence ledger where each claim is tied to a real artifact, a code hunk, a command's output, or a registry lookup. You read a cited finding, not the model's recollection.
 - **The skills check each other.** The ledger-emitting skills share one assertion format, so adversarial-verify can audit their output directly. Verification is the ground the whole pack stands on, not a feature bolted onto one skill.
-- **Some skills have evals.** 10 of the 14 skills have eval cases, with seeded fixtures and gates, in an evals/ folder. The cases have run once, and no gain over plain Claude Code is claimed. The aim is that a skill beats a no-skill baseline and is retired once the base model closes the gap, but no baseline runs are committed yet. Each skill below names what its eval seeds and scores.
+- **Some skills have evals.** 10 of the 17 skills have eval cases, with seeded fixtures and gates, in an evals/ folder. The cases have run once, and no gain over plain Claude Code is claimed. The aim is that a skill beats a no-skill baseline and is retired once the base model closes the gap, but no baseline runs are committed yet. Each skill below names what its eval seeds and scores.
 - **They point at what they could not verify.** An unchecked claim is surfaced as a finding, never smoothed into a confident sentence. What the model cannot confirm is where your risk lives, so the skills put it in front of you.
 
 The shared discipline lives in [docs/specs/](specs/), one evidence-protocol assertion format the skills share, and an eval architecture per skill.
@@ -84,7 +84,7 @@ explain-changes and adversarial-verify form one pipeline: the first briefs any c
 
 ### What the harness installs
 
-Fourteen skills are written for this repo: ten with eval cases, plus `save`, `quick`, `think` and `heavy`. Nine more are copied into [skills/third-party/](../skills/third-party/) with their licences. The rest are installed from their authors by the installer. Each worker has a short card for every skill in its line of work and reads one only when a step calls for it.
+Seventeen skills are written for this repo: ten with eval cases, plus `save`, `quick`, `think`, `heavy`, `agentview`, `pause` and `unpause`. Nine more are copied into [skills/third-party/](../skills/third-party/) with their licences. The rest are installed from their authors by the installer. Each worker has a short card for every skill in its line of work and reads one only when a step calls for it.
 
 | Source | Skills | Who gets a card |
 |---|---|---|

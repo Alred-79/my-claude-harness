@@ -2,7 +2,7 @@
 
 *A harness for Claude Code that delegates, checks and rate limits itself.*
 
-It changes how a Claude Code session runs, and it adds 14 custom skills. It guards against four things that cost you time and usage.
+It changes how a Claude Code session runs, and it adds 17 custom skills. It guards against four things that cost you time and usage.
 
 - A chat that fills up with file reads and loses the thread. Here the main chat only talks and decides, and workers do the reading.
 - A burst that eats 30% of your usage window in 30 minutes. The window is the five hour usage limit on Claude Code plans, which resets at a set time.
@@ -152,7 +152,7 @@ The installer also adds `orchestrator` (Opus), a subagent the main chat sends an
 
 `harness/bin/cheap-agent` is a launcher. It starts a plain, low cost Haiku conversation, about 3k tokens at first load, with web search and file read, write and edit. It loads no user settings, so the usage guard does not run in it.
 
-## The 14 custom skills
+## The 17 custom skills
 
 | Skill | For |
 |---|---|
@@ -170,6 +170,9 @@ The installer also adds `orchestrator` (Opus), a subagent the main chat sends an
 | [quick](skills/quick/) | Type `/quick` before a prompt and the main chat does it itself, with no subagents |
 | [think](skills/think/) | Type `/think` before a prompt to get three different directions at once, then one recommendation |
 | [heavy](skills/heavy/) | Type `/heavy` before or during expensive work to lift the fast usage limit and the limit of eight at once until the five hour window resets |
+| [agentview](skills/agentview/) | Type `/agentview` to see every running agent on one screen, with warnings for idle, blocked, going in circles or no real work, estimated finish times and what to cut |
+| [pause](skills/pause/) | Type `/pause` and every subagent in every chat waits at its next tool call and no new agent starts, with no model call |
+| [unpause](skills/unpause/) | Type `/unpause` and the held agents carry on where they were |
 
 Also installed.
 

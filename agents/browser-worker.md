@@ -4,6 +4,7 @@ description: Browser automation on Sonnet with Playwright (screenshots, forms, c
 tools: Read, Write, Bash, ToolSearch
 model: sonnet
 maxTurns: 60
+effort: medium
 autoCompactWindow: 150000
 ---
 

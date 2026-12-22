@@ -4,6 +4,7 @@ description: General worker on Sonnet. Use for implementation, moderate refactor
 tools: Read, Grep, Glob, Bash, Edit, Write, Monitor, TaskStop, WebSearch, WebFetch, Agent, ToolSearch
 model: sonnet
 maxTurns: 40
+effort: medium
 autoCompactWindow: 150000
 ---
 

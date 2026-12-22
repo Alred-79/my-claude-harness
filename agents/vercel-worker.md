@@ -4,6 +4,7 @@ description: Vercel projects, deployments, build and runtime logs, domains, env 
 tools: Read, Grep, Glob, Bash, ToolSearch, mcp__vercel__*
 model: sonnet
 maxTurns: 40
+effort: medium
 autoCompactWindow: 150000
 mcpServers:
   - vercel:

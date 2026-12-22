@@ -398,10 +398,17 @@ def starts_run(command):
                        for m in re.finditer(r'(?:^|[\s;&|(/\'"])claude["\']?\s([^;|&]*)', command)))
 
 
-def types_heavy(command):
-    return bool(re.search(r'/heavy\b', command.partition('UserPromptSubmit')[2])
-                or any(re.search(r'["\'\s]/heavy\b', m.group(1))
+def types_command(command, name):
+    """Whether a shell command types the slash command /<name> (a regex) into the user's hooks: in UserPromptSubmit JSON,
+    on either side of the event name, or as a prompt to claude."""
+    slash = rf'/(?:{name})\b'
+    return bool(('UserPromptSubmit' in command and re.search(slash, command))
+                or any(re.search(rf'["\'\s]{slash}', m.group(1))
                        for m in re.finditer(r'\bclaude["\']?(\s[^;|&]*)', command)))
+
+
+def types_heavy(command):
+    return types_command(command, 'heavy')
 
 
 # Text that only mentions these things is let through in two forms, matched as a whole and with no shell parser: one grep, or

@@ -4,6 +4,7 @@ description: Software engineering with a method: features and fixes test-first, 
 tools: Read, Grep, Glob, Bash, Edit, Write, Monitor, TaskStop, Agent, ToolSearch
 model: sonnet
 maxTurns: 60
+effort: medium
 autoCompactWindow: 150000
 ---
 

@@ -9,7 +9,7 @@ os.environ['CLAUDE_GUARD_QUEUE'] = os.path.join(TMP, 'queue')
 os.makedirs(os.environ['CLAUDE_GUARD_STATE'])
 os.environ['CLAUDE_GUARD_PS'] = os.devnull   # never the real processes: the burst guard pauses what it finds
 sys.path.insert(0, HERE)
-import usage, guard, burst, route, context, project, wrapup, autosave, lock
+import usage, guard, burst, route, context, project, wrapup, autosave, lock, agentview, pause
 
 def data(session, week=10, resets=None):
     r = resets or time.time() + 3600
@@ -22,6 +22,7 @@ def own_state(test):
     """A state folder for one test: the at-once limit counts the spawns of every session in it."""
     state = tempfile.mkdtemp(dir=TMP)
     for p in (unittest.mock.patch.object(usage, 'STATE', state), unittest.mock.patch.object(route, 'STATE', state),
+              unittest.mock.patch.object(pause, 'STATE', state),
               unittest.mock.patch.object(usage, 'CACHE', os.path.join(state, 'usage.json'))):
         p.start()
         test.addCleanup(p.stop)
@@ -5013,7 +5014,7 @@ class Installer(unittest.TestCase):
         with open(os.path.join(self.cfg, 'settings.json')) as f:
             shown = json.load(f)['skillOverrides']
         self.assertEqual(shown['fix-issue'], 'name-only')
-        for name in ('quick', 'think', 'heavy'):
+        for name in ('quick', 'think', 'heavy', 'agentview', 'pause', 'unpause'):
             self.assertEqual(shown[name], 'name-only', name)
         for name in ('brainstorming', 'save', 'grilling'):
             self.assertNotIn(name, shown)
@@ -5104,7 +5105,7 @@ class Installer(unittest.TestCase):
         names = [s[0] for s in menus.SKILLS]
         self.assertEqual(len(names), len(set(names)))
         plugin_skills = {s for skills in self.PLUGIN_SKILLS.values() for s in skills}
-        typed_only = {'quick', 'think', 'heavy'}  # the user types these; no worker opens them, so no card
+        typed_only = {'quick', 'think', 'heavy', 'agentview', 'pause', 'unpause'}  # the user types these; no worker opens them, so no card
         self.assertEqual(set(names), set(install.repo_skills()) - install.MAIN_SKILLS - typed_only | plugin_skills)
         agents = self.agents()
         for name, when, fits, workers in menus.SKILLS:
@@ -5245,6 +5246,41 @@ class Installer(unittest.TestCase):
         for event in ('PostToolUse', 'Stop'):
             self.assertIn('autosave.py', json.dumps(hooks[event]), event)
 
+    def test_agentview_is_installed_with_its_command(self):
+        self.assertEqual(self.install('--skip-plugins').returncode, 0)
+        guard = os.path.join(self.cfg, 'harness', 'guard')
+        self.assertTrue(os.path.exists(os.path.join(guard, 'agentview.py')))
+        skill = os.path.join(self.cfg, 'skills', 'agentview', 'SKILL.md')
+        with open(skill) as f:
+            text = f.read()
+        self.assertIn('disable-model-invocation: true', text)   # only the user types it
+        # the fallback injection reaches the installed script from the skill folder: cfg/skills/agentview -> cfg/harness/guard
+        self.assertIn('${CLAUDE_SKILL_DIR}/../../harness/guard/agentview.py', text)
+        self.assertTrue(os.path.exists(os.path.join(os.path.dirname(skill), '..', '..', 'harness', 'guard', 'agentview.py')))
+        self.assertIn('route.py', json.dumps(self.settings_now()['hooks']['UserPromptSubmit']))   # the hook that answers it
+
+    def test_pause_is_installed_with_its_commands_and_a_hook_that_outlasts_it(self):
+        self.assertEqual(self.install('--skip-plugins').returncode, 0)
+        self.assertTrue(os.path.exists(os.path.join(self.cfg, 'harness', 'guard', 'pause.py')))
+        for name in ('pause', 'unpause'):
+            with open(os.path.join(self.cfg, 'skills', name, 'SKILL.md')) as f:
+                text = f.read()
+            self.assertIn('disable-model-invocation: true', text)
+            if name == 'pause':   # nothing a model or a skill load can run sets the flag
+                self.assertNotIn('!`', text)
+                self.assertNotIn('pause.py', text)
+            else:
+                self.assertIn('${CLAUDE_SKILL_DIR}/../../harness/guard/pause.py" --unpause', text)
+        groups = self.settings_now()['hooks']['PreToolUse']
+        held = [(g['matcher'], h) for g in groups for h in g['hooks'] if 'pause.py' in h['command']]
+        self.assertEqual([m for m, _ in held], ['*'])
+        self.assertGreater(held[0][1]['timeout'], pause.LAPSE + 600)   # R6: the hook outlasts the longest hold
+        others = [h['timeout'] for g in groups for h in g['hooks'] if 'pause.py' not in h['command']]
+        self.assertEqual(set(others), {15})   # the router and the rest keep their short timeout
+        self.assertEqual(self.install('--uninstall').returncode, 0)
+        path = os.path.join(self.cfg, 'settings.json')
+        self.assertNotIn('pause.py', open(path).read() if os.path.exists(path) else '')
+
     def test_the_edit_lock_is_wired_and_removed(self):
         self.assertEqual(self.install('--skip-plugins').returncode, 0)
         self.assertTrue(os.path.exists(os.path.join(self.cfg, 'harness', 'guard', 'lock.py')))
@@ -5317,6 +5353,756 @@ class SpawnEvalGrader(unittest.TestCase):
         self.assertTrue(self.ev.grade(self.cases[6], self.ev.agent_calls(lines))[0])
         lines.append(self.line('m3', ['web-researcher']))
         self.assertFalse(self.ev.grade(self.cases[6], self.ev.agent_calls(lines))[0])
+
+class AgentView(unittest.TestCase):
+    """/agentview: one screen of every running agent, from the spawn logs and chat transcripts (made-up ones here)."""
+
+    def setUp(self):
+        self.state = own_state(self)
+        self.cfg = tempfile.mkdtemp(dir=TMP)
+        self.projects = os.path.join(self.cfg, 'projects')
+        self.proj = os.path.join(self.projects, '-work-app')
+        os.makedirs(self.proj)
+        self.now = time.time()
+
+    def iso(self, ago):
+        return datetime.datetime.fromtimestamp(self.now - ago, datetime.timezone.utc).strftime('%Y-%m-%dT%H:%M:%S.000Z')
+
+    def log(self, sid, aid, parent='main', kind='engineering-worker', age=600, child=True, stopped=False):
+        """One entry in the session's spawn log, as route.py writes it."""
+        path = os.path.join(self.state, f'spawns-{sid}.json')
+        try:
+            with open(path) as f:
+                data = json.load(f)
+        except OSError:
+            data = {'spawns': [], 'counts': {}}
+        entry = {'parent': parent, 'type': kind, 'prompt': f'brief of {aid}', 't': self.now - age, 'save': False}
+        if child:
+            entry['child'] = aid
+        if stopped:
+            entry['stopped'] = self.now - 5
+        data['spawns'].append(entry)
+        with open(path, 'w') as f:
+            json.dump(data, f)
+
+    def main_chat(self, sid, quiet=0):
+        path = os.path.join(self.proj, f'{sid}.jsonl')
+        with open(path, 'w') as f:
+            f.write(json.dumps({'type': 'user', 'timestamp': self.iso(quiet), 'message': {'role': 'user', 'content': 'hi'}}) + '\n')
+        os.utime(path, (self.now - quiet, self.now - quiet))
+
+    def transcript(self, sid, aid, steps=(), model='claude-sonnet-5-5', age=600, quiet=0, tokens=4000, kind='engineering-worker',
+                   desc='Fix the lock', folder=None, finished=False):
+        """The agent's transcript: one assistant turn per step (name, input, result text or None for no result yet, is_error)."""
+        folder = folder or os.path.join(self.proj, sid, 'subagents')
+        os.makedirs(folder, exist_ok=True)
+        per = tokens // max(1, len(steps))
+        span = (age - quiet) / (2 * len(steps) + 1)
+        lines = [{'type': 'user', 'timestamp': self.iso(age), 'cwd': '/work/app', 'agentId': aid,
+                  'message': {'role': 'user', 'content': 'brief'}}]
+        for i, (name, args, result, *err) in enumerate(steps):
+            at = age - span * (2 * i + 1)
+            lines.append({'type': 'assistant', 'timestamp': self.iso(at), 'cwd': '/work/app', 'agentId': aid,
+                          'message': {'id': f'msg{aid}{i}', 'model': model,
+                                      'usage': {'input_tokens': per, 'cache_creation_input_tokens': 0, 'cache_read_input_tokens': 90000,
+                                                'output_tokens': 0},
+                                      'content': [{'type': 'tool_use', 'id': f'tu{aid}{i}', 'name': name, 'input': args}]}})
+            if result is not None:
+                lines.append({'type': 'user', 'timestamp': self.iso(at - span), 'agentId': aid,
+                              'message': {'role': 'user', 'content': [{'type': 'tool_result', 'tool_use_id': f'tu{aid}{i}',
+                                                                       'content': result, 'is_error': bool(err and err[0])}]}})
+        path = os.path.join(folder, f'agent-{aid}.jsonl')
+        with open(path, 'w') as f:
+            f.write(''.join(json.dumps(x) + '\n' for x in lines))
+        os.utime(path, (self.now - quiet, self.now - quiet))
+        with open(os.path.join(folder, f'agent-{aid}.meta.json'), 'w') as f:
+            json.dump({'agentType': kind, 'description': desc, 'model': model, 'finished': finished}, f)
+
+    def add(self, sid, aid, kind='engineering-worker', parent='main', age=600, quiet=0, main=True, **kw):
+        self.log(sid, aid, parent=parent, kind=kind, age=age)
+        self.transcript(sid, aid, kind=kind, age=age, quiet=quiet, **kw)
+        if main and not os.path.exists(os.path.join(self.proj, f'{sid}.jsonl')):
+            self.main_chat(sid)
+
+    def past(self, kind, minutes, n):
+        """Finished runs of one kind, as the history for the median."""
+        for k in range(n):
+            self.transcript('old', f'old{kind}{minutes}{k}', [('Read', {'file_path': 'a'}, 'x')], age=minutes * 60 + 3600,
+                            quiet=3600, kind=kind, finished=True)
+
+    def view(self):
+        return agentview.screen(now=self.now, state=self.state, projects=self.projects)
+
+    def warnings(self, out):
+        return [l for l in out.splitlines() if l.startswith('!')]
+
+    def row(self, out, text):
+        return next(l for l in out.splitlines() if text in l and not l.startswith(('!', 'Cut', 'Cheaper')))
+
+    READS = [('Read', {'file_path': f'f{i}.py'}, 'text') for i in range(12)]
+
+    def clock(self, ahead):
+        return time.strftime('%H:%M', time.localtime(self.now + ahead))
+
+    # R1
+    def test_r1_every_running_agent_of_every_chat_with_its_numbers(self):
+        self.add('s1aaaaaa', 'a1', age=600, tokens=412000, desc='Fix the lock', model='claude-opus-5',
+                 steps=[('Edit', {'file_path': 'x', 'old_string': 'a', 'new_string': 'b'}, 'ok')])
+        self.add('s2bbbbbb', 'a2', age=1500, tokens=9000, desc='Scan the docs', model='claude-haiku-5-5', kind='Explore',
+                 steps=[('Read', {'file_path': 'x'}, 'ok')])
+        self.log('s1aaaaaa', 'gone', stopped=True)   # finished: not shown
+        self.log('s1aaaaaa', 'ghost', age=route.RUN_TTL + 60)   # a stop that never came, over an hour ago: not shown
+        out = self.view()
+        first, second = self.row(out, 'Fix the lock'), self.row(out, 'Scan the docs')
+        for text in ('app', 'opus', '10m', '412k', '?'):
+            self.assertIn(text, first)
+        for text in ('app', 'haiku', '25m', '9k', '?'):
+            self.assertIn(text, second)
+        self.assertNotIn('gone', out)
+        self.assertEqual(len([l for l in out.splitlines() if 'Fix the lock' in l or 'Scan the docs' in l]), 2)
+
+    def test_r1_an_orchestrator_estimates_from_its_plan_steps(self):
+        plan = os.path.join(self.cfg, 'plan-x.md')
+        with open(plan, 'w') as f:
+            f.write('| # | Step | State |\n|---|---|---|\n| 1 | a | done |\n| 2 | b | done, 9 tests |\n| 3 | c | running |\n| 4 | d | |\n')
+        self.add('s1aaaaaa', 'o1', kind='orchestrator', age=1200, desc='Build it',
+                 steps=[('Write', {'file_path': plan, 'content': 'x'}, 'ok')])
+        row = self.row(self.view(), 'Build it')
+        self.assertIn('2/4', row)
+        self.assertIn('~' + self.clock(1200), row)   # 2 of 4 steps in 20 min: 20 more
+
+    def test_r1_a_worker_estimates_from_the_median_of_similar_past_runs(self):
+        for minutes in (10, 20, 40):
+            self.past('engineering-worker', minutes, 1)
+        self.add('s1aaaaaa', 'a1', age=300, desc='Fix the lock', steps=[('Read', {'file_path': 'x'}, 'ok')])
+        self.add('s1aaaaaa', 'a2', kind='data-worker', age=300, desc='Count rows', steps=[('Read', {'file_path': 'x'}, 'ok')])
+        out = self.view()
+        self.assertIn('~' + self.clock(900), self.row(out, 'Fix the lock'))   # median 20 min, 5 gone
+        self.assertTrue(self.row(out, 'Count rows').rstrip().endswith('?'))   # no similar runs
+
+    def test_r1_slots_full_still_lists_everything_fast(self):
+        for n in range(7):
+            self.add('s1aaaaaa', f'a{n}', desc=f'Task {n}', steps=[('Read', {'file_path': 'x'}, 'ok')])
+        ps = os.path.join(self.cfg, 'ps.txt')
+        with open(ps, 'w') as f:
+            f.write(f'4242 03:00 claude -p do the thing\n')
+        with unittest.mock.patch.dict(os.environ, {'CLAUDE_GUARD_PS': ps}):
+            start = time.time()
+            out = self.view()
+            took = time.time() - start
+        self.assertIn('8/8', out)
+        self.assertEqual(len([l for l in out.splitlines() if 'Task ' in l]), 7)
+        self.assertIn('headless', out)
+        self.assertLess(took, 1)
+
+    def test_r1_the_usage_line_comes_first(self):
+        with open(usage.CACHE, 'w') as f:
+            json.dump({**data(18), 'at': time.time()}, f)
+        self.assertTrue(self.view().splitlines()[0].startswith('Usage: 18% of 5 hours'))
+
+    def test_r1_nothing_running_says_so(self):
+        out = self.view()
+        self.assertIn('0/8', out)
+        self.assertIn('No agents running', out)
+
+    # R2
+    def test_r2_idle_after_ten_quiet_minutes(self):
+        self.add('s1aaaaaa', 'a1', quiet=11 * 60, age=1800, desc='Quiet one', steps=[('Read', {'file_path': 'x'}, 'ok')])
+        self.add('s1aaaaaa', 'a2', quiet=9 * 60, age=1800, desc='Busy one', steps=[('Read', {'file_path': 'x'}, 'ok')])
+        warns = self.warnings(self.view())
+        self.assertEqual(len(warns), 1)
+        self.assertIn('idle', warns[0])
+        self.assertIn('Quiet one', warns[0])
+
+    def test_r2_an_orchestrator_waiting_on_a_busy_worker_is_not_idle(self):
+        self.add('s1aaaaaa', 'o1', kind='orchestrator', quiet=15 * 60, age=3000, desc='Boss',
+                 steps=[('Agent', {'prompt': 'go'}, None)])
+        self.add('s1aaaaaa', 'a1', parent='o1', quiet=30, age=900, desc='Helper', steps=[('Read', {'file_path': 'x'}, 'ok')])
+        self.assertEqual(self.warnings(self.view()), [])
+
+    def test_r2_an_orchestrator_waiting_on_a_child_in_a_long_silent_run_is_not_idle(self):
+        self.add('s1aaaaaa', 'o1', kind='orchestrator', quiet=15 * 60, age=3000, desc='Boss',
+                 steps=[('Agent', {'prompt': 'go'}, None)])
+        self.add('s1aaaaaa', 'c1', parent='o1', quiet=12 * 60, age=1500, desc='Child tests',
+                 steps=[('Edit', {'file_path': 'a', 'old_string': 'x', 'new_string': 'y'}, 'ok'), ('Bash', {'command': 'pytest'}, None)])
+        self.assertFalse([w for w in self.warnings(self.view()) if 'Boss' in w])
+
+    def test_r2_an_orchestrator_waiting_on_a_call_with_no_running_child_is_still_idle(self):
+        self.add('s1aaaaaa', 'o1', kind='orchestrator', quiet=15 * 60, age=3000, desc='Boss',
+                 steps=[('Agent', {'prompt': 'go'}, None)])
+        warns = self.warnings(self.view())
+        self.assertEqual(len(warns), 1)
+        self.assertIn('idle', warns[0])
+
+    # R3
+    def test_r3_blocked_after_five_minutes_on_a_permission_prompt(self):
+        self.add('s1aaaaaa', 'a1', quiet=6 * 60, age=900, desc='Stuck one', steps=[('Bash', {'command': 'rm -rf x'}, None)])
+        self.add('s1aaaaaa', 'a2', quiet=2 * 60, age=900, desc='Fresh one', steps=[('Bash', {'command': 'ls'}, None)])
+        warns = self.warnings(self.view())
+        self.assertEqual(len(warns), 1)
+        self.assertIn('blocked', warns[0])
+        self.assertIn('Stuck one', warns[0])
+
+    def test_r3_blocked_when_a_spawn_waited_over_five_minutes_for_a_slot(self):
+        self.log('s1aaaaaa', 'w1', age=6 * 60, child=False)
+        self.log('s1aaaaaa', 'w2', age=2 * 60, child=False)
+        out = self.view()
+        warns = self.warnings(out)
+        self.assertEqual(len(warns), 1)
+        self.assertIn('blocked', warns[0])
+        self.assertIn('6 min', warns[0])
+
+    def test_r3_a_spawn_that_never_started_frees_its_slot_when_the_router_does(self):
+        self.log('s1aaaaaa', 'w1', age=route.START_GRACE + 60, child=False)
+        self.log('s1aaaaaa', 'w2', age=route.START_GRACE - 60, child=False)
+        out = self.view()
+        self.assertIn('Slots 1/8', out.splitlines()[0])
+        self.assertEqual(len(self.warnings(out)), 1)   # the long wait is still reported
+
+    # R4
+    def edits(self, n, extra=()):
+        return [('Edit', {'file_path': 'a.py', 'old_string': 'x', 'new_string': 'y'}, 'not found', True)] * n + list(extra)
+
+    def test_r4_the_same_command_three_times_with_nothing_changing(self):
+        self.add('s1aaaaaa', 'a1', desc='Loop A', steps=[('Bash', {'command': 'git status'}, 'clean')] * 3)
+        warns = self.warnings(self.view())
+        self.assertEqual(len(warns), 1)
+        self.assertIn('circles', warns[0])
+        self.assertIn('git status', warns[0])
+
+    def test_r4_a_change_between_runs_is_progress(self):
+        edit = ('Edit', {'file_path': 'a.py', 'old_string': 'a', 'new_string': 'b'}, 'ok')
+        run = ('Bash', {'command': 'python3 tests.py Route'}, 'FAILED (failures=1)')
+        self.add('s1aaaaaa', 'a1', desc='Loop A', steps=[run, edit, run, ('Edit', {'file_path': 'b.py', 'old_string': 'a', 'new_string': 'c'}, 'ok'), run])
+        self.assertEqual(self.warnings(self.view()), [])
+
+    def test_r4_the_same_failing_test_three_times_and_the_same_edit_three_times(self):
+        self.add('s1aaaaaa', 'a1', desc='Loop A', steps=[('Bash', {'command': 'pytest -x'}, '1 failed', True)] * 3)
+        self.add('s1aaaaaa', 'a2', desc='Loop B', steps=self.edits(3))
+        warns = self.warnings(self.view())
+        self.assertEqual([('circles' in w) for w in warns], [True, True])
+        self.assertIn('pytest -x', ' '.join(warns))
+        self.assertIn('a.py', ' '.join(warns))
+
+    def test_r4_two_repeats_are_fine(self):
+        self.add('s1aaaaaa', 'a1', desc='Loop A', steps=[('Bash', {'command': 'git status'}, 'clean')] * 2)
+        self.assertEqual(self.warnings(self.view()), [])
+
+    # R5
+    def test_r5_over_100k_tokens_without_a_change_or_a_report(self):
+        self.add('s1aaaaaa', 'a1', desc='Reader', tokens=120000, steps=[('Read', {'file_path': f'f{i}'}, 'x') for i in range(6)])
+        self.add('s1aaaaaa', 'a2', desc='Writer', tokens=120000,
+                 steps=[('Read', {'file_path': 'f'}, 'x'), ('Write', {'file_path': 'g', 'content': 'c'}, 'ok')])
+        self.add('s1aaaaaa', 'a3', desc='Small', tokens=90000, steps=[('Read', {'file_path': f'f{i}'}, 'x') for i in range(6)])
+        self.add('s1aaaaaa', 'a4', desc='Reporter', tokens=120000, steps=[('Read', {'file_path': 'f'}, 'x'), ('SendMessage', {'message': 'm'}, 'ok')])
+        warns = self.warnings(self.view())
+        self.assertEqual(len(warns), 1)
+        self.assertIn('no real work', warns[0])
+        self.assertIn('Reader', warns[0])
+
+    def test_r5_agents_that_only_read_are_not_expected_to_change_files(self):
+        for i, kind in enumerate(('review-worker', 'research-worker', 'web-researcher', 'Explore', 'adversarial-verifier', 'security-worker')):
+            self.add('s1aaaaaa', f'k{i}', kind=kind, desc=f'Look {i}', tokens=150000, steps=[('Read', {'file_path': f'f{n}'}, 'x') for n in range(6)])
+        self.add('s1aaaaaa', 'd1', kind='worker-opus', desc='Review the diff', tokens=150000, steps=[('Read', {'file_path': f'f{n}'}, 'x') for n in range(6)])
+        self.add('s1aaaaaa', 'd2', kind='worker-sonnet', desc='Research the options', tokens=150000, steps=[('Read', {'file_path': f'f{n}'}, 'x') for n in range(6)])
+        self.assertEqual(self.warnings(self.view()), [])
+
+    def test_r5_a_worker_that_should_change_files_still_warns_even_if_it_mentions_review(self):
+        self.add('s1aaaaaa', 'a1', kind='worker-opus', desc='Fix the lock after review', tokens=150000,
+                 steps=[('Read', {'file_path': f'f{n}'}, 'x') for n in range(6)])
+        warns = self.warnings(self.view())
+        self.assertEqual(len(warns), 1)
+        self.assertIn('no real work', warns[0])
+
+    def test_r5_a_bash_command_that_is_not_a_plain_read_counts_as_work(self):
+        for i, cmd in enumerate(("sed -i '' 's/a/b/' x.py", 'echo hi > out.txt', 'git commit -m x', 'python3 tests.py', 'pytest -x',
+                                 'mv a b', 'cp a b', 'rm a', 'git diff | tee notes', 'cat a && touch b')):
+            self.add('s1aaaaaa', f'w{i}', desc=f'Runner {i}', tokens=150000,
+                     steps=[('Read', {'file_path': f'f{n}'}, 'x') for n in range(5)] + [('Bash', {'command': cmd}, 'ok')])
+        self.assertEqual(self.warnings(self.view()), [])
+
+    def test_r5_plain_reads_in_bash_are_not_work(self):
+        cmds = ('cat a.py', 'head -5 a', 'tail a', 'less a', 'grep -rn x .', 'rg x', 'ls -la', 'find . -name "*.py"', 'wc -l a', 'pwd',
+                'echo hello', 'git status', 'git log --oneline', 'git diff HEAD~1', 'git show abc', 'cat a | grep x | wc -l',
+                'git log | head -5', 'ls && pwd')
+        for i, cmd in enumerate(cmds):
+            self.add('s1aaaaaa', f'r{i}', desc=f'Looker {i}', tokens=150000,
+                     steps=[('Read', {'file_path': f'f{n}'}, 'x') for n in range(5)] + [('Bash', {'command': cmd}, 'ok')])
+        warns = self.warnings(self.view())
+        self.assertEqual(len(warns), len(cmds))
+        self.assertTrue(all('no real work' in w for w in warns))
+
+    def test_r5_a_redirect_or_a_deleting_find_is_not_a_plain_read(self):
+        for i, cmd in enumerate(('cat a > b', 'echo x >> log', 'grep x a 2>&1 | tee out', 'find . -name x -delete', 'find . -exec rm {} ;')):
+            self.add('s1aaaaaa', f'w{i}', desc=f'Writer {i}', tokens=150000,
+                     steps=[('Read', {'file_path': f'f{n}'}, 'x') for n in range(5)] + [('Bash', {'command': cmd}, 'ok')])
+        self.assertEqual(self.warnings(self.view()), [])
+
+    def test_r5_claude_code_guide_only_reads(self):
+        self.add('s1aaaaaa', 'g1', kind='claude-code-guide', desc='How do hooks work', tokens=150000,
+                 steps=[('Read', {'file_path': f'f{n}'}, 'x') for n in range(6)])
+        self.assertEqual(self.warnings(self.view()), [])
+
+    # R6
+    def test_r6_an_opus_agent_mostly_reading_could_run_cheaper(self):
+        self.add('s1aaaaaa', 'a1', desc='Opus reader', model='claude-opus-5', steps=self.READS)
+        self.add('s1aaaaaa', 'a2', desc='Sonnet reader', model='claude-sonnet-5-5', steps=self.READS)
+        out = self.view()
+        cheaper = [l for l in out.splitlines() if l.startswith('Cheaper:')]
+        self.assertEqual(len(cheaper), 1)
+        self.assertIn('Opus reader', cheaper[0])
+
+    def test_r6_opus_reviewers_and_researchers_reading_is_policy_not_waste(self):
+        self.add('s1aaaaaa', 'a1', kind='review-worker', desc='Check the diff', model='claude-opus-5', steps=self.READS)
+        self.add('s1aaaaaa', 'a2', kind='worker-opus', desc='Review the plan', model='claude-opus-5', steps=self.READS)
+        self.add('s1aaaaaa', 'a3', kind='security-worker', desc='Audit auth', model='claude-opus-5', steps=self.READS)
+        self.add('s1aaaaaa', 'a4', kind='adversarial-verifier', desc='Verify claims', model='claude-opus-5', steps=self.READS)
+        self.assertNotIn('Cheaper:', self.view())
+
+    def test_r6_an_opus_agent_that_edits_is_left_alone(self):
+        steps = self.READS[:4] + [('Edit', {'file_path': f'f{i}', 'old_string': 'a', 'new_string': str(i)}, 'ok') for i in range(8)]
+        self.add('s1aaaaaa', 'a1', desc='Opus builder', model='claude-opus-5', steps=steps)
+        self.assertNotIn('Cheaper:', self.view())
+
+    def test_r6_the_full_test_suite_more_than_three_times(self):
+        suite = ('Bash', {'command': 'cd /x && python3 /work/tests.py 2>&1 | tail -5'}, 'OK')
+        edit = lambda n: ('Edit', {'file_path': 'a.py', 'old_string': 'a', 'new_string': str(n)}, 'ok')
+        steps = [suite, edit(1), suite, edit(2), suite, edit(3), suite]
+        self.add('s1aaaaaa', 'a1', desc='Tester', steps=steps)
+        self.add('s1aaaaaa', 'a2', desc='Careful', steps=steps[:-1])   # three runs
+        self.add('s1aaaaaa', 'a3', desc='Picky', steps=[('Bash', {'command': f'python3 tests.py Route.test_{n}'}, 'OK') if n % 2 else edit(n)
+                                                       for n in range(1, 12)])
+        cut = [l for l in self.view().splitlines() if l.startswith('Cut:')]
+        self.assertEqual(len(cut), 1)
+        self.assertIn('Tester', cut[0])
+        self.assertIn('4 times', cut[0])
+
+    def test_r6_an_agent_whose_chat_is_closed(self):
+        self.add('s1aaaaaa', 'a1', desc='Orphan', quiet=12 * 60, age=2400, main=False, steps=[('Read', {'file_path': 'x'}, 'ok')])
+        self.main_chat('s1aaaaaa', quiet=45 * 60)
+        self.add('s2bbbbbb', 'a2', desc='Attended', quiet=12 * 60, age=2400, main=False, steps=[('Read', {'file_path': 'x'}, 'ok')])
+        self.main_chat('s2bbbbbb', quiet=60)
+        cut = [l for l in self.view().splitlines() if l.startswith('Cut:')]
+        self.assertEqual(len(cut), 1)
+        self.assertIn('Orphan', cut[0])
+        self.assertIn('chat is closed', cut[0])
+
+    def test_r6_at_most_three_suggestions(self):
+        for n in range(5):
+            self.add('s1aaaaaa', f'a{n}', desc=f'Reader {n}', model='claude-opus-5', steps=self.READS)
+        out = self.view()
+        self.assertEqual(len([l for l in out.splitlines() if l.startswith(('Cut:', 'Cheaper:'))]), 3)
+
+    # R7
+    def test_r7_no_warnings_section_when_nothing_is_wrong(self):
+        self.add('s1aaaaaa', 'a1', steps=[('Read', {'file_path': 'x'}, 'ok'), ('Edit', {'file_path': 'x', 'old_string': 'a', 'new_string': 'b'}, 'ok')])
+        out = self.view()
+        self.assertNotIn('Warnings', out)
+        self.assertEqual(self.warnings(out), [])
+        self.assertIn('Fix the lock', out)
+
+    def test_r7_warnings_get_their_own_section_when_there_are_some(self):
+        self.add('s1aaaaaa', 'a1', quiet=11 * 60, age=1800, steps=[('Read', {'file_path': 'x'}, 'ok')])
+        self.assertIn('Warnings', self.view())
+
+    # reaching the user, and read-only
+    def prompt(self, text):
+        return route.decide({'hook_event_name': 'UserPromptSubmit', 'session_id': 'chat', 'prompt': text})
+
+    def test_typed_agentview_is_answered_by_the_hook_without_the_model(self):
+        self.add('s1aaaaaa', 'a1', steps=[('Read', {'file_path': 'x'}, 'ok')])
+        with unittest.mock.patch.object(agentview, 'PROJECTS', self.projects):
+            out = self.prompt('/agentview')
+        self.assertEqual(out['decision'], 'block')   # the prompt never reaches the model
+        self.assertIn('Fix the lock', out['reason'])
+        self.assertIn('Slots 1/8', out['reason'].splitlines()[0])
+        for other in ('/agentviewer', 'go on', 'what does /agentview do'):
+            self.assertNotEqual((self.prompt(other) or {}).get('decision'), 'block', other)
+
+    def test_the_main_chats_tool_limit_is_unchanged(self):
+        out = route.decide(pre('Bash', 'chat', tool_input={'command': 'python3 agentview.py'}))
+        self.assertEqual(out['hookSpecificOutput']['permissionDecision'], 'deny')
+
+    def test_the_script_prints_the_screen_and_changes_nothing(self):
+        self.add('s1aaaaaa', 'a1', steps=[('Read', {'file_path': 'x'}, 'ok')])
+        def tree():
+            return {os.path.join(d, f): os.stat(os.path.join(d, f)).st_mtime_ns for root in (self.state, self.cfg)
+                    for d, _, names in os.walk(root) for f in names}
+        before = tree()
+        env = dict(os.environ, CLAUDE_GUARD_STATE=self.state, CLAUDE_CONFIG_DIR=self.cfg, CLAUDE_GUARD_PS=os.devnull)
+        done = subprocess.run([sys.executable, os.path.join(HERE, 'agentview.py')], env=env, capture_output=True, text=True,
+                              cwd=TMP, timeout=20)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertIn('Fix the lock', done.stdout)
+        self.assertEqual(tree(), before)
+        self.assertEqual(done.stderr, '')
+
+    def test_a_broken_transcript_does_not_break_the_screen(self):
+        self.add('s1aaaaaa', 'a1', steps=[('Read', {'file_path': 'x'}, 'ok')])
+        with open(os.path.join(self.proj, 's1aaaaaa', 'subagents', 'agent-a1.jsonl'), 'a') as f:
+            f.write('{"type": "assistant", "message": \nnot json at all\n')
+        self.assertIn('Fix the lock', self.view())
+
+    # /pause (docs/specs/pause.md R5)
+    def test_paused_shows_on_top_without_idle_or_blocked_warnings(self):
+        self.add('s1aaaaaa', 'a1', quiet=20 * 60, age=1800, steps=[('Bash', {'command': 'make'}, None)])   # would be blocked
+        self.add('s2bbbbbb', 'b1', quiet=15 * 60, age=1800, steps=[('Read', {'file_path': 'x'}, 'ok')], desc='Fix the menu')
+        self.assertEqual(len(self.warnings(self.view())), 2)
+        pause.pause(now=self.now - 12 * 60, state=self.state)
+        out = self.view()
+        self.assertEqual(out.splitlines()[0], f'PAUSED since {agentview.clock(self.now - 12 * 60)} (12 min). Type /unpause to continue.')
+        self.assertEqual(self.warnings(out), [])   # every held agent would look idle or blocked
+        self.assertIn('Fix the lock', out)
+        self.assertIn('Slots 2/', out.splitlines()[1])
+
+    def test_a_long_pause_keeps_held_agents_on_the_screen(self):
+        self.add('s1aaaaaa', 'a1', age=3 * 3600, quiet=2 * 3600, steps=[('Read', {'file_path': 'x'}, 'ok')])
+        path = os.path.join(self.state, 'spawns-s1aaaaaa.json')
+        os.utime(path, (self.now - 2 * 3600, self.now - 2 * 3600))
+        self.assertNotIn('Fix the lock', self.view())   # not paused, it is past the router's hour
+        pause.pause(now=self.now - 2 * 3600 - 60, state=self.state)   # paused 59 min after it started
+        self.assertIn('Fix the lock', self.view())
+
+
+class Pause(unittest.TestCase):
+    """/pause and /unpause: one flag for every chat; subagents wait at their next tool call (docs/specs/pause.md)."""
+
+    HOW = ("Type /unpause in any chat that's free, or run `python3 ~/.claude/harness/guard/pause.py --unpause` in a terminal. "
+           "A chat waiting on a paused agent can't take /unpause until you press Esc.")
+
+    def setUp(self):
+        self.state = own_state(self)
+        self.now = time.time()
+
+    def flag(self, text):
+        with open(pause.flag_path(self.state), 'w') as f:
+            f.write(text)
+
+    def spawns(self, sid):
+        with open(os.path.join(self.state, f'spawns-{sid}.json')) as f:
+            return json.load(f)['spawns']
+
+    def spawn(self, sid, child, age=600, stopped=False):
+        """One entry in the session's spawn log, as route.py writes it."""
+        path = os.path.join(self.state, f'spawns-{sid}.json')
+        data = {'spawns': self.spawns(sid), 'counts': {}} if os.path.exists(path) else {'spawns': [], 'counts': {}}
+        entry = {'parent': 'main', 'type': 'worker-sonnet', 'prompt': f'brief {child}', 't': self.now - age, 'save': False}
+        if child:
+            entry['child'] = child
+        if stopped:
+            entry['stopped'] = self.now
+        data['spawns'].append(entry)
+        with open(path, 'w') as f:
+            json.dump(data, f)
+
+    def prompt(self, text, sid='chat'):
+        return route.decide({'hook_event_name': 'UserPromptSubmit', 'session_id': sid, 'prompt': text})
+
+    def agent_call(self, tool='Agent', sid='chat', **extra):
+        args = {'subagent_type': 'worker-sonnet', 'prompt': os.urandom(8).hex(), 'description': 'Fix it'}
+        return route.decide(pre(tool, sid, tool_input=args, **extra))
+
+    def refused_for_pause(self, out):
+        reason = (out or {}).get('hookSpecificOutput', {}).get('permissionDecisionReason', '')
+        return 'paused' in reason
+
+    def never(self, seconds):
+        raise AssertionError('held')
+
+    def hook(self, hook, state=None):
+        env = dict(os.environ, CLAUDE_GUARD_STATE=state or self.state)
+        run = subprocess.Popen([sys.executable, os.path.join(HERE, 'pause.py')], env=env, cwd=TMP, text=True,
+                               stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        run.stdin.write(hook if isinstance(hook, str) else json.dumps(hook))
+        run.stdin.close()
+        return run
+
+    # R1
+    def test_typed_pause_sets_the_flag_and_counts_agents_without_the_model(self):
+        self.spawn('s1', 'a1'), self.spawn('s1', 'a2'), self.spawn('s2', 'b1')
+        self.spawn('s2', 'b2', stopped=True), self.spawn('s3', None)   # finished, and never started: not counted
+        out = self.prompt('/pause')
+        self.assertEqual(out, {'decision': 'block', 'reason': 'Paused 3 agents in 2 chats. ' + self.HOW})
+        self.assertAlmostEqual(pause.since(), time.time(), delta=5)
+        for other in ('/pauses', 'pause', 'why does /pause exist'):
+            self.assertNotEqual((self.prompt(other) or {}).get('decision'), 'block', other)
+
+    def test_one_agent_in_one_chat_reads_right(self):
+        self.spawn('s1', 'a1')
+        self.assertEqual(pause.pause(), 'Paused 1 agent in 1 chat. ' + self.HOW)
+
+    def test_pause_twice_keeps_the_first_time(self):
+        pause.pause(now=self.now - 300)
+        out = pause.pause(now=self.now)
+        self.assertTrue(out.startswith('Already paused since'), out)
+        self.assertIn('/unpause', out)
+        self.assertEqual(pause.since(now=self.now), self.now - 300)
+
+    def test_the_script_clears_from_a_terminal_but_no_command_line_pauses(self):
+        env = dict(os.environ, CLAUDE_GUARD_STATE=self.state)
+
+        def run(*args):
+            return subprocess.run([sys.executable, os.path.join(HERE, 'pause.py'), *args], env=env, cwd=TMP, capture_output=True,
+                                  text=True, timeout=20, input='')
+        pause.pause()
+        done = run('--unpause')
+        self.assertEqual((done.returncode, done.stdout.strip(), done.stderr), (0, 'Resumed 0 agents in 0 chats (paused 0 min).', ''))
+        for args in (('--pause',), ('-m', 'pause'), ('--pause', '--unpause')):
+            done = run(*args)
+            self.assertNotEqual(done.returncode, 0, args)
+            self.assertIsNone(pause.since(), args)
+            self.assertFalse(os.path.exists(pause.flag_path(self.state)), args)
+
+    # R2
+    def test_a_subagent_waits_at_its_next_tool_call_until_the_flag_clears(self):
+        pause.pause()
+        sleeps = []
+        def sleep(seconds):
+            sleeps.append(seconds)
+            if len(sleeps) == 3:
+                pause.unpause()
+        pause.hold(pre('Bash', 's1', agent_id='a1', agent_type='worker-sonnet'), sleep=sleep)
+        self.assertEqual(sleeps, [2, 2, 2])   # a cheap poll, not a busy loop
+        pause.hold(pre('Bash', 's1', agent_id='a1'), sleep=self.never)   # cleared: no wait at all
+
+    def test_a_main_chat_is_never_held(self):
+        pause.pause()
+        pause.hold(pre('Bash', 's1'), sleep=self.never)
+        pause.hold(pre('Agent', 's1', tool_input={}), sleep=self.never)
+
+    def test_the_hook_holds_a_real_subagent_call_and_lets_it_go(self):
+        pause.pause()
+        held = self.hook(pre('Bash', 's1', agent_id='a1'))
+        main = self.hook(pre('Bash', 's1'))
+        self.assertEqual(main.wait(timeout=10), 0)   # the main chat goes on at once
+        time.sleep(3)
+        self.assertIsNone(held.poll())
+        pause.unpause()
+        self.assertEqual(held.wait(timeout=10), 0)
+        self.assertEqual((held.stdout.read(), held.stderr.read()), ('', ''))   # no decision: the call goes on as before
+        for run in (held, main):
+            run.stdout.close(), run.stderr.close()
+
+    # R3
+    def test_no_new_agent_starts_from_a_main_chat(self):
+        pause.pause()
+        for tool in ('Agent', 'Task', 'Workflow'):
+            out = self.agent_call(tool)
+            self.assertEqual(out['hookSpecificOutput']['permissionDecision'], 'deny', tool)
+            reason = out['hookSpecificOutput']['permissionDecisionReason']
+            self.assertIn('paused', reason)
+            self.assertIn('/unpause', reason)
+        self.assertFalse(os.path.exists(os.path.join(self.state, 'spawns-chat.json')))   # a refused spawn is not counted
+        pause.unpause()
+        self.assertIsNone(self.agent_call())
+
+    def test_a_subagents_spawn_is_held_by_the_hook_not_refused(self):
+        pause.pause()
+        self.assertFalse(self.refused_for_pause(self.agent_call(agent_id='o1', agent_type='orchestrator')))
+
+    def test_the_quick_prompt_does_not_lift_the_pause(self):
+        self.prompt('/quick fix it')
+        pause.pause()
+        self.assertTrue(self.refused_for_pause(self.agent_call()))
+
+    # R4
+    def test_typed_unpause_clears_the_flag_and_says_how_long(self):
+        self.spawn('s1', 'a1', age=40 * 60), self.spawn('s2', 'b1', age=40 * 60)
+        pause.pause(now=self.now - 30 * 60)
+        out = self.prompt('/unpause')
+        self.assertEqual(out, {'decision': 'block', 'reason': 'Resumed 2 agents in 2 chats (paused 30 min).'})
+        self.assertIsNone(pause.since())
+        self.assertFalse(os.path.exists(pause.flag_path(self.state)))
+        for other in ('/unpaused', 'unpause'):
+            self.assertNotEqual((self.prompt(other) or {}).get('decision'), 'block', other)
+
+    def test_unpause_when_nothing_is_paused(self):
+        self.assertEqual(self.prompt('/unpause'), {'decision': 'block', 'reason': 'Nothing is paused.'})
+
+    def test_a_long_pause_does_not_age_running_agents(self):
+        self.spawn('s1', 'a1', age=3 * 3600)
+        pause.pause(now=self.now - 3 * 3600 + 600)   # 10 min after it started
+        route.decide({'hook_event_name': 'SubagentStop', 'session_id': 's1', 'agent_id': 'other'})   # a write while paused
+        self.assertEqual(len(self.spawns('s1')), 1)
+        pause.unpause(now=self.now)
+        moved = self.spawns('s1')[0]
+        self.assertAlmostEqual(moved['t'], self.now - 600, delta=1)
+        self.assertTrue(route.running(moved, time.time()))   # it keeps its slot
+
+    def test_a_spawn_held_during_the_pause_gets_a_fresh_start(self):
+        pause.pause(now=self.now - 2 * 3600)
+        self.spawn('s1', None, age=3600)   # recorded while paused, an hour ago, then held
+        pause.unpause(now=self.now)
+        self.assertAlmostEqual(self.spawns('s1')[0]['t'], self.now, delta=1)   # within START_GRACE for its SubagentStart
+
+    # R6
+    def test_a_pause_lapses_after_a_day(self):
+        pause.pause(now=self.now - pause.LAPSE - 5)
+        self.assertIsNone(pause.since(now=self.now))
+        pause.hold(pre('Bash', 's1', agent_id='a1'), sleep=self.never)
+        self.assertFalse(self.refused_for_pause(self.agent_call()))
+        self.assertTrue(pause.unpause().startswith('Resumed'))   # the next /unpause clears it
+
+    def test_the_usage_guard_resuming_its_runs_leaves_the_pause_set(self):
+        pause.pause()
+        burst.resume()   # burst.py keeps the runs it stopped in a file of its own
+        self.assertIsNotNone(pause.since())
+
+    def test_a_hold_ends_at_the_lapse(self):
+        start = self.now
+        pause.pause(now=start)
+        times = iter([start + pause.LAPSE - 4, start + pause.LAPSE - 2, start + pause.LAPSE + 1])
+        sleeps = []
+        pause.hold(pre('Bash', 's1', agent_id='a1'), sleep=sleeps.append, clock=lambda: next(times))
+        self.assertEqual(sleeps, [2, 2])
+
+    # R7
+    def test_a_bad_flag_holds_nothing(self):
+        for text in ('', 'not json', '[]', '{}', '{"since": "x"}', '{"since": null}', json.dumps({'since': self.now + 3600})):
+            self.flag(text)
+            self.assertIsNone(pause.since(), text)
+            pause.hold(pre('Bash', 's1', agent_id='a1'), sleep=self.never)
+            self.assertFalse(self.refused_for_pause(self.agent_call(sid=f'bad{len(text)}')), text)
+
+    @unittest.skipIf(os.geteuid() == 0, 'root reads any file')
+    def test_an_unreadable_flag_holds_nothing(self):
+        pause.pause()
+        path = pause.flag_path(self.state)
+        os.chmod(path, 0)
+        self.addCleanup(os.chmod, path, 0o600)
+        self.assertIsNone(pause.since())
+        pause.hold(pre('Bash', 's1', agent_id='a1'), sleep=self.never)
+
+    def test_a_crash_holds_nothing_and_says_so(self):
+        with unittest.mock.patch.object(pause, 'since', side_effect=RuntimeError('boom')):
+            self.assertFalse(self.refused_for_pause(self.agent_call()))
+            out = self.prompt('/pause')
+        self.assertEqual(out['decision'], 'block')
+        self.assertIn('Nothing is held', out['reason'])
+        self.assertIsNone(pause.since())
+        pause.pause()
+        with unittest.mock.patch.object(pause, 'running', side_effect=RuntimeError('boom')):
+            out = self.prompt('/unpause')
+        self.assertEqual(out['decision'], 'block')
+        self.assertIn('Nothing is held', out['reason'])
+        self.assertIsNone(pause.since())
+        os.makedirs(pause.flag_path(self.state))   # a folder where the flag goes: it cannot be written
+        self.assertIn('Nothing is held', self.prompt('/pause')['reason'])
+        self.assertIsNone(pause.since())
+
+    def test_the_hook_fails_open_on_bad_input_or_state(self):
+        pause.pause()
+        not_a_dir = os.path.join(self.state, 'file')
+        open(not_a_dir, 'w').close()
+        for run in (self.hook('not json'), self.hook(pre('Bash', 's1', agent_id='a1'), state=not_a_dir)):
+            self.assertEqual(run.wait(timeout=10), 0)
+            self.assertEqual(run.stdout.read(), '')
+            run.stdout.close(), run.stderr.close()
+
+    def test_normal_prompts_and_the_prune_are_unchanged_by_a_bad_flag(self):
+        before = self.prompt('hello there', sid='p1')
+        self.flag('not json')
+        self.assertEqual(self.prompt('hello there', sid='p2'), before)
+        self.spawn('s1', 'a1', age=2 * 3600)   # past the router's hour
+        route.decide({'hook_event_name': 'SubagentStop', 'session_id': 's1', 'agent_id': 'other'})
+        self.assertEqual(self.spawns('s1'), [])
+
+
+    # Review fixes: an agent cannot set or clear the pause, a held chat can be freed from a terminal, /unpause is not racy
+    def agent_pre(self, tool, **args):
+        return route.decide(pre(tool, 'chat', agent_id='sub1', tool_input=args))
+
+    def refused_for_hold(self, out):
+        return ((out or {}).get('hookSpecificOutput', {}).get('permissionDecision') == 'deny'
+                and 'pause' in out['hookSpecificOutput']['permissionDecisionReason'])
+
+    def test_a_subagent_cannot_run_pause_or_touch_the_flag(self):
+        script = os.path.expanduser('~/.claude/harness/guard/pause.py')
+        flag = os.path.expanduser('~/.claude/harness/guard/state/hold.json')
+        for command in (f'python3 {script} --pause', f'python3 "{script}" --unpause', f'cd /x && python3 pause.py --pause',
+                        f'echo \'{{"since": 1}}\' > {flag}', f'rm -f {flag}', f'python3 -c "import pause; pause.pause()"',
+                        f'cat <<EOF > {flag}\n{{}}\nEOF',
+                        'cd harness/guard && python3 -m pause --pause', 'python3 -m  pause', 'PYTHONPATH=/x python3 -m pause --pause',
+                        'python3 -c "__import__(\'pause\').pause()"', 'python3 -c "import importlib; importlib.import_module(\'pause\')"',
+                        'python3 -c "from pause import pause; pause()"', 'echo {} > state/HOLD.JSON',
+                        'cp x $STATE/Hold.Json'):
+            self.assertTrue(self.refused_for_hold(self.agent_pre('Bash', command=command)), command)
+        for tool, key in (('Write', 'file_path'), ('Edit', 'file_path'), ('MultiEdit', 'file_path'),
+                          ('NotebookEdit', 'notebook_path')):
+            for path in (flag, os.path.join(self.state, 'hold.json'), os.path.join(self.state, '..', 'state', 'hold.json')):
+                self.assertTrue(self.refused_for_hold(self.agent_pre(tool, **{key: path})), (tool, path))
+
+    def test_a_subagent_cannot_type_pause_into_the_users_hooks_or_import_it_another_way(self):
+        router = os.path.expanduser('~/.claude/harness/guard/route.py')
+        for command in ('claude -p "/pause"', "claude -p '/unpause'", 'claude --model haiku -p /pause',
+                        f'echo \'{{"hook_event_name": "UserPromptSubmit", "prompt": "/pause"}}\' | python3 {router}',
+                        f'echo \'{{"prompt": "/unpause", "hook_event_name": "UserPromptSubmit"}}\' | python3 {router}',
+                        'python3 -c "import os, pause; pause.pause()"', 'python3 -c "import sys,pause"',
+                        'python3 -c "import runpy; runpy.run_path(\'pause.py\')"', 'python3 PAUSE.PY --unpause',
+                        'python3 -c "import runpy; runpy.run_module(\'Pause\')"', 'python3 -M PAUSE'):
+            self.assertTrue(self.refused_for_hold(self.agent_pre('Bash', command=command)), command)
+        self.assertTrue(self.refused_for_hold(self.agent_pre('Agent', prompt='/pause', description='x')))
+        for command in ('claude -p "review docs/specs/pause.md"', 'claude -p "summarise the pause spec"',
+                        f'echo \'{{"hook_event_name": "UserPromptSubmit", "prompt": "hello"}}\' | python3 {router}',
+                        'python3 -c "import os, sys"', "grep -rn '/pause' docs"):
+            self.assertFalse(self.refused_for_hold(self.agent_pre('Bash', command=command)), command)
+
+    def test_the_flag_is_the_same_file_in_any_letter_case_and_under_any_path_key(self):
+        upper = os.path.join(self.state, 'HOLD.JSON')
+        for args in ({'file_path': upper}, {'file_path': os.path.join(self.state.upper(), 'Hold.Json')},
+                     {'target_path': pause.flag_path(self.state)}, {'filePath': upper}, {'new_path': upper},
+                     {'path': upper}, {'notebook_path': upper}):
+            self.assertTrue(self.refused_for_hold(self.agent_pre('Write', **args)), args)
+        for args in ({'file_path': os.path.join(self.state, 'other.json')}, {'content': upper}, {'target_path': 5},
+                     {'file_path': os.path.join(self.state, 'hold.json.bak')}):
+            self.assertIsNone(self.agent_pre('Write', **args), args)
+
+    def test_the_refusal_leaves_the_user_paths_and_ordinary_work_alone(self):
+        self.assertIsNone(self.agent_pre('Bash', command='git add harness/guard/pause.py && git status'))   # develop pause.py
+        self.assertIsNone(self.agent_pre('Bash', command='python3 harness/guard/tests.py Pause'))
+        self.assertIsNone(self.agent_pre('Edit', file_path=os.path.join(HERE, 'pause.py'), old_string='a', new_string='b'))
+        self.assertIsNone(self.agent_pre('Read', file_path=os.path.join(self.state, 'hold.json')))
+        self.assertIsNone(self.agent_pre('Write', file_path=os.path.join(self.state, 'other.json'), content='{}'))
+        # typed commands are prompts and a main chat's own calls carry no agent_id: neither is refused
+        self.assertEqual(self.prompt('/pause')['decision'], 'block')
+        self.assertIsNotNone(pause.since())
+        main = route.decide(pre('Bash', 'chat', tool_input={'command': 'python3 /x/pause.py --unpause'}))
+        self.assertFalse(self.refused_for_hold(main))   # the main chat's Bash limit may refuse it, but not as a forged pause
+        self.assertEqual(self.prompt('/unpause')['decision'], 'block')
+        self.assertIsNone(pause.since())
+
+    def test_the_hook_in_pause_py_still_holds_and_the_script_still_runs_from_a_terminal(self):
+        pause.pause(now=self.now - 120)
+        env = dict(os.environ, CLAUDE_GUARD_STATE=self.state)
+        done = subprocess.run([sys.executable, os.path.join(HERE, 'pause.py'), '--unpause'], env=env, cwd=TMP,
+                              capture_output=True, text=True, timeout=20)   # a human's shell has no hook in front of it
+        self.assertEqual((done.returncode, done.stderr), (0, ''))
+        self.assertTrue(done.stdout.startswith('Resumed 0 agents in 0 chats (paused 2 min)'), done.stdout)
+        self.assertIsNone(pause.since())
+
+    def test_unpause_moves_the_spawn_times_before_it_clears_the_flag(self):
+        self.spawn('s1', 'a1', age=3 * 3600)
+        pause.pause(now=self.now - 3 * 3600 + 600)
+        seen = []
+        real = pause.shift
+
+        def shift(*a, **kw):
+            seen.append(pause.since() is not None)   # a SubagentStart in this gap must still see the pause
+            return real(*a, **kw)
+        with unittest.mock.patch.object(pause, 'shift', shift):
+            pause.unpause(now=self.now)
+        self.assertEqual(seen, [True])
+        self.assertIsNone(pause.since())
+        self.assertAlmostEqual(self.spawns('s1')[0]['t'], self.now - 600, delta=1)
+
+    def test_unpause_clears_the_flag_even_if_moving_the_times_crashes(self):
+        pause.pause(now=self.now - 600)
+        with unittest.mock.patch.object(pause, 'shift', side_effect=RuntimeError('boom')):
+            with self.assertRaises(RuntimeError):
+                pause.unpause(now=self.now)
+        self.assertIsNone(pause.since())
+        self.assertFalse(os.path.exists(pause.flag_path(self.state)))
+
 
 if __name__ == '__main__':
     unittest.main()

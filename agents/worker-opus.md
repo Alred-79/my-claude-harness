@@ -4,6 +4,7 @@ description: Heavy-reasoning worker on Opus. Use for hard debugging, architectur
 tools: Read, Grep, Glob, Bash, Edit, Write, Monitor, TaskStop, Agent, ToolSearch
 model: opus
 maxTurns: 50
+effort: medium
 autoCompactWindow: 200000
 ---
 

@@ -4,6 +4,7 @@ description: Internet search and page reading on Sonnet. Use for every web searc
 tools: WebSearch, WebFetch, Read, Write, ToolSearch
 model: sonnet
 maxTurns: 30
+effort: medium
 autoCompactWindow: 120000
 omitClaudeMd: true
 ---

@@ -16,11 +16,13 @@ Each worker has a card for the skills listed with its name below, and opens one 
 |---|---|---|
 | `3d-ui-optimizer` | Use when the work is 3D, WebGL, shaders, animation or the feel of one interaction. | frontend-worker |
 | `adversarial-verify` | Use when a finished claim, diff, plan or analysis will be relied on. | review-worker, research-worker |
+| `agentview` | Only when you type /agentview: one screen of every running agent, with warnings and what to cut. | main chat |
 | `better-tools` | Use when choosing, replacing or upgrading a library or dev tool. | engineering-worker, worker-sonnet, worker-opus, research-worker |
 | `cost-optimizer` | Use when cloud, LLM or data spend must be found or cut. | engineering-worker, worker-sonnet, worker-opus |
 | `explain-changes` | Use when a reviewer must understand a change before it merges. | engineering-worker, worker-sonnet, worker-opus, writing-worker |
 | `fix-issue` | Use when something is broken, flaky or wrong and the cause is not proven. | engineering-worker, worker-sonnet, worker-opus, frontend-worker, data-worker |
 | `heavy` | Only when you type /heavy: lifts the limits on fast usage and many agents until the 5-hour window resets. | main chat |
+| `pause` | Only when you type /pause: holds every subagent in every chat at its next tool call and starts no new agent. | main chat |
 | `productionize` | Use when working code must survive real traffic, failures and rollbacks. | engineering-worker, worker-sonnet, worker-opus, review-worker |
 | `quick` | Only when you type /quick: the main chat does this one prompt itself, without subagents. | main chat |
 | `revamp-ui` | Use when restyling an interface that already exists. | frontend-worker |
@@ -28,6 +30,7 @@ Each worker has a card for the skills listed with its name below, and opens one 
 | `skill-sourcer` | Use when the need is an agent skill that is not installed here. | research-worker |
 | `statistician` | Use when a conclusion rests on comparing numbers, samples or groups. | engineering-worker, worker-sonnet, worker-opus, data-worker, review-worker |
 | `think` | Only when you type /think: three different directions at once, compared, one recommended. | main chat |
+| `unpause` | Only when you type /unpause: lets the held agents carry on and new agents start again. | main chat |
 
 ### From superpowers (four of its skills, in skills/third-party/)
 

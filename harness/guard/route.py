@@ -18,6 +18,8 @@
    local files and the searcher opens the web, never both in one agent. This is not a seal: the run writes the searcher's
    brief, so a planted instruction could still pass file contents on in it.
 7. A prompt that starts with /quick turns rules 2 and 5 off until the next prompt, and refuses subagents other than a save.
+8. A typed /pause or /unpause is answered here (pause.py), and while paused a main chat's Agent, Task or Workflow call
+   is refused. A subagent's spawn is held by pause.py's own hook instead. Spawn logs drop no entry for age while paused.
 
 Running children are tracked per session. An allowed Agent call is recorded; SubagentStart binds it to the
 child's agent_id (the oldest unbound call of that type, since no hook field names a child's parent) and
@@ -95,12 +97,45 @@ class SpawnLog:
         return self
 
     def __exit__(self, *exc):
-        now = time.time()
+        now = paused_since() or time.time()   # while paused, a held agent does not age out
         self.data['spawns'] = [s for s in self.data['spawns'] if not s.get('stopped') and now - s['t'] < RUN_TTL]
         with open(self.path + '.tmp', 'w') as f:
             json.dump(self.data, f)
         os.replace(self.path + '.tmp', self.path)
         self.lock.close()
+
+
+def paused_since():
+    """When /pause began, or None (also when the pause code fails: it fails open)."""
+    try:
+        sys.path.insert(0, HERE)
+        import pause
+        return pause.since(state=STATE)
+    except Exception:
+        return None
+
+
+def agent_forges_pause(tool, args):
+    try:
+        sys.path.insert(0, HERE)
+        import pause
+        return pause.forges(tool, args)
+    except Exception:
+        return False   # fails open, like the pause itself
+
+
+def typed_pause(command):
+    """The reply to a typed /pause or /unpause. Any failure clears the flag, so a broken pause holds nothing."""
+    sys.path.insert(0, HERE)
+    import pause
+    try:
+        return pause.pause(state=STATE) if command == '/pause' else pause.unpause(state=STATE)
+    except Exception as e:
+        try:
+            os.remove(pause.flag_path(STATE))
+        except OSError:
+            pass
+        return f'{command} failed ({type(e).__name__}). Nothing is held.'
 
 
 def running(s, now):
@@ -275,8 +310,17 @@ def decide(hook):
     if hook.get('hook_event_name') == 'UserPromptSubmit':
         sys.path.insert(0, HERE)
         import burst, guard
-        burst.typed(hook)
         prompt = str(hook.get('prompt') or '').lstrip()
+        if re.fullmatch(r'/agentview\s*', prompt):   # answered here: the prompt never reaches the model, so no tool runs
+            try:
+                import agentview
+                return {'decision': 'block', 'reason': agentview.screen()}
+            except Exception:
+                return {'decision': 'block', 'reason': 'agentview could not read the logs.'}
+        command = re.fullmatch(r'(/pause|/unpause)\s*', prompt)
+        if command:   # answered here like /agentview
+            return {'decision': 'block', 'reason': typed_pause(command.group(1))}
+        burst.typed(hook)
         if re.match(r'/quick(\s|$)', prompt):
             os.makedirs(STATE, exist_ok=True)
             open(quick_mark(hook), 'w').close()
@@ -287,6 +331,13 @@ def decide(hook):
         child_event(hook)
         return None
     tool, args = hook.get('tool_name') or '', hook.get('tool_input') or {}
+    if hook.get('agent_id') and agent_forges_pause(tool, args):
+        return deny('Only the user can pause or unpause the harness, by typing /pause or /unpause themselves. Do not run '
+                    'pause.py or touch its flag file. Tell the user if you think it should change.')
+    if not hook.get('agent_id') and tool in ('Agent', 'Task', 'Workflow') and paused_since():
+        # a subagent's spawn is not refused here: pause.py holds it like any other tool call
+        return deny('The harness is paused: no new agent starts until the user types /unpause. Do not do this work '
+                    'another way. Tell the user it waits for /unpause.')
     if not hook.get('agent_id') and os.path.exists(quick_mark(hook)):
         if tool in ('Agent', 'Task', 'Workflow') and not str(args.get('description')).startswith('Save:'):
             return deny('The user typed /quick: do this yourself, without subagents. Your tool limit is off for this prompt.')

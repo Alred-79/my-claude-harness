@@ -4,6 +4,7 @@ description: Multi-source web research that ends in a written report: compare op
 tools: Read, Grep, Glob, Bash, Write, Agent, WebSearch, WebFetch, ToolSearch
 model: sonnet
 maxTurns: 40
+effort: medium
 autoCompactWindow: 150000
 ---
 

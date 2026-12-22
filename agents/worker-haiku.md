@@ -4,6 +4,7 @@ description: Small, narrowly scoped worker on Haiku. Use for simple edits, runni
 tools: Read, Grep, Glob, Bash, Edit, Write
 model: haiku
 maxTurns: 25
+effort: medium
 autoCompactWindow: 100000
 ---
 

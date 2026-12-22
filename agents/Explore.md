@@ -4,6 +4,7 @@ description: Read-only search of local files and code on Haiku. Use for any sear
 tools: Read, Grep, Glob, Bash
 model: haiku
 maxTurns: 25
+effort: medium
 autoCompactWindow: 100000
 omitClaudeMd: true
 ---
