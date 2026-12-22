@@ -343,6 +343,9 @@ def decide(hook):
             except Exception:
                 return {'decision': 'block', 'reason': 'agentview could not read the logs.'}
         command = re.fullmatch(r'(/pause|/unpause)\s*', prompt)
+        if (command or re.match(r'/(?:un)?pause(?![\w-])', prompt, re.I)) and burst.unattended():   # spec pause.md R8: blocked, so the unpause skill's `!` fallback never runs, whatever follows the command
+            return {'decision': 'block', 'reason': 'A headless or queued run cannot pause or unpause the harness. '
+                                                   'Only the user can, by typing /pause or /unpause in a chat.'}
         if command:   # answered here like /agentview
             return {'decision': 'block', 'reason': typed_pause(command.group(1))}
         burst.typed(hook)
@@ -361,7 +364,7 @@ def decide(hook):
         child_event(hook)
         return None
     tool, args = hook.get('tool_name') or '', hook.get('tool_input') or {}
-    if hook.get('agent_id') and agent_forges_pause(tool, args):
+    if agent_forges_pause(tool, args):
         return deny('Only the user can pause or unpause the harness, by typing /pause or /unpause themselves. Do not run '
                     'pause.py or touch its flag file. Tell the user if you think it should change.')
     held = not hook.get('agent_id') and tool in ('Agent', 'Task', 'Workflow') and hold_words()

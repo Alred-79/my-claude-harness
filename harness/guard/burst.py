@@ -400,9 +400,10 @@ def starts_run(command):
 
 def types_command(command, name):
     """Whether a shell command types the slash command /<name> (a regex) into the user's hooks: in UserPromptSubmit JSON,
-    on either side of the event name, or as a prompt to claude."""
+    on either side of the event name, as a prompt to claude, or piped into claude (`echo /pause | claude -p`)."""
     slash = rf'/(?:{name})\b'
     return bool(('UserPromptSubmit' in command and re.search(slash, command))
+                or re.search(rf'["\'\s]{slash}[^;&|]*\|\s*(?:[^\s;&|]*/)?claude["\']?(?:\s|$)', command)
                 or any(re.search(rf'["\'\s]{slash}', m.group(1))
                        for m in re.finditer(r'\bclaude["\']?(\s[^;|&]*)', command)))
 

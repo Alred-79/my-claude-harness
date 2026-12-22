@@ -155,7 +155,7 @@ def hold_for_usage(resets_at, now=None, state=None):
 
 
 def forges(tool, args):
-    """Whether a tool call from an agent would set or clear the pause in the user's place (route.py refuses it).
+    """Whether a tool call (from an agent or a main chat) would set or clear the pause in the user's place (route.py refuses it).
 
     The first defence is that pause.py has no --pause: only route.py, on a typed /pause, sets the flag. This is the second layer.
     Bash, in any letter case: a command that types /pause or /unpause into the user's hooks (burst.types_command), runs this

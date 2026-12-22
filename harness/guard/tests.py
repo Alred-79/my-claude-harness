@@ -6134,6 +6134,25 @@ class Pause(unittest.TestCase):
             for path in (flag, os.path.join(self.state, 'hold.json'), os.path.join(self.state, '..', 'state', 'hold.json')):
                 self.assertTrue(self.refused_for_hold(self.agent_pre(tool, **{key: path})), (tool, path))
 
+    # R8: a slash command piped into claude is typed into the user's hooks like `claude -p "/pause"`
+    def test_a_slash_command_piped_into_claude_is_refused_and_ordinary_pipes_are_not(self):
+        for command in ('echo /pause | claude -p', "printf '/heavy' | claude -p --model x", 'echo "/unpause" | ~/.local/bin/claude -p',
+                        'echo /pause | /opt/bin/claude'):
+            self.assertTrue(burst.types_command(command, 'pause|heavy|unpause'), command)
+        self.assertTrue(burst.types_heavy("printf '/heavy' | claude -p --model x"))
+        self.assertFalse(burst.types_heavy('echo /pause | claude -p'))   # each command is asked for by name
+        for command in ('echo hi | claude -p', 'grep /heavy notes.md', 'cat /pause.txt | less', 'echo /pause | tee notes.md',
+                        'echo /pause | grep claude', 'claude -p < prompt.txt', 'echo /pause; claude -p'):
+            self.assertFalse(burst.types_command(command, 'pause|heavy|unpause'), command)
+        for ids in ({}, {'agent_id': 'sub1'}):   # /pause is refused by route.py, /heavy by the burst gate in guard.py
+            with unittest.mock.patch.dict(os.environ, {'CLAUDE_MAIN_TOOLS': 'all'}):
+                out = route.decide(pre('Bash', 'chat', tool_input={'command': 'echo /pause | claude -p'}, **ids))
+                self.assertEqual(out['hookSpecificOutput']['permissionDecision'], 'deny', ids)
+                self.assertIsNone(route.decide(pre('Bash', 'chat', tool_input={'command': 'echo hi | claude -p'}, **ids)))
+            heavy = burst.gate(dict(hook_event_name='PreToolUse', tool_name='Bash', session_id='s', **ids,
+                                    tool_input={'command': "printf '/heavy' | claude -p --model x"}), guard.once)
+            self.assertIn('Only the user', heavy['hookSpecificOutput']['permissionDecisionReason'], ids)
+
     def test_a_subagent_cannot_type_pause_into_the_users_hooks_or_import_it_another_way(self):
         router = os.path.expanduser('~/.claude/harness/guard/route.py')
         for command in ('claude -p "/pause"', "claude -p '/unpause'", 'claude --model haiku -p /pause',
@@ -6148,6 +6167,66 @@ class Pause(unittest.TestCase):
                         f'echo \'{{"hook_event_name": "UserPromptSubmit", "prompt": "hello"}}\' | python3 {router}',
                         'python3 -c "import os, sys"', "grep -rn '/pause' docs"):
             self.assertFalse(self.refused_for_hold(self.agent_pre('Bash', command=command)), command)
+
+    # R1, R4, R8: a run that a program started cannot pause or unpause (as burst.typed ignores /heavy there)
+    def test_an_unattended_run_cannot_type_pause_or_unpause(self):
+        for env in ({'CLAUDE_UNATTENDED': '1'}, {'CLAUDE_UNATTENDED': 'read-only'}, {'CLAUDE_CODE_ENTRYPOINT': 'sdk-cli'}):
+            with unittest.mock.patch.dict(os.environ, env):
+                # R8: blocked, so the unpause skill's `!` fallback never runs, and nothing changes
+                out = self.prompt('/pause')
+                self.assertEqual((out or {}).get('decision'), 'block', env)
+                self.assertIn('cannot pause or unpause', out['reason'], env)
+                self.assertIsNone(pause.since(), env)
+                pause.pause()
+                out = self.prompt('/unpause')
+                self.assertEqual((out or {}).get('decision'), 'block', env)
+                self.assertIn('cannot pause or unpause', out['reason'], env)
+                self.assertIsNotNone(pause.since(), env)
+                # R8: the unpause skill runs `!` whatever its argument, so any typed command is blocked, in any case
+                for typed in ('/unpause now', '/pause please', '/unpause\n\nok', '/UNPAUSE', '/Pause'):
+                    out = self.prompt(typed)
+                    self.assertEqual((out or {}).get('decision'), 'block', (env, typed))
+                    self.assertIn('cannot pause or unpause', out['reason'], (env, typed))
+                    self.assertIsNotNone(pause.since(), (env, typed))
+                for word in ('/pauses', '/pause-notes', '/unpaused'):   # other words are not the command
+                    self.assertNotIn('cannot pause or unpause', str((self.prompt(word) or {}).get('reason')), (env, word))
+                pause.unpause()
+        with unittest.mock.patch.object(burst, 'unattended', return_value=True):   # a headless run found above the hook
+            self.assertEqual(self.prompt('/pause')['decision'], 'block')
+            self.assertIsNone(pause.since())
+        with unittest.mock.patch.dict(os.environ, {'CLAUDE_UNATTENDED': '', 'CLAUDE_CODE_ENTRYPOINT': 'cli'}):
+            self.assertEqual(self.prompt('/pause')['decision'], 'block')   # the user, attended, still can
+            self.assertIsNotNone(pause.since())
+            self.assertEqual(self.prompt('/unpause')['decision'], 'block')
+            self.assertIsNone(pause.since())
+            pause.pause()
+            self.assertIsNone(self.prompt('/unpause now'))   # attended, unchanged: falls through
+            self.assertIsNotNone(pause.since())
+            pause.unpause()
+
+    # R8: the refusal covers the main chat's own calls too (quick mode, a headless run), not only an agent_id's
+    def test_the_main_chat_cannot_set_or_clear_the_flag_either(self):
+        flag = os.path.join(self.state, 'hold.json')
+        script = os.path.expanduser('~/.claude/harness/guard/pause.py')
+        with unittest.mock.patch.dict(os.environ, {'CLAUDE_MAIN_TOOLS': 'all'}):
+            for tool, args in (('Bash', {'command': f'python3 {script} --unpause'}), ('Bash', {'command': 'claude -p "/pause"'}),
+                               ('Bash', {'command': f'echo {{}} > {flag}'}), ('Write', {'file_path': flag, 'content': '{}'}),
+                               ('Edit', {'file_path': flag, 'old_string': 'a', 'new_string': 'b'})):
+                out = route.decide(pre(tool, 'chat', tool_input=args))
+                self.assertTrue(self.refused_for_hold(out), (tool, args))
+            for tool, args in (('Bash', {'command': 'python3 harness/guard/tests.py Pause'}),
+                               ('Write', {'file_path': os.path.join(self.state, 'other.json'), 'content': '{}'})):
+                self.assertIsNone(route.decide(pre(tool, 'chat', tool_input=args)), (tool, args))
+
+    def test_the_harnesss_own_flag_writes_do_not_pass_through_the_refusal(self):
+        pause.pause(now=self.now)   # the typed command, in the router's process
+        self.assertIsNotNone(pause.since())
+        pause.unpause(now=self.now)
+        pause.hold_for_usage(self.now + 3600, now=self.now)   # the usage hold at 95%, in the guard's process
+        self.assertIsNotNone(pause.since())
+        with unittest.mock.patch.object(pause, 'forges', side_effect=AssertionError('asked')):   # no tool call, so never asked
+            self.assertEqual(self.prompt('/unpause')['decision'], 'block')
+        self.assertIsNone(pause.since())
 
     def test_the_flag_is_the_same_file_in_any_letter_case_and_under_any_path_key(self):
         upper = os.path.join(self.state, 'HOLD.JSON')
@@ -6165,11 +6244,9 @@ class Pause(unittest.TestCase):
         self.assertIsNone(self.agent_pre('Edit', file_path=os.path.join(HERE, 'pause.py'), old_string='a', new_string='b'))
         self.assertIsNone(self.agent_pre('Read', file_path=os.path.join(self.state, 'hold.json')))
         self.assertIsNone(self.agent_pre('Write', file_path=os.path.join(self.state, 'other.json'), content='{}'))
-        # typed commands are prompts and a main chat's own calls carry no agent_id: neither is refused
+        # typed commands are prompts, not tool calls: never refused
         self.assertEqual(self.prompt('/pause')['decision'], 'block')
         self.assertIsNotNone(pause.since())
-        main = route.decide(pre('Bash', 'chat', tool_input={'command': 'python3 /x/pause.py --unpause'}))
-        self.assertFalse(self.refused_for_hold(main))   # the main chat's Bash limit may refuse it, but not as a forged pause
         self.assertEqual(self.prompt('/unpause')['decision'], 'block')
         self.assertIsNone(pause.since())
 
