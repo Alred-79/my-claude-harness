@@ -17,3 +17,8 @@ A save copies old text to `docs/work/removed/` and removes finished plans and dr
 - R5: WHEN the save skill and `docs/HARNESS.md` say what a yes does, THEN they say it moves finished plans and dropped specs to `docs/work/removed/` and empties entries there older than 30 days, not that it deletes nothing.
 
 ## Check results
+- R1: passed 2026-12-21, SaveCleanup tests (old, fresh, empty, unreadable and unsearchable entries) and an opus review with recheck that ran tidy_removed on built folders
+- R2: passed 2026-12-21, SaveCleanup link tests (links at docs, docs/work, removed, entries, deep, swapped mid run, linked draft) and the same review
+- R3: passed 2026-12-21, test_the_list_names_each_file_moved_aside_with_why, test_a_save_that_moves_nothing_has_no_such_section, test_a_nested_plan_taken_out_is_finished; review checked was_shown with the section
+- R4: passed 2026-12-21, test_the_saved_line_names_the_files_moved_aside, test_the_saved_line_says_nothing_when_nothing_moved
+- R5: passed 2026-12-21, review read skills/save/SKILL.md:35, docs/HARNESS.md:127,133 and harness/rules/main.md:9; full suite 490 OK
