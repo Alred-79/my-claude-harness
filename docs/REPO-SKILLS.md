@@ -6,7 +6,7 @@ A pack of Claude Code skills for the part of AI work that is actually hard now, 
 
 The models write the code, the analysis, and the answer. What they will not do unprompted is prove any of it is right or admit what they could not check. Each skill here takes one spot where you would otherwise have to take an AI's word for something and replaces the word with grounded, cited evidence, so you can act on the output without getting burned.
 
-Every skill encodes only the delta a frontier model will not produce on its own, most name the well-known skill they improve on, and 10 of the 14 ship eval cases and fixtures. Each case has run once, on 2026-12-19, and no benchmark results are claimed or committed.
+Every skill encodes only the delta a frontier model will not produce on its own, most name the well-known skill they improve on, and 10 of the 17 ship eval cases and fixtures. Each case has run once, on 2026-12-19, and no benchmark results are claimed or committed.
 
 ## What makes them different
 
@@ -88,7 +88,7 @@ Seventeen skills are written for this repo: ten with eval cases, plus `save`, `q
 
 | Source | Skills | Who gets a card |
 |---|---|---|
-| This repo | 14 | 10. `save`, `quick`, `think` and `heavy` run in the main chat |
+| This repo | 17 | 10. `save`, `quick`, `think`, `heavy`, `agentview`, `pause` and `unpause` run in the main chat |
 | [Matt Pocock](https://github.com/mattpocock/skills), copied here | 4 | builders. `prototype` also frontend, `writing-for-agents` also data and writing; `grilling` has no worker card (the `loop-me` skill runs it) |
 | [ECC](https://github.com/affaan-m/ECC), copied here | 1 | `database-migrations` (builders) |
 | [superpowers](https://github.com/obra/superpowers), four skills copied here | 4 | `brainstorming` (main chat), `test-driven-development`, `writing-plans`, `verification-before-completion` |

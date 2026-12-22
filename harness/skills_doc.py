@@ -23,7 +23,7 @@ SOURCE = {
 MAIN_CHAT = {
     'brainstorming': 'Before designing something new. It needs your answers.',
     'save': 'When a topic is settled, changed, dropped or parked, or when you type /save. It shows you a list first.',
-    'quick': 'Only when you type /quick or say "quick question": the main chat does this one prompt itself, without subagents.',
+    'quick': 'Only when you type /quick or say "quick question": the main chat does this one prompt itself, without subagents. Low effort only when /quick starts the prompt.',
     'think': 'Only when you type /think: three different directions at once, compared, one recommended.',
     'agentview': 'Only when you type /agentview: one screen of every running agent, with warnings and what to cut.',
     'pause': 'Only when you type /pause: holds every subagent in every chat at its next tool call and starts no new agent.',

@@ -1,6 +1,6 @@
 # Spec: /pause and /unpause
 
-Status: Agreed (agreed by the user 2026-12-21). Built on branch `agentview`, local, not installed.
+Status: Agreed (agreed by the user 2026-12-21). Built and merged to main with AgentView, not pushed or installed.
 
 ## Why
 The user sometimes needs every agent to stop at once, in every chat, without losing what they have done: to look at what is running, to save usage, or to step away. Stopping each agent by hand loses its context, and Claude Code has no command that holds them all.

@@ -1,6 +1,6 @@
 # Spec: /agentview
 
-Status: Agreed (agreed by the user 2026-12-20). Built on branch `agentview`, local, not installed.
+Status: Agreed (agreed by the user 2026-12-20). Built and merged to main, not pushed or installed. Decision notes: [AgentView and /pause notes](../notes/agentview.md).
 
 ## Why
 The user waits on agents a lot and cannot see what is using the slots, what is wasting tokens, or when work will finish. `/agentview` is one small screen for all of that, across every chat.

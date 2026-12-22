@@ -59,7 +59,7 @@ Start a new Claude Code session to pick up the changes. Both scripts take `--con
 - The installer writes one marked block into your `CLAUDE.md`. Text outside the block is untouched.
 - It sets `autoCompactWindow` to 433000 in `settings.json`, so the main session compacts at about 400k tokens. This replaces a value you already set. Uninstall puts your value back.
 - It adds a status line that shows model and usage, only if you have none.
-- It sets `skillOverrides` to `name-only` for 20 of the skills, so only their names load until a task needs them. An entry of yours for a skill wins. Uninstall removes the ones it added.
+- It sets `skillOverrides` to `name-only` for 23 of the skills, so only their names load until a task needs them. An entry of yours for a skill wins. Uninstall removes the ones it added.
 - The hooks run on every tool call.
 - It installs plugins from their authors' sources over the internet. `--skip-plugins` leaves them out.
 - An agent file of yours with the same name as one of these is moved to the backup folder. Uninstall puts it back.
@@ -138,7 +138,7 @@ After a prompt that used workers or many tool calls, a Stop hook asks for a wrap
 - Workers compact at 100k to 200k tokens depending on the model. One that nears its limit ends with a handoff block, and a fresh worker of the same tier finishes.
 - Work goes to the cheapest worker that can do it. A hook refuses `general-purpose` calls unless the description starts with `Apps:`, which marks a connected app job that runs on Sonnet. It refuses web lookups only from an Opus or Fable main chat, and names the worker to use instead.
 - The installer writes a short card for each installed skill that says when to use it and how it fits with the others. A hook hands each worker its own cards as it starts.
-- `/quick` anywhere in a prompt, or the words "quick question", has the main chat do that prompt itself. `/think` sends three different directions at once and recommends one. `/heavy` lifts the burst limit and the limit of eight at once.
+- `/quick` anywhere in a prompt, or the words "quick question", has the main chat do that prompt itself. Only a `/quick` at the start also sets low effort. The other ways use your normal effort. `/think` sends three different directions at once and recommends one. `/heavy` lifts the burst limit and the limit of eight at once.
 
 ## Workers
 
@@ -167,7 +167,7 @@ The installer also adds `orchestrator` (Opus), a subagent the main chat sends an
 | [3d-ui-optimizer](skills/3d-ui-optimizer/) | 3D and motion UI with the cheapest technique that works |
 | [skill-sourcer](skills/skill-sourcer/) | Find a skill and safety check it before installing |
 | [save](skills/save/) | Shows you what was settled as a short list and records it in the project's files on your yes. The main chat runs it and you can type `/save` too |
-| [quick](skills/quick/) | Type `/quick` in a prompt, or say "quick question", and the main chat does it itself, with no subagents |
+| [quick](skills/quick/) | Type `/quick` in a prompt, or say "quick question", and the main chat does it itself, with no subagents. Low effort only when `/quick` starts the prompt |
 | [think](skills/think/) | Type `/think` before a prompt to get three different directions at once, then one recommendation |
 | [heavy](skills/heavy/) | Type `/heavy` before or during expensive work to lift the fast usage limit and the limit of eight at once until the five hour window resets |
 | [agentview](skills/agentview/) | Type `/agentview` to see every running agent on one screen, with warnings for idle, blocked, going in circles or no real work, estimated finish times and what to cut |
