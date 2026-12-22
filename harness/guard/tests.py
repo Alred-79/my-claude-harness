@@ -3406,7 +3406,7 @@ class Save(ProjectCase):
             self.edit(at, 'docs/PROJECT.md', lambda t: t.replace('Use SQLite', 'Use Postgres'))
             self.ready('1. x')
             why = 'git ignores docs/PROJECT.md' if ignored else 'this is not a git repository'
-            self.assertEqual(self.apply(), f'Saved: Save. Not committed: {why}\n')
+            self.assertEqual(self.apply(), f'Saved: Save. Moved aside: docs/PROJECT.md. Not committed: {why}\n')
             self.assertEqual(self.read(f'docs/work/removed/{os.path.basename(at)}/docs/PROJECT.md'), old)
             self.assertIn('Use Postgres', self.read('docs/PROJECT.md'))
 
@@ -3667,7 +3667,8 @@ class Save(ProjectCase):
         self.edit(at, 'docs/STATE.md', lambda t: t + '- Hire a designer\n')
         shown = self.ready('Decided\n1. Use Redis for queues. Why: fast.\n\nDropped\n2. Charge per seat: denied')
         self.assertEqual(shown.split('\n\n' + project.ADDED)[1], '\n- docs/PROJECT.md: Sell the data. Why: money.'
-                         '\n- docs/PROJECT.md: Charge per seat. Why: simple.\n- docs/STATE.md: Hire a designer')
+                         '\n- docs/PROJECT.md: Charge per seat. Why: simple.\n- docs/STATE.md: Hire a designer'
+                         f'\n\n{project.MOVED}\n- Moved aside: docs/PROJECT.md (old text not in git)')  # the hand edit
 
     def test_a_spec_becomes_agreed_only_with_every_requirement_shown(self):
         self.repo()
@@ -6705,6 +6706,169 @@ class HandoffHook(unittest.TestCase):
         done = subprocess.run([sys.executable, os.path.join(guard_dir, 'guard.py')], input=json.dumps(self.hook()), env=env,
                               capture_output=True, text=True, timeout=30)
         self.assertIn('HANDOFF', done.stdout, done.stderr)
+
+
+class SaveCleanup(ProjectCase):
+    """What a save moves aside, shows and empties (docs/specs/save-cleanup.md)."""
+    OLD = time.time() - 31 * 86400
+
+    def age(self, name, when):
+        path = os.path.join(self.root, name)
+        os.utime(path, (when, when), follow_symlinks=False)
+
+    def old_file(self, name, text='old'):
+        self.put(name, text)
+        self.age(name, self.OLD)
+
+    def outside(self):
+        """A folder outside the project with an old file in it."""
+        out = tempfile.mkdtemp(dir=TMP)
+        mine = os.path.join(out, 'mine.txt')
+        with open(mine, 'w') as f:
+            f.write('keep')
+        os.utime(mine, (self.OLD, self.OLD))
+        return out, mine
+
+    def removed(self, name=''):
+        return os.path.exists(os.path.join(self.root, 'docs/work/removed', name))
+
+    def saved(self):
+        self.repo()
+        self.notes()
+        self.simple()
+        return self.apply()
+
+    def prepare(self):
+        self.repo()
+        self.notes()
+        return self.draft('docs/STATE.md')
+
+    def go(self, at):
+        self.edit(at, 'docs/STATE.md', lambda t: t + '- task\n')
+        self.ready('1. x')
+        return self.apply()
+
+    # ---- R1
+    def test_a_save_empties_entries_older_than_30_days_and_keeps_fresh_ones(self):
+        at = self.prepare()
+        self.old_file('docs/work/removed/old.md')
+        self.put('docs/work/removed/fresh.md', 'new')
+        self.old_file('docs/work/removed/save-old/docs/a.md')
+        self.old_file('docs/work/removed/save-old/docs/b.md')
+        self.old_file('docs/work/removed/mixed/a.md')
+        self.put('docs/work/removed/mixed/b.md', 'fresh inside')  # a fresh file keeps the folder
+        self.old_file('docs/work/removed/mixed/c.md')
+        os.makedirs(os.path.join(self.root, 'docs/work/removed/empty-old'))
+        self.age('docs/work/removed/empty-old', self.OLD)
+        os.makedirs(os.path.join(self.root, 'docs/work/removed/empty-fresh'))
+        self.go(at)
+        for gone in ('old.md', 'save-old', 'empty-old'):
+            self.assertFalse(self.removed(gone), gone)
+        for kept in ('fresh.md', 'mixed/a.md', 'mixed/b.md', 'empty-fresh'):
+            self.assertTrue(self.removed(kept), kept)
+
+    # ---- R2
+    def test_a_symlink_entry_is_unlinked_and_its_target_survives(self):
+        at = self.prepare()
+        out, mine = self.outside()
+        os.makedirs(os.path.join(self.root, 'docs/work/removed'))
+        link = os.path.join(self.root, 'docs/work/removed/link')
+        os.symlink(out, link)
+        self.age('docs/work/removed/link', self.OLD)
+        self.go(at)
+        self.assertFalse(os.path.lexists(link))
+        self.assertTrue(os.path.exists(mine))
+
+    def test_a_symlink_inside_an_old_entry_is_not_followed(self):
+        at = self.prepare()
+        out, mine = self.outside()
+        self.old_file('docs/work/removed/e/a.md')
+        os.symlink(out, os.path.join(self.root, 'docs/work/removed/e/link'))
+        os.utime(os.path.join(self.root, 'docs/work/removed/e/link'), (self.OLD, self.OLD), follow_symlinks=False)
+        self.age('docs/work/removed/e', self.OLD)
+        self.go(at)
+        self.assertFalse(self.removed('e'))
+        self.assertTrue(os.path.exists(mine))
+
+    def test_nothing_is_deleted_when_removed_or_work_is_a_symlink(self):
+        for linked in ('docs/work/removed', 'docs/work', 'docs'):
+            with self.subTest(linked):
+                self.setUp()
+                out, mine = self.outside()
+                os.makedirs(os.path.join(out, 'removed'), exist_ok=True)
+                os.makedirs(os.path.join(out, 'work/removed'), exist_ok=True)
+                olds = [os.path.join(out, n) for n in ('removed/old.md', 'work/removed/old.md')]
+                for old in olds:
+                    with open(old, 'w') as f:
+                        f.write('x')
+                    os.utime(old, (self.OLD, self.OLD))
+                os.makedirs(os.path.dirname(os.path.join(self.root, linked)), exist_ok=True)
+                os.symlink({'docs/work/removed': out + '/removed', 'docs/work': out, 'docs': out + '/..'}[linked],
+                           os.path.join(self.root, linked))
+                project.tidy_removed(self.root)
+                self.assertTrue(all(os.path.exists(o) for o in olds + [mine]))
+
+    def test_an_old_file_outside_docs_work_removed_survives(self):
+        at = self.prepare()
+        for name in ('docs/work/loose.md', 'docs/work/save-x/new/a.md', 'docs/notes/old.md', 'app.py', 'docs/work/removed.md'):
+            self.old_file(name)
+        self.old_file('docs/work/removed/old.md')
+        self.go(at)
+        self.assertFalse(self.removed('old.md'))
+        for name in ('docs/work/loose.md', 'docs/work/save-x/new/a.md', 'docs/notes/old.md', 'app.py', 'docs/work/removed.md'):
+            self.assertTrue(os.path.exists(os.path.join(self.root, name)), name)
+
+    def test_a_cleanup_that_fails_never_fails_the_save(self):
+        at = self.prepare()
+        self.old_file('docs/work/removed/old.md')
+        self.old_file('docs/work/removed/older.md')
+        with unittest.mock.patch.object(os, 'remove', side_effect=OSError('no')), \
+                unittest.mock.patch.object(os, 'unlink', side_effect=OSError('no')):
+            project.tidy_removed(self.root)  # must not raise
+        self.assertTrue(self.removed('old.md'))
+        os.chmod(os.path.join(self.root, 'docs/work/removed'), 0o500)  # nothing can go: a real failure
+        self.addCleanup(os.chmod, os.path.join(self.root, 'docs/work/removed'), 0o700)
+        self.assertIn('Saved', self.go(at))
+
+    # ---- R3, R4
+    def moving(self):
+        """A plan that is finished and a spec that is dropped, both committed."""
+        self.repo()
+        self.notes(spec=SPEC)
+        self.put('docs/plans/export.md', '# Plan\n')
+        self.commit('plan')
+        at = self.draft('docs/STATE.md', 'docs/specs/login.md', 'docs/plans/export.md')
+        self.edit(at, 'docs/plans/export.md', None)
+        self.edit(at, 'docs/specs/login.md', None)
+        return at
+
+    def test_the_list_names_each_file_moved_aside_with_why(self):
+        self.moving()
+        final = self.ready('1. Done: export. Dropped the login')
+        self.assertIn('\n\nMoved to docs/work/removed/, emptied after 30 days:\n- Moved aside: docs/plans/export.md (finished)\n'
+                      '- Moved aside: docs/specs/login.md (dropped)', final)
+        self.assertLessEqual(len(final), project.SHOWN_MAX)
+
+    def test_a_save_that_moves_nothing_has_no_such_section(self):
+        at = self.prepare()
+        self.edit(at, 'docs/STATE.md', lambda t: t + '- task\n')
+        self.assertNotIn('Moved', self.ready('1. x'))
+
+    def test_text_git_would_not_have_is_named_too(self):
+        self.repo()
+        self.notes()
+        self.put('docs/STATE.md', self.read('docs/STATE.md') + '- by hand\n')  # uncommitted
+        at = self.draft('docs/STATE.md')
+        self.edit(at, 'docs/STATE.md', lambda t: t.replace('- by hand\n', '- better\n'))
+        self.assertIn('- Moved aside: docs/STATE.md (old text not in git)', self.ready('1. x'))
+
+    def test_the_saved_line_names_the_files_moved_aside(self):
+        self.moving()
+        self.ready('1. Done: export. Dropped the login')
+        self.assertRegex(self.apply(), r'^Saved: Save \(\w+\)\. Moved aside: docs/plans/export\.md, docs/specs/login\.md\n$')
+
+    def test_the_saved_line_says_nothing_when_nothing_moved(self):
+        self.assertNotIn('Moved', self.saved())
 
 
 if __name__ == '__main__':

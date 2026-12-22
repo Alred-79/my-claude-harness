@@ -22,7 +22,7 @@ A save is a record in the guard's state, outside every repo, so a cloned one can
 docs/work/save-<id>/, which git ignores. Sealing puts their text in the record, and only that text is ever applied, only
 onto the notes it was made from: when they changed since, nothing is written and the list is made again.
 """
-import contextlib, datetime, glob, hashlib, html, json, os, re, secrets, shlex, shutil, subprocess, sys, tempfile, time
+import contextlib, datetime, glob, hashlib, html, json, os, re, secrets, shlex, shutil, stat, subprocess, sys, tempfile, time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
@@ -55,6 +55,8 @@ CREDIT = re.compile(r'\bco-?authored[- ]by\b|\b(?:signed-off|assisted|generated|
                     r'\b(?:generated|written|made|created) (?:with|by) \[?claude\b|\U0001F916', re.I)
 UNRECORDED = 'this project is not recorded; --trust it once the user says the notes here are theirs'
 REMOVED = 'Lines removed or replaced:'
+MOVED = 'Moved to docs/work/removed/, emptied after 30 days:'
+KEEP_DAYS = 30
 ADDED = 'Also saved, not listed above:'
 ITEM = re.compile(r'\s*(?:[-*+]|\d+[.)])\s+')
 JOIN = re.compile(r'\n[ \t]+(?!\s|[-*+] |\d+[.)] )')  # a wrapped line goes on the one before
@@ -355,6 +357,64 @@ def safe(root, name):
         raise No(f'only files in docs/ can be saved, and none in docs/work/ or hidden ones, not {name}')
     no_links(root, name)
     return name
+
+
+def newest(path):
+    """When the newest file under a top level entry was written, by lstat and without following a link; the entry's own
+    time when it holds no file."""
+    st = os.lstat(path)
+    times = []
+    if stat.S_ISDIR(st.st_mode):
+        for here, dirs, files in os.walk(path, followlinks=False):
+            for n in files + [d for d in dirs if os.path.islink(os.path.join(here, d))]:
+                with contextlib.suppress(OSError):
+                    times.append(os.lstat(os.path.join(here, n)).st_mtime)
+    else:
+        times.append(st.st_mtime)
+    return max(times, default=st.st_mtime)
+
+
+def tidy_removed(root):
+    """Save time only: empty the entries of docs/work/removed/ whose newest file is over 30 days old. Touches nothing else,
+    follows no link, does nothing when docs, docs/work or docs/work/removed is a link, and never raises."""
+    try:
+        top = os.path.join(root, 'docs', 'work', 'removed')
+        if any(os.path.islink(os.path.join(root, *p)) for p in (('docs',), ('docs', 'work'), ('docs', 'work', 'removed'))) \
+                or os.path.realpath(top) != os.path.join(os.path.realpath(root), 'docs', 'work', 'removed'):
+            return
+        entries = os.listdir(top)
+    except OSError:
+        return
+    for name in entries:
+        path = os.path.join(top, name)
+        with contextlib.suppress(OSError):
+            if time.time() - newest(path) <= KEEP_DAYS * 86400:
+                continue
+            if os.path.islink(path) or not os.path.isdir(path):
+                os.unlink(path)
+            else:
+                shutil.rmtree(path)
+
+
+def committable(root, names):
+    """(the names git will commit, why the rest are not or None). Without a repository, none."""
+    if git(root, 'rev-parse', '--git-dir')[0]:
+        return [], 'this is not a git repository'
+    ignored = [n for n in names if git(root, 'check-ignore', '-q', '--', n)[0] == 0]
+    return [n for n in names if n not in ignored], f'git ignores {", ".join(ignored)}' if ignored else None
+
+
+def aside(root, old, texts, names):
+    """[(file, why)]: the files a yes copies to docs/work/removed/ first, each with its old text. A file taken out, and a
+    changed one whose old text git would not have."""
+    found = []
+    for name, text in sorted(old.items()):
+        if text not in (None, texts[name]) and (texts[name] is None or name not in names or not in_head(root, name)):
+            why = 'old text not in git'
+            if texts[name] is None:
+                why = {'docs/plans/': 'finished', 'docs/specs/': 'dropped'}.get(os.path.dirname(name) + '/', 'taken out')
+            found.append((name, why))
+    return found
 
 
 def work_folder(root):
@@ -711,7 +771,11 @@ def ready(start, headline):
             warnings = note_check(root, files, removed)
         except Exception as e:  # a warning never stops the save
             warnings = [f'- the note checks did not run: {e}']
+        old = {name: raw(root, name) for name in files}
+        moved = aside(root, old, {name: f['new'] for name, f in files.items()}, committable(root, list(files))[0])
         final = own + (f'\n\n{ADDED}' + ''.join(f'\n- {name}: {d}' for name, d in added) if added else '')
+        if moved:
+            final += f'\n\n{MOVED}' + ''.join(f'\n- Moved aside: {name} ({why})' for name, why in moved)
         if removed:  # already in the notes, so each may be cut to fit
             cut = max(40, min(400, (SHOWN_MAX - len(final) - 40) // len(removed) - max(len(name) for name, _ in removed) - 8))
             final += f'\n\n{REMOVED}' + ''.join(f'\n- {name}: {d if len(d) <= cut else d[:cut].rstrip() + "..."}' for name, d in removed)
@@ -779,12 +843,11 @@ def apply(rec, session=None):
         busy = no_commit(root)
         if busy:
             raise No(busy)
-        ignored = [n for n in texts if git(root, 'check-ignore', '-q', '--', n)[0] == 0]
-        names, why = [n for n in texts if n not in ignored], f'git ignores {", ".join(ignored)}' if ignored else None
+        names, why = committable(root, list(texts))
     work_folder(root)
-    for name, text in old.items():  # what git would not have
-        if text not in (None, texts[name]) and (texts[name] is None or name not in names or not in_head(root, name)):
-            put(root, os.path.join('docs', 'work', 'removed', f'save-{rec["id"]}', name), text)
+    moved = aside(root, old, texts, names)
+    for name, _ in moved:  # what git would not have
+        put(root, os.path.join('docs', 'work', 'removed', f'save-{rec["id"]}', name), old[name])
     try:
         for name, text in texts.items():
             put(root, name, text)
@@ -797,7 +860,10 @@ def apply(rec, session=None):
         raise No(failed)
     where = f' ({git(root, "log", "-n1", "--format=%h", "--", *names)[1]})' if names else ''
     close(rec, True, session)
-    return f'Saved: {rec["headline"]}{where}' + (f'. Not committed: {why}' if why else '')
+    tidy_removed(root)
+    shown = [n for n, _ in moved]
+    return f'Saved: {rec["headline"]}{where}' + (f'. Moved aside: {", ".join(shown[:5])}' + (f' and {len(shown) - 5} more' if len(shown) > 5 else '')
+                                                 if shown else '') + (f'. Not committed: {why}' if why else '')
 
 
 def discard(start):

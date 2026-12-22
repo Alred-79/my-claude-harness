@@ -32,7 +32,7 @@ Start a new `worker-haiku` for each job, or `worker-sonnet` when the save has a 
 
 A save's turn (`/save`, an answer to its list, `/compact yes`, a save worker's return) ends on its own output, with no wrap-up. Show the returned list word for word. Then say: answer `yes`, or by number (`2 yes, drop 6, explain 1`), or type `/compact yes` to save and compact. Background work goes on meanwhile. Show it again, whole, only after answering a question about it, after a compaction, or when a hook says it is waiting.
 
-- **yes**: apply, open calls as recommended. It only records: it starts, deletes, sends and spends nothing.
+- **yes**: apply, open calls as recommended. It moves finished plans and dropped specs to `docs/work/removed/` and empties entries there older than 30 days. It starts, sends and spends nothing.
 - **Single items**: answer questions yourself. For any other answer, send a worker to revise, naming the approved, edited and denied items. With none left open it also applies; otherwise show the new list.
 - **All denied**: discard.
 - **The notes changed since**: nothing was written. Have a worker prepare the same items again and show that list.
