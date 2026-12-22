@@ -11,7 +11,7 @@ Nothing is settled until the user has seen it in a list and said yes. You pick t
 
 Take only what is new since the last save; if nothing is, stop without a word. Skip what PROJECT.md or STATE.md already says.
 
-**The test: can you quote the user choosing it?** Silence, a question, a change of subject or "interesting" accepts nothing, and a yes covers only what it answered.
+**The test: can you quote the user choosing it?** Silence, a question, a change of subject or "interesting" accepts nothing, and a yes covers only what it answered. A save only records, so a command still to run, such as an install or a push, is no entry. If the user has not yet approved it, ask once, never in the same message as a save list.
 
 - **Needs your call**: proposals without that quote, every choice an orchestrator made, open questions, a parked idea worth reviving; each with a recommended option.
 - **Decided**: what, why, what was rejected, the quote. A recorded choice the user changed: `Changed: was X, now Y (why)`. Finished work needs no quote: `Done: <what>`.
@@ -21,7 +21,7 @@ Take only what is new since the last save; if nothing is, stop without a word. S
 
 ## 2. Send one worker
 
-Start a new `worker-haiku` for each job, or `worker-sonnet` when the save has a reversal (a changed choice), a spec change or a `docs/work/` folder to sort: in the background, described as `Save: <headline>`, one at a time. Brief it with:
+Start a new `worker-haiku` for each job, or `worker-sonnet` when the save has a reversal (a changed choice), a spec change or a `docs/work/` folder to sort: in the background, described as `Save: <headline>`, one at a time. Send a prepare only after any orchestrator writing to that project has returned. Brief it with:
 
 - the absolute path of `writing.md` in this skill's folder, and the job: prepare, revise, apply or discard
 - the folder of the project discussed, or the draft folder a session start named
