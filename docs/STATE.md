@@ -10,16 +10,17 @@ Where the work stands; finished work is taken out.
 - specs/usage-hold.md: R1-R8 built and checked (2026-12-21 22:15)
 
 ## Now
-- AgentView, /pause, the quick phrase, medium effort for workers, the 95% usage hold, the handoff hook, the lookup rule, parallel planning and the README are on main, not installed. Save cleanup is built and checked.
+- Main pushed (origin/main 1abc9b4). Gate fix 1873147 committed locally, not pushed. Harness on main, not installed in ~/.claude. Save cleanup built and checked.
 - Trial week: the harness on real work from 2026-12-20, then cut what went unused.
 
 ## Next
-1. Check the README credits sentence ("Superpowers and ECC, and the Trail of Bits plugins"), then push main to GitHub after this save.
+1. Push the gate fix (1873147), then install the harness into ~/.claude with a backup, once the user says yes.
 2. Wrap-up redesign (decided, not built): only while work runs or just finished, only what changed, no empty sections; keep the `Usage:` line as the hook writes it.
 3. Count parallel launches after a week of real use.
 4. Trial week: restart open chats so they load the lock. Still to see: a SessionEnd release and a wake-up after a reset. Watch the real Stop and SubagentStop hook payload shapes (`background_tasks`), still unverified.
 
 ## Open
+- Gate choices in 1873147 (list item 2); leaning keep all three.
 - The usage hold's release is tested in unit tests only, not live after a real reset (2026-12-21).
 - The handoff note's real token counts are not yet seen live (2026-12-21).
 - Merging engineering-worker into worker-sonnet waits for the trial week.
