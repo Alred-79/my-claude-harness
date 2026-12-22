@@ -9,7 +9,7 @@ os.environ['CLAUDE_GUARD_QUEUE'] = os.path.join(TMP, 'queue')
 os.makedirs(os.environ['CLAUDE_GUARD_STATE'])
 os.environ['CLAUDE_GUARD_PS'] = os.devnull   # never the real processes: the burst guard pauses what it finds
 sys.path.insert(0, HERE)
-import usage, guard, burst, route, context, project, wrapup, autosave, lock, agentview, pause
+import usage, guard, burst, route, context, project, wrapup, autosave, lock, agentview, pause, handoff
 
 def data(session, week=10, resets=None):
     r = resets or time.time() + 3600
@@ -6474,6 +6474,198 @@ class UsageHold(unittest.TestCase):
         pause.pause()
         reason = self.spawn_call('q')['hookSpecificOutput']['permissionDecisionReason']
         self.assertIn('paused by you', reason)
+
+
+class HandoffHook(unittest.TestCase):
+    """docs/specs/handoff-hook.md: a subagent near 85% of its window is told once to end with a HANDOFF block."""
+
+    def setUp(self):
+        self.state = own_state(self)
+        self.agents = tempfile.mkdtemp(dir=TMP)
+        p = unittest.mock.patch.object(handoff, 'AGENTS', self.agents)
+        p.start()
+        self.addCleanup(p.stop)
+        self.agent_file('worker-sonnet', 'autoCompactWindow: 100000\n')
+        self.proj = tempfile.mkdtemp(dir=TMP)
+        self.chat = os.path.join(self.proj, 'S1.jsonl')
+        open(self.chat, 'w').close()
+
+    def agent_file(self, name, fields):
+        with open(os.path.join(self.agents, f'{name}.md'), 'w') as f:
+            f.write(f'---\nname: {name}\ndescription: x\nmodel: sonnet\n{fields}---\n\nBody.\nautoCompactWindow: 5\n')
+
+    def own(self, aid='a1', sid='S1'):
+        return os.path.join(self.proj, sid, 'subagents', f'agent-{aid}.jsonl')
+
+    @staticmethod
+    def turn(fresh=0, read=0, made=0, out=0, mid='m'):
+        return json.dumps({'type': 'assistant', 'message': {'id': mid, 'role': 'assistant', 'model': 'claude-sonnet-5-5',
+                           'content': [{'type': 'tool_use', 'id': 't' + mid, 'name': 'Read', 'input': {}}],
+                           'usage': {'input_tokens': fresh, 'cache_read_input_tokens': read,
+                                     'cache_creation_input_tokens': made, 'output_tokens': out}}}) + '\n'
+
+    @staticmethod
+    def result(mid='m', size=10):
+        return json.dumps({'type': 'user', 'message': {'role': 'user', 'content': [
+            {'type': 'tool_result', 'tool_use_id': 't' + mid, 'content': 'x' * size}]}}) + '\n'
+
+    def write(self, *lines, aid='a1'):
+        path = self.own(aid)
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, 'w') as f:
+            f.writelines(lines)
+        return path
+
+    def hook(self, aid='a1', kind='worker-sonnet', transcript=None, **extra):
+        h = dict(hook_event_name='PostToolUse', tool_name='Read', session_id='S1', transcript_path=transcript or self.chat,
+                 agent_id=aid, agent_type=kind, **extra)
+        return {k: v for k, v in h.items() if v is not None}
+
+    def test_r1_told_at_85_percent_of_the_agent_file_window(self):
+        self.write(self.turn(1000, 80000, 3000, 999, 'a'), self.result('a'))
+        self.assertEqual(handoff.note(self.hook()), '')   # 84,999
+        self.write(self.turn(1000, 80000, 3000, 1000, 'a'), self.result('a'))
+        note = handoff.note(self.hook())
+        for word in ('HANDOFF', 'goal', 'done', 'remaining', 'key file paths', 'decisions made', 'next step', '85%'):
+            self.assertIn(word, note)
+
+    def test_r1_counts_the_latest_message_not_the_sum(self):
+        self.write(self.turn(90000, mid='a'), self.result('a'), self.turn(40000, mid='b'), self.turn(40000, mid='b'),
+                   self.result('b'))
+        self.assertEqual(handoff.note(self.hook()), '')
+        self.write(self.turn(40000, mid='a'), self.result('a'), self.turn(1, 86000, mid='b'), self.result('b'))
+        self.assertIn('HANDOFF', handoff.note(self.hook()))
+
+    def test_r1_finds_the_own_transcript_whichever_path_the_hook_names(self):
+        path = self.write(self.turn(90000))
+        self.assertIn('HANDOFF', handoff.note(self.hook(transcript=path)))
+        self.write(self.turn(90000), aid='a2')
+        self.assertIn('HANDOFF', handoff.note(self.hook('a2')))
+
+    def test_r2_once_per_agent(self):
+        self.write(self.turn(90000))
+        self.assertIn('HANDOFF', handoff.note(self.hook()))
+        self.write(self.turn(95000))
+        self.assertEqual(handoff.note(self.hook()), '')
+        self.write(self.turn(90000), aid='a2')
+        self.assertIn('HANDOFF', handoff.note(self.hook('a2')))   # another agent still hears it
+
+    def test_r2_below_the_mark_leaves_no_marker(self):
+        self.write(self.turn(10000))
+        self.assertEqual(handoff.note(self.hook()), '')
+        self.write(self.turn(90000))
+        self.assertIn('HANDOFF', handoff.note(self.hook()))
+
+    def test_r3_main_chat_untouched(self):
+        with open(self.chat, 'w') as f:
+            f.write(self.turn(500000))
+        self.write(self.turn(500000))
+        self.assertEqual(handoff.note(self.hook(aid=None, kind=None)), '')
+        self.assertEqual(handoff.note(self.hook(aid='', kind='worker-sonnet')), '')
+        self.assertEqual(os.listdir(self.state), [])
+
+    def test_r4_fails_open(self):
+        self.write(self.turn(500000))
+        self.agent_file('no-window', 'effort: high\n')
+        self.agent_file('bad-window', 'autoCompactWindow: lots\n')
+        for kind in (None, '', 'nobody', 'no-window', 'bad-window', '../worker-sonnet', 'plugin:worker-sonnet', 7):
+            self.assertEqual(handoff.note(self.hook(kind=kind)), '', kind)
+        self.assertEqual(handoff.note(self.hook('missing')), '')              # no transcript
+        self.write('not json\n{"type": "assistant"\n', aid='junk')
+        self.assertEqual(handoff.note(self.hook('junk')), '')
+        self.assertEqual(handoff.note({'agent_id': 'a1', 'agent_type': 'worker-sonnet'}), '')   # no session, no path
+        with unittest.mock.patch.object(usage, 'STATE', os.path.join(self.state, 'gone', 'x')):
+            self.assertEqual(handoff.note(self.hook()), '')                  # marker cannot be made
+        self.assertIn('HANDOFF', handoff.note(self.hook()))                   # and nothing was used up
+
+    def test_r4_guard_still_answers_when_the_check_breaks(self):
+        self.write(self.turn(90000))
+        with unittest.mock.patch.object(handoff, 'note', side_effect=RuntimeError('boom')), \
+                contextlib.redirect_stderr(io.StringIO()):
+            self.assertIsNone(guard.handoff_note(None, self.hook()))
+
+    def test_r5_reads_only_the_tail(self):
+        path = self.write(self.turn(90000, mid='a'), *[self.result('a', 1000)] * (handoff.CAP // 1000 + 50))
+        self.assertIsNone(handoff.last_context(path))                        # the usage line lies past the cap
+        self.assertEqual(handoff.note(self.hook()), '')
+        with open(path, 'a') as f:
+            f.write(self.turn(70000, 20000, mid='b') + self.result('b', 300000))
+        self.assertEqual(handoff.last_context(path), 90000)
+        reads = []
+        real = open
+        def counting(*a, **k):
+            f = real(*a, **k)
+            return Counted(f, reads)
+        class Counted:
+            def __init__(self, f, log):
+                self.f, self.log = f, log
+            def read(self, n=-1):
+                self.log.append(n)
+                return self.f.read(n)
+            def __getattr__(self, name):
+                return getattr(self.f, name)
+            def __enter__(self):
+                return self
+            def __exit__(self, *a):
+                self.f.close()
+        with unittest.mock.patch('builtins.open', counting):
+            self.assertEqual(handoff.last_context(path), 90000)
+        self.assertTrue(reads and all(0 < n <= handoff.CHUNK for n in reads), reads)
+        self.assertLessEqual(sum(reads), handoff.CAP)
+
+    def test_r5_skips_a_reply_without_usage(self):
+        empty = self.turn(mid='z')   # a synthetic reply with zero usage
+        self.write(self.turn(90000, mid='a'), self.result('a'), empty)
+        self.assertEqual(handoff.last_context(self.own()), 90000)
+
+    def test_r6_agentview_uses_the_same_reader(self):
+        path = self.write(self.turn(5, 7, 11, 13, 'a'), self.result('a'), self.turn(1, 2, 3, 4, 'b'), self.result('b'))
+        info = agentview.parse(path)
+        self.assertEqual(info['context'], handoff.last_context(path))
+        self.assertEqual(info['context'], 10)
+        self.assertEqual(info['tokens'], 5 + 11 + 13 + 1 + 3 + 4)   # spent tokens stay as before, cache reads not counted
+        self.assertIs(agentview.handoff, handoff)
+
+    def run_guard(self, hook, **env):
+        with open(os.path.join(self.state, 'usage.json'), 'w') as f:   # fresh, so guard.py starts no usage probe
+            json.dump(dict(data(10), at=time.time()), f)
+        env = dict({k: v for k, v in os.environ.items() if not k.startswith('CLAUDE')}, CLAUDE_GUARD_STATE=self.state,
+                   CLAUDE_GUARD_PS=os.devnull, CLAUDE_GUARD_AGENTS=self.agents, CLAUDE_CONFIG_DIR=tempfile.mkdtemp(dir=TMP), **env)
+        done = subprocess.run([sys.executable, os.path.join(HERE, 'guard.py')], input=json.dumps(hook), env=env,
+                              capture_output=True, text=True, timeout=30)
+        self.assertEqual(done.stderr, '')
+        return json.loads(done.stdout)['hookSpecificOutput']['additionalContext'] if done.stdout.strip() else ''
+
+    def test_guard_post_tool_use_says_it_once(self):
+        self.write(self.turn(90000))
+        self.assertIn('HANDOFF', self.run_guard(self.hook()))
+        self.assertEqual(self.run_guard(self.hook()), '')
+        self.write(self.turn(90000), aid='a2')
+        self.assertIn('HANDOFF', self.run_guard(self.hook('a2'), CLAUDE_UNATTENDED='1'))   # a queued run's workers too
+        self.write(self.turn(90000), aid='a3')
+        self.assertEqual(self.run_guard(dict(self.hook('a3'), hook_event_name='PreToolUse')), '')
+
+    def test_installed_guard_reads_the_installed_agents(self):
+        cfg = tempfile.mkdtemp(dir=TMP)
+        bin_dir = tempfile.mkdtemp(dir=TMP)
+        with open(os.path.join(bin_dir, 'claude'), 'w') as f:
+            f.write(f'#!{sys.executable}\n')
+        os.chmod(os.path.join(bin_dir, 'claude'), 0o755)
+        env = dict(os.environ, HOME=tempfile.mkdtemp(dir=TMP), PATH=bin_dir + os.pathsep + os.environ['PATH'])
+        done = subprocess.run([sys.executable, os.path.join(ROOT, 'harness', 'install.py'), '--config-dir', cfg, '--skip-plugins'],
+                              env=env, capture_output=True, text=True, timeout=120)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        guard_dir = os.path.join(cfg, 'harness', 'guard')
+        self.assertTrue(os.path.exists(os.path.join(guard_dir, 'handoff.py')))
+        self.assertEqual(handoff.window('worker-sonnet', os.path.join(cfg, 'agents')), 150000)
+        self.write(self.turn(130000))
+        with open(os.path.join(self.state, 'usage.json'), 'w') as f:
+            json.dump(dict(data(10), at=time.time()), f)
+        env = dict({k: v for k, v in os.environ.items() if not k.startswith('CLAUDE')}, CLAUDE_GUARD_STATE=self.state,
+                   CLAUDE_GUARD_PS=os.devnull)
+        done = subprocess.run([sys.executable, os.path.join(guard_dir, 'guard.py')], input=json.dumps(self.hook()), env=env,
+                              capture_output=True, text=True, timeout=30)
+        self.assertIn('HANDOFF', done.stdout, done.stderr)
 
 
 if __name__ == '__main__':

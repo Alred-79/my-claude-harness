@@ -9,7 +9,7 @@ import collections, glob, hashlib, json, os, re, shlex, statistics, sys, time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
-import burst, pause, route, usage
+import burst, handoff, pause, route, usage
 
 PROJECTS = os.path.join(os.environ.get('CLAUDE_CONFIG_DIR') or os.path.expanduser('~/.claude'), 'projects')
 IDLE = 600            # R2: no activity for this long (seconds)
@@ -79,7 +79,7 @@ def text_of(content):
 def parse(path):
     """What one transcript shows: model, tokens, tool calls in order (with their results), times, a closing report."""
     seen, actions, by_id, tokens, model, cwd, last, text_turn = set(), [], {}, 0, '', '', None, False
-    first = None
+    first = context = None
     try:
         f = open(path, 'rb')
     except OSError:
@@ -106,7 +106,8 @@ def parse(path):
                 if message.get('id') not in seen:   # one reply can span several lines
                     seen.add(message.get('id'))
                     u = message.get('usage') or {}
-                    tokens += sum(u.get(k) or 0 for k in ('input_tokens', 'cache_creation_input_tokens', 'output_tokens'))
+                    tokens += handoff.count(u, handoff.SPENT)
+                context = handoff.count(message.get('usage')) or context   # the latest reply's, as the handoff hook reads it
                 blocks = content if isinstance(content, list) else []
                 uses = [b for b in blocks if isinstance(b, dict) and b.get('type') == 'tool_use']
                 for b in uses:
@@ -123,8 +124,8 @@ def parse(path):
                     if isinstance(b, dict) and b.get('type') == 'tool_result' and b.get('tool_use_id') in by_id:
                         action = by_id[b['tool_use_id']]
                         action['result'], action['error'] = text_of(b.get('content')), bool(b.get('is_error'))
-    return {'model': model, 'tokens': tokens, 'actions': actions, 'cwd': cwd, 'first': first, 'last': last,
-            'closing': text_turn}
+    return {'model': model, 'tokens': tokens, 'context': context, 'actions': actions, 'cwd': cwd, 'first': first,
+            'last': last, 'closing': text_turn}
 
 
 def plain_read(command):

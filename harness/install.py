@@ -36,7 +36,7 @@ OLD_WINDOW = 400000  # what versions set that did not record it in the manifest
 # /quick (or the words "quick question"), /think, /heavy, /agentview, /pause and /unpause are only ever typed by the user, so they need no card. grilling interviews the user (the
 # installed loop-me runs it), so no worker gets it either.
 MAIN_SKILLS = {'save', 'brainstorming', 'grilling'}
-GUARD_FILES = ['guard.py', 'burst.py', 'route.py', 'context.py', 'project.py', 'wrapup.py', 'autosave.py', 'usage.py', 'statusline.py', 'lock.py', 'agentview.py', 'pause.py', 'cq', 'tests.py']
+GUARD_FILES = ['guard.py', 'burst.py', 'route.py', 'context.py', 'project.py', 'wrapup.py', 'autosave.py', 'usage.py', 'statusline.py', 'lock.py', 'agentview.py', 'handoff.py', 'pause.py', 'cq', 'tests.py']
 RULE_FILES = ['shared.md', 'main.md', 'routing.md', 'subagent.md']
 # Left by earlier versions: one rules file, the main rules' old name, the orchestrator launcher,
 # the skill cards as one file.

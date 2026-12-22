@@ -8,11 +8,12 @@ Once the limits it was told about have reset, a chat or subagent hears so (reset
 Unattended queue runs (CLAUDE_UNATTENDED=1): wrap up at SOFT, stop at UNATTENDED_STOP.
 Turn off for one 5-hour window: touch <this folder>/state/reserve-off
 burst.py, called from here, stops background work that uses the window too fast.
+handoff.py, called from here on PostToolUse, tells a subagent near the end of its window to hand off.
 """
 import json, os, re, sys, time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-import burst, usage
+import burst, handoff, usage
 
 SOFT = {'session': 90, 'week': 95}
 HARD = {'session': 95, 'week': 98}
@@ -336,6 +337,15 @@ def add_context(out, event, text):
     return out
 
 
+def handoff_note(out, hook):
+    """`out` with the note that tells a subagent near its window to hand off, said once (handoff.py). Fails open."""
+    try:
+        return add_context(out, 'PostToolUse', handoff.note(hook))
+    except Exception as e:
+        print(f'handoff note: {e}', file=sys.stderr)
+        return out
+
+
 def main():
     if os.environ.get('CLAUDE_GUARD_PROBE'):
         return
@@ -349,6 +359,8 @@ def main():
             out = burst.gate(hook, once)
         except Exception as e:
             print(f'burst guard: {e}', file=sys.stderr)
+        if hook.get('hook_event_name') == 'PostToolUse' and hook.get('agent_id'):   # queued runs' workers too
+            out = handoff_note(out, hook)
         if hook.get('hook_event_name') == 'PostToolUse' and not unattended:
             try:
                 out = add_context(out, 'PostToolUse', reset_note(hook))
