@@ -7,6 +7,7 @@ The rules the installed harness adds live in `harness/rules/`; edit them there, 
 
 - Never add your agent name or a Co-Authored-By line to a commit or PR.
 - Run any prose meant for people (README, docs, posts) through the `humanizer` skill before it ships.
+- Never commit an email address, a `/Users/<name>` or `/home/<name>` path, tokens, memory files, or personal or employer content. Grep the whole diff for these before each commit.
 - Third-party plugins are installed from their own sources by `harness/plugins.json`. A single third-party skill may be copied into `skills/third-party/<name>/` only if its licence allows it; keep its LICENSE, and record the source commit in `skills/third-party/README.md`. Edit it only where it would not work in this harness, and list each edit there.
 - A claim in a README, spec or SKILL.md must match what the repo backs. Do not state results that were not measured. Log fixes in `docs/ACCURACY.md`.
 - Editing a skill or agent prompt gets one adversarial review round. Fix only what would make it take a wrong action.

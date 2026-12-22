@@ -180,7 +180,7 @@ Also installed.
 
 ## Requirements and limits
 
-- This is one author's setup. It is new and has not been measured against plain Claude Code. Claims that were corrected are logged in [docs/ACCURACY.md](docs/ACCURACY.md).
+- Claims that were corrected are logged in [docs/ACCURACY.md](docs/ACCURACY.md).
 - Python 3 and the `claude` CLI on your PATH. Without the CLI, plugins are skipped and their skills get no card.
 - The save and compact hooks were tried on Claude Code 2.1.346 and 2.1.353. No minimum version is claimed.
 - The queue scheduler ships as a macOS launchd job, and notifications use `osascript`. On macOS the installer prints the `launchctl` command but does not load the scheduler, so you copy the plist and run it yourself. On other systems the installer prints a cron line that runs `cq tick` every 5 minutes. Notifications are skipped there. The repo documents no other Linux or Windows steps.
