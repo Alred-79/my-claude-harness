@@ -23,7 +23,7 @@ The main chat talks with you and decides. Workers do the work in the background,
 | Decisions lost at compaction or across chats | `/save` shows what was settled, changed or dropped and records it on your yes. `/compact yes` saves, then compacts. |
 | Specs that drift from the work | Specs are Draft or Agreed, with numbered requirements and a progress line. Changing a requirement reopens the work it touched. |
 
-It ships 17 skills of its own, 9 from Matt Pocock's skills, Superpowers and Everything Claude Code (ECC), and the Trail of Bits plugins. It leaves out the parts Claude Code now does itself.
+It ships 17 skills of its own and copies 9 from Matt Pocock's skills, Superpowers and Everything Claude Code (ECC). It also installs plugins from Trail of Bits and Anthropic. It leaves out the parts Claude Code now does itself.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/assets/flow-dark.svg">
