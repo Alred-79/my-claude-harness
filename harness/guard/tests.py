@@ -4150,7 +4150,7 @@ class Wrapup(unittest.TestCase):
         running = [{'type': 'local_agent', 'status': 'running'}]
         out = self.stop([self.PROMPT, self.calls('Agent')], session_id='r1', background_tasks=running)
         self.assertEqual(out['decision'], 'block')
-        self.assertIn('replaces the earlier ones', out['reason'])  # the format, read from rules/main.md
+        self.assertIn('only what changed', out['reason'])  # the format, read from rules/main.md
         self.assertIn('in flight', out['reason'])
         self.assertIsNone(self.stop([self.PROMPT, self.calls('Agent')], session_id='r1', background_tasks=running,
                                     stop_hook_active=True))
@@ -4159,33 +4159,128 @@ class Wrapup(unittest.TestCase):
         self.assertNotIn('in flight', self.stop([self.PROMPT, self.calls('Agent')], session_id='r1')['reason'])
         self.assertIsNotNone(self.stop([self.PROMPT, self.calls('Agent')], background_tasks=[{'type': 'shell', 'command': 'npm run dev'}]))
 
-    def test_wrapup_is_cumulative_across_handbacks_and_clears_the_open_run(self):
-        def prompt(uuid, text):
-            return dict(self.PROMPT, uuid=uuid, message={'content': [{'type': 'text', 'text': text}]})
-        typed = {'type': 'attachment', 'attachment': {'type': 'queued_command', 'prompt': 'and also C',
-                                                      'commandMode': 'prompt', 'origin': {'kind': 'human'}}}
-        reply = {'type': 'assistant', 'message': {'content': [{'type': 'text', 'text': 'B answer'}]}}
-        running = [{'type': 'local_agent', 'status': 'running'}]
-        state = lambda: [f for f in os.listdir(wrapup.STATE) if f.startswith('wrapup-')]
-        log = [prompt('a', 'start the long job'), self.calls('Agent')]
-        first = self.stop(log, session_id='s1', background_tasks=running)
-        self.assertEqual(first['decision'], 'block')
-        self.assertNotIn('Cover each', first['reason'])   # one request: nothing to list
-        self.assertEqual(len(state()), 1)                 # run stays open while work is in flight
-        log += [prompt('b', 'quick question'), reply]
-        second = self.stop(log, session_id='s1', background_tasks=running)['reason']
-        self.assertIn('start the long job', second)       # cumulative: includes the earlier prompt
-        self.assertIn('quick question', second)
-        log += [self.REPORT, typed, self.calls('Read')]   # a handback turn, nothing running now
-        reason = self.stop(log, session_id='s1')['reason']
-        for text in ('start the long job', 'quick question', 'and also C'):
+    RUNNING = [{'type': 'local_agent', 'status': 'running'}]
+    REPLY = {'type': 'assistant', 'message': {'content': [{'type': 'text', 'text': 'B answer'}]}}
+
+    def prompt(self, uuid, text):
+        return dict(self.PROMPT, uuid=uuid, message={'content': [{'type': 'text', 'text': text}]})
+
+    def open_log(self, session):
+        """A run left open by a stop with work in flight."""
+        log = [self.prompt('a', 'start the long job'), self.calls('Agent')]
+        self.assertIsNotNone(self.stop(log, session_id=session, background_tasks=self.RUNNING))
+        return log
+
+    def open_runs(self, session):
+        return [f for f in os.listdir(wrapup.STATE) if f == f'wrapup-{session}']
+
+    def test_a_chat_turn_with_no_work_running_or_just_finished_gets_no_wrapup(self):
+        log = self.open_log('c1') + [self.prompt('b', 'quick question'), self.REPLY]
+        self.assertIsNotNone(self.stop(log, session_id='c1', background_tasks=self.RUNNING))  # work still runs
+        self.assertIsNone(self.stop(log, session_id='c1'))  # the work ended in no turn of this chat
+        self.assertEqual(self.open_runs('c1'), [])
+        log = self.open_log('c2') + [self.prompt('b', 'what is in it?'), self.calls('Read'), self.REPLY]
+        self.assertIsNone(self.stop(log, session_id='c2'))
+
+    def test_asks_on_the_turn_a_run_finishes(self):
+        log = self.open_log('f1') + [self.prompt('b', 'quick question'), self.REPLY, self.REPORT, self.calls('Read')]
+        self.assertIsNotNone(self.stop(log, session_id='f1'))
+        self.assertEqual(self.open_runs('f1'), [])
+        mid = {'type': 'attachment', 'attachment': {'type': 'queued_command', 'prompt': '<task-notification>',
+                                                    'commandMode': 'task-notification'}}
+        log = self.open_log('f2') + [self.prompt('b', 'and?'), self.calls('Read'), mid, self.REPLY]
+        self.assertIsNotNone(self.stop(log, session_id='f2'))  # the report arrived while the chat was busy
+
+    def test_the_request_asks_only_for_what_changed(self):
+        log = self.open_log('d1') + [self.prompt('b', 'quick question'), self.REPLY]
+        reason = self.stop(log, session_id='d1', background_tasks=self.RUNNING)['reason']
+        for text in ('start the long job', 'quick question', 'Cover each', 'whole run'):
+            self.assertNotIn(text, reason)
+        for text in ('only what changed since', 'left out when empty', 'no colons', '`Usage:` line'):
             self.assertIn(text, reason)
-        self.assertEqual(state(), [])                     # cleared once nothing is running
-        log += [reply]
-        self.assertIsNone(self.stop(log, session_id='s1', stop_hook_active=True))
-        log += [prompt('c', 'thanks'), reply]   # quick chat after the wrap-up
-        self.assertIsNone(self.stop(log, session_id='s1'))
-        self.assertEqual(state(), [])
+
+    MID = {'type': 'attachment', 'attachment': {'type': 'queued_command', 'commandMode': 'task-notification',
+                                                'prompt': '<task-notification>'}}
+    WRAPPED = {'type': 'assistant', 'message': {'content': [{'type': 'text', 'text': '## Wrap-up\nok'}]}}
+
+    def handback(self, agent='a1'):
+        """A subagent's final report, in the shape Claude Code logs it."""
+        return {'type': 'user', 'isMeta': True, 'isSidechain': False,
+                'origin': {'kind': 'peer', 'from': agent, 'senderTaskId': agent, 'name': 'worker-sonnet', 'handback': True},
+                'message': {'role': 'user', 'content': 'Another Claude session sent a message:\n'
+                            f'<agent-message from="{agent}">\n[Subagent hand-back] report'}}
+
+    def spawned(self, what, agent='a1'):
+        return {'type': 'user', 'toolUseResult': {'agentId': agent, 'description': what, 'isAsync': True},
+                'message': {'content': [{'type': 'tool_result'}]}}
+
+    def test_a_report_that_arrives_mid_turn_after_a_wrapup_asks_again(self):
+        built = [self.PROMPT, self.calls('Agent'), self.REPORT, self.WRAPPED]
+        self.assertIsNotNone(self.stop(built + [self.MID, self.REPLY]))
+        save = dict(self.MID, attachment=dict(self.MID['attachment'],
+                    prompt='<task-notification>\n<summary>Agent "Save: x" finished</summary>'))
+        self.assertIsNone(self.stop(built + [save, self.REPLY]))
+        self.assertIsNone(self.stop([self.PROMPT, self.calls('Agent'), self.prompt('b', 'and?'), save, self.REPLY]))
+
+    def test_a_subagent_hand_back_counts_as_work_finishing(self):
+        log = [self.PROMPT, self.calls('Agent'), self.spawned('Build it'), self.REPLY]
+        self.assertIsNotNone(self.stop(log + [self.WRAPPED, self.handback(), self.REPLY]))
+        saved = [self.PROMPT, self.calls('Agent'), self.REPORT, self.WRAPPED, self.spawned('Save: x', 's1')]
+        self.assertIsNone(self.stop(saved + [self.handback('s1'), self.REPLY]))
+        running = [self.PROMPT, self.calls('Agent'), self.spawned('Save: x', 's1')]  # no wrap-up yet
+        self.assertIsNone(self.stop(running + [self.handback('s1'), self.REPLY], background_tasks=self.RUNNING))
+        mid = {'type': 'attachment', 'attachment': {'type': 'queued_command', 'commandMode': 'prompt', 'isMeta': True,
+                                                    'origin': self.handback()['origin'], 'prompt': 'report'}}
+        self.assertIsNotNone(self.stop(log + [self.WRAPPED, mid, self.REPLY]))
+
+    def test_a_worker_that_is_no_save_does_not_make_later_turns_saves(self):
+        built = [self.PROMPT, self.calls('Agent'), self.spawned('Build it'), self.REPLY]
+        self.assertIsNotNone(self.stop(built + [self.REPORT, self.REPLY]))
+        log = self.open_log('n1') + [self.spawned('Build it'), self.prompt('b', 'and?'), self.MID, self.REPLY]
+        self.assertIsNotNone(self.stop(log, session_id='n1', background_tasks=self.RUNNING))
+
+    def test_a_task_notification_after_the_hand_back_of_its_agent_is_not_new_work(self):
+        note = ('<task-notification>\n<task-id>a1</task-id>\n<summary>Agent "Build it" finished</summary>\n'
+                '<result>This agent\'s report was delivered to you as a message.</result>')
+        own = dict(self.REPORT, message={'content': note})
+        mid = dict(self.MID, attachment=dict(self.MID['attachment'], prompt=note))
+        for turn, session in (([own], 'n2'), ([self.prompt('b', 'and?'), mid], 'n3')):
+            spawn = self.open_log(session) + [self.spawned('Build it')]  # held open, so a mid-turn report is in the run
+            for before, check in (([self.handback()], self.assertIsNone), ([], self.assertIsNotNone)):
+                check(self.stop(spawn + before + [self.WRAPPED] + turn + [self.REPLY], session_id=session,
+                                background_tasks=self.RUNNING))
+
+    def test_later_news_from_an_agent_that_handed_back_is_new_work(self):
+        note = '<task-notification>\n<task-id>a1</task-id>\n<summary>Agent "Build it" failed</summary>'
+        own = dict(self.REPORT, message={'content': note})
+        mid = dict(self.MID, attachment=dict(self.MID['attachment'], prompt=note))
+        for turn, session in (([own], 'n4'), ([self.prompt('b', 'and?'), mid], 'n5')):
+            log = self.open_log(session) + [self.spawned('Build it'), self.handback(), self.WRAPPED]
+            self.assertIsNotNone(self.stop(log + turn + [self.REPLY], session_id=session,
+                                           background_tasks=self.RUNNING), session)
+
+    NO_IDS = ({}, {'agentId': None}, {'agentId': ''})
+
+    def test_a_save_with_no_id_does_not_claim_a_hand_back_with_no_id(self):
+        for ids in self.NO_IDS:
+            save = {'type': 'user', 'toolUseResult': dict(ids, description='Save: x'),
+                    'message': {'content': [{'type': 'tool_result'}]}}
+            back = self.handback()
+            back['origin'].pop('senderTaskId')
+            if ids:
+                back['origin']['senderTaskId'] = ids['agentId']
+            log = [self.PROMPT, self.calls('Agent'), self.REPORT, self.WRAPPED, save, back, self.REPLY]
+            self.assertIsNotNone(self.stop(log), ids)
+
+    def test_a_turn_does_not_inherit_the_work_of_the_turn_before(self):
+        save_note = dict(self.REPORT, message={'content': '<task-notification>\n<summary>Agent "Save: x" finished</summary>'})
+        done = [self.PROMPT, self.calls('Agent'), self.REPORT, self.REPLY]
+        self.assertIsNone(self.stop(done + [save_note, self.REPLY]))
+        self.assertIsNone(self.stop(done + [self.spawned('Save: x', 's1'), self.handback('s1'), self.REPLY]))
+        other = dict(self.handback(), origin={'kind': 'peer', 'from': 'z'})  # another session's message, no report
+        self.assertIsNone(self.stop(done + [other, self.REPLY]))
+        eight = self.calls(*['Bash'] * 8)
+        self.assertIsNone(self.stop([self.PROMPT, eight, other, eight]))
 
     def test_only_real_servers_are_ignored(self):
         def busy(command):

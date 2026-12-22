@@ -121,7 +121,7 @@ Most skills load by name only, and each worker is handed short cards that say wh
 
 ### Wrap up on long runs
 
-After a prompt that used workers or many tool calls, a Stop hook asks for a wrap up at every turn end, even while work is still running. Each one replaces the last and covers the run so far. It says what you asked, the latest result, what is still running and what needs you. You only need to read the latest. The hook is [`guard/wrapup.py`](harness/guard/wrapup.py) and the format is in [harness/rules/main.md](harness/rules/main.md).
+After a prompt that used workers or many tool calls, a Stop hook asks for a wrap up only while work still runs or when the run finished in that turn. A plain chat turn with nothing running and nothing just finished gets none, and a save's turn ends on its own output. Each one shows only what changed since your last message, leaves out empty sections and keeps the `Usage:` line as the hook writes it. The hook is [`guard/wrapup.py`](harness/guard/wrapup.py) and the format is in [harness/rules/main.md](harness/rules/main.md).
 
 ### Other details
 
