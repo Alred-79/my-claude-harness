@@ -10,21 +10,12 @@
 
 The main chat talks with you and decides. Workers do the work in the background, and a fresh reviewer checks it before you hear it's done.
 
-```mermaid
-flowchart LR
-  You --> Main[Main chat<br/>talks and decides]
-  Main --> Orch[Orchestrator<br/>plans the steps]
-  Orch --> Workers[Workers<br/>cheapest model that fits]
-  Workers --> Review[Fresh reviewer]
-  Review --> Main
-```
-
 | Problem | What the harness does |
 |---|---|
 | A chat fills up with file reads and loses the thread | The main chat only talks. Workers read files and send back short reports. Say "quick question" or type `/quick` to let it work directly for one turn. |
 | Work called done that nobody checked | A fresh reviewer checks it, two for important work. Up to two more rounds look only at what changed. |
 | Running out of your 5 hour window | New agents stop at 90%. At 95% running agents are held too, and everything picks up a few minutes after the reset. |
-| A burst that burns 30% of the window in 30 minutes | New background work is refused until you type `/heavy`. At most 8 agents and test runs run at once across all chats. |
+| A burst that burns 30% of the window in 30 minutes | New background work is refused until you type `/heavy`. At most 8 agents and background runs run at once across all chats. |
 | Two chats editing the same repo | A lock stops the second chat's edits while the first is working, and `/save` never overwrites notes another chat changed. |
 | Long chats and long tasks | A worker near its limit is told to hand off to a fresh one. The main chat compacts at 400k tokens, with a save reminder before it does. |
 | You can't see what agents are doing | `/agentview` lists every agent in every chat with a finish estimate. It warns when one is idle, blocked or going in circles. |
@@ -32,7 +23,7 @@ flowchart LR
 | Decisions lost at compaction or across chats | `/save` shows what was settled, changed or dropped and records it on your yes. `/compact yes` saves, then compacts. |
 | Specs that drift from the work | Specs are Draft or Agreed, with numbered requirements and a progress line. Changing a requirement reopens the work it touched. |
 
-It ships 17 skills of its own, 9 from Matt Pocock's skills, Superpowers and ECC, and the Trail of Bits plugins. It leaves out the parts Claude Code now does itself.
+It ships 17 skills of its own, 9 from Matt Pocock's skills, Superpowers and Everything Claude Code (ECC), and the Trail of Bits plugins. It leaves out the parts Claude Code now does itself.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/assets/flow-dark.svg">
