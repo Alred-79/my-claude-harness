@@ -32,7 +32,7 @@ flowchart LR
 | Decisions lost at compaction or across chats | `/save` shows what was settled, changed or dropped and records it on your yes. `/compact yes` saves, then compacts. |
 | Specs that drift from the work | Specs are Draft or Agreed, with numbered requirements and a progress line. Changing a requirement reopens the work it touched. |
 
-It ships 17 skills of its own and 9 from Matt Pocock's skills, Superpowers and Trail of Bits. It leaves out the parts Claude Code now does itself.
+It ships 17 skills of its own, 9 from Matt Pocock's skills, Superpowers and ECC, and the Trail of Bits plugins. It leaves out the parts Claude Code now does itself.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/assets/flow-dark.svg">
@@ -102,7 +102,7 @@ The save reminder runs on the main session's size. [`guard/autosave.py`](harness
 
 ### Usage guard, burst guard and resume after a reset
 
-The guard keeps the last 10% of your five hour window. At 90% of the window or 95% of the week it blocks new workers and asks the chat for a handoff note. A second check, the burst guard, catches fast use. If 30% of the five hour window goes within 30 minutes (40% when the Fable model is in use), it blocks new workers, background `claude -p` runs and queued jobs, and pauses running `claude -p` runs. A ninth subagent or run at once needs your yes. Anything running past 30 minutes is reported to you once. `/heavy` lifts the burst block and the limit of eight until the window resets.
+The guard keeps the last 10% of your five hour window. At 95% it also holds running subagents until a few minutes after the reset, and you can type /unpause to let them go. At 90% of the window or 95% of the week it blocks new workers and asks the chat for a handoff note. A second check, the burst guard, catches fast use. If 30% of the five hour window goes within 30 minutes (40% when the Fable model is in use), it blocks new workers, background `claude -p` runs and queued jobs, and pauses running `claude -p` runs. A ninth subagent or run at once needs your yes. Anything running past 30 minutes is reported to you once. `/heavy` lifts the burst block and the limit of eight until the window resets.
 
 After a limit, the chat is told to set one wake up for 3 minutes after the reset. The wake up fires only while that chat stays open. When the guard stops a chat at 95% of the five hour window or 98% of the week, it also queues a job that can't write files and carries on from the chat's handoff note. Your next message in that chat cancels the job. The queued job needs the scheduler to be running. See [Requirements and limits](#requirements-and-limits).
 
