@@ -4926,6 +4926,147 @@ class PushGuard(unittest.TestCase):
         with unittest.mock.patch.object(pushguard.subprocess, 'run', side_effect=subprocess.TimeoutExpired('ssh', 1)):
             self.assertFalse(pushguard.on_github('gh-work:o/r'))
 
+    def script(self, name):
+        """An executable that only writes a marker file, and the marker's path."""
+        path, marker = os.path.join(self.base, name), os.path.join(self.base, name + '.ran')
+        with open(path, 'w') as f:
+            f.write(f'#!/bin/sh\ntouch "{marker}"\nexit 1\n')
+        os.chmod(path, 0o755)
+        return path, marker
+
+    def test_h1_the_repo_config_runs_no_fsmonitor_or_hook(self):
+        self.commit(author=self.BAD)
+        fsmonitor, first = self.script('fsmonitor')
+        _, second = self.script('reference-transaction')
+        self.git('config', 'core.fsmonitor', fsmonitor)
+        self.git('config', 'core.hooksPath', self.base)
+        for marker in (first, second):
+            if os.path.exists(marker):
+                os.remove(marker)
+        self.refused('git push origin main')
+        self.assertFalse(os.path.exists(first))
+        self.assertFalse(os.path.exists(second))
+
+    def test_h1_a_promisor_remote_is_not_lazily_fetched(self):
+        self.commit()
+        program, marker = self.script('uploadpack')
+        self.git('config', 'core.repositoryformatversion', '1')
+        self.git('config', 'extensions.partialClone', 'evil')
+        self.git('config', 'remote.evil.url', self.bare)
+        self.git('config', 'remote.evil.promisor', 'true')
+        self.git('config', 'remote.evil.uploadpack', program)
+        with open(os.path.join(self.repo, '.git', 'refs', 'heads', 'gone'), 'w') as f:
+            f.write('1' * 40 + '\n')
+        for command in ('git push origin gone', 'git push --all origin'):
+            self.push(command)
+        self.assertFalse(os.path.exists(marker))
+
+    def test_h1_every_git_call_is_hardened(self):
+        self.commit(author=self.BAD)
+        self.git('tag', '-a', '-m', 't', 'v1')
+        real, calls = subprocess.run, []
+
+        def record(argv, **kw):
+            calls.append((argv, kw.get('env')))
+            return real(argv, **kw)
+
+        with unittest.mock.patch.object(pushguard.subprocess, 'run', record):
+            self.push('git commit -m x && git push --follow-tags origin main')
+        self.assertTrue(calls)
+        for argv, env in calls:
+            self.assertEqual(argv[0], 'git')
+            for setting in ('core.fsmonitor=false', 'core.sshCommand=false', 'core.hooksPath=/dev/null',
+                            'log.showSignature=false', 'safe.bareRepository=explicit'):
+                self.assertIn(setting, argv)
+            self.assertEqual([env.get(k) for k in ('GIT_NO_LAZY_FETCH', 'GIT_ALLOW_PROTOCOL', 'GIT_TERMINAL_PROMPT',
+                                                   'GIT_OPTIONAL_LOCKS')], ['1', '', '0', '0'])
+
+    def test_h1_bare_repos_are_still_read(self):
+        self.commit(author=self.BAD)
+        self.git('push', '-q', 'origin', 'main')  # pushurl is the local bare repo
+        other = os.path.join(self.base, 'other')
+        self.git('init', '-q', '-b', 'main', other, cwd=self.base)
+        self.git('remote', 'add', 'origin', self.URL, cwd=other)
+        self.git('commit', '-q', '--allow-empty', '-m', 'o', cwd=other,
+                 GIT_AUTHOR_EMAIL=self.GOOD, GIT_COMMITTER_EMAIL=self.GOOD)
+        self.no_env_ident(self.GOOD)
+        self.git('config', 'user.email', self.GOOD, cwd=other)
+        self.refused(f'git pull "{self.bare}" main && git push', cwd=other)
+        self.git('remote', 'add', 'origin', self.URL, cwd=self.bare)
+        self.refused('git push origin main', cwd=self.bare)
+        self.refused(f'git -C "{self.bare}" push origin main', cwd=self.base)
+
+    def two_branches(self):
+        """A clean, checked out main and a branch `side` with one bad commit, nothing pushed."""
+        self.commit()
+        self.git('checkout', '-q', '-b', 'side')
+        self.commit(author=self.BAD)
+        self.git('checkout', '-q', 'main')
+
+    def test_h2_matching_glob_and_mirror_refspecs(self):
+        self.two_branches()
+        for command in ('git push origin :', 'git push origin +:', "git push origin 'refs/heads/*:refs/heads/*'",
+                        "git push origin '+refs/heads/s*'", 'git push --mirror origin'):
+            self.refused(command)
+        self.git('checkout', '-q', 'side')
+        self.allowed("git push origin 'refs/heads/m*:refs/heads/m*'")  # no fall back to HEAD
+        self.git('checkout', '-q', 'main')
+        self.git('update-ref', 'refs/other/x', 'side')
+        self.git('branch', '-q', '-D', 'side')
+        self.refused('git push --mirror origin')  # every ref, not only branches and tags
+
+    def test_h2_configured_push_refspecs_and_mirror(self):
+        self.two_branches()
+        self.allowed('git push')
+        self.git('config', 'remote.origin.push', 'refs/heads/side:refs/heads/side')
+        self.refused('git push')
+        self.refused('git push origin')
+        self.allowed('git push origin main')
+        self.git('config', '--unset', 'remote.origin.push')
+        self.git('config', 'remote.origin.mirror', 'true')
+        self.refused('git push')
+
+    def test_h3_an_unterminated_heredoc_hides_nothing(self):
+        self.commit(author=self.BAD)
+        for command in ('echo $((1<<n))\ngit push', 'cat <<E\ntext\ngit push origin main',
+                        'cat <<A <<B\nA\ngit push'):
+            self.refused(command)
+        self.allowed("cat <<'E'\ngit push\nE")
+
+    def tag(self, name, email, at='HEAD'):
+        self.git('tag', '-a', '-m', 't', name, at, GIT_COMMITTER_EMAIL=email)
+
+    def test_h4_the_tagger_of_a_sent_tag(self):
+        self.commit()
+        self.git('update-ref', 'refs/remotes/origin/main', 'HEAD')
+        self.tag('v1', self.BAD)
+        self.tag('ok', self.GOOD)
+        self.git('tag', 'light')
+        for command in ('git push origin v1', 'git push origin refs/tags/v1', 'git push origin tag v1',
+                        'git push origin v1:refs/tags/other', "git push origin 'refs/tags/*:refs/tags/*'",
+                        'git push --tags origin', 'git push --follow-tags origin main', 'git push --follow-tags',
+                        'git push --mirror origin'):
+            reason = self.push(command)
+            self.assertIsNotNone(reason, command)
+            self.assertIn('1 outgoing tag', reason, command)
+            self.assertNotIn(self.BAD, reason)
+        self.allowed('git push', 'git push origin main', 'git push origin ok light')
+        self.git('config', 'push.followTags', 'true')
+        self.assertIn('1 outgoing tag', self.push('git push'))
+
+    def test_h4_follow_tags_leaves_out_a_tag_it_would_not_send(self):
+        self.two_branches()
+        self.git('update-ref', 'refs/remotes/origin/main', 'HEAD')
+        self.tag('v1', self.BAD, at='side')
+        self.allowed('git push --follow-tags origin main')
+
+    def test_h5_git_dir_from_a_prefix_or_export(self):
+        self.commit(author=self.BAD)
+        where = f'GIT_DIR="{self.repo}/.git"'
+        for command in (f'{where} git push', f'export {where}; git push origin main',
+                        f'{where} GIT_WORK_TREE="{self.repo}" git push'):
+            self.refused(command, cwd=self.base)
+
     def test_f7_commits_public_on_another_github_remote_do_not_count(self):
         self.commit(author=self.BAD)
         self.git('remote', 'add', 'upstream', self.OTHER)

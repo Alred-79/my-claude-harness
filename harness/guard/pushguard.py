@@ -1,12 +1,13 @@
 #!/usr/bin/env python3
 """PreToolUse hook on Bash: refuses a `git push` to github.com while an outgoing commit's author or committer email is
-not a GitHub noreply address. Main chat and subagents alike.
+not a GitHub noreply address, or an annotated tag it sends has such a tagger. Main chat and subagents alike.
 
 The command is read with lock.py's shell parser, following `cd`, `git -C`, subshells, `bash -c` and `eval`. Outgoing
 means reachable from what is pushed and from no tracking ref of a github.com remote or of the target. For commits the
 same command makes first (`git commit && git push`), the identity git would give them is checked, and the remotes,
 config and exports it sets on the way are followed. A push inside a script
-or a double-quoted `$(...)` is not seen.
+or a double-quoted `$(...)` is not seen, nor a tag the same command makes.
+It runs git before the user approves the command, in a repo that may be hostile: see git_in.
 Fails open: any error allows the call, and an allowed call prints nothing. The refusal never names an email.
 """
 import json, os, re, subprocess, sys
@@ -27,6 +28,11 @@ MERGE_VALUED = ('-m', '-F', '-s', '-X', '--message', '--file', '--strategy', '--
 PICK_VALUED = (*MERGE_VALUED, '--mainline', '--depth')
 REBASE_VALUED = (*MERGE_VALUED, '-x', '--exec')
 OPEN, CLOSE = '\x01open', '\x01close'  # stand-ins for a subshell's parentheses, which lock.parse drops
+# Keys a repo's config could use to run a program, and no bare repo that was only come across.
+SAFE = ('core.fsmonitor=false', 'core.sshCommand=false', 'core.hooksPath=/dev/null', 'log.showSignature=false',
+        'safe.bareRepository=explicit')
+# No lazy fetch from a promisor remote, no transport at all, no prompt, no index write.
+QUIET = {'GIT_NO_LAZY_FETCH': '1', 'GIT_ALLOW_PROTOCOL': '', 'GIT_TERMINAL_PROMPT': '0', 'GIT_OPTIONAL_LOCKS': '0'}
 
 
 def on_github(url):
@@ -56,10 +62,25 @@ def unknown(word):
     return '$' in word or '`' in word
 
 
+def strip_heredocs(command):
+    """lock.strip_heredocs, but the lines under a terminator that never comes are kept: they may be commands."""
+    out, ends, held = [], [], []
+    for line in command.split('\n'):
+        if ends:
+            held.append(lock.HEREDOC.sub('', line))
+            if line.strip() == ends[0]:
+                ends.pop(0)
+                held = []
+            continue
+        out.append(lock.HEREDOC.sub('', line))
+        ends = [m.group(1) or m.group(2) or m.group(3) for m in lock.HEREDOC.finditer(line)]
+    return '\n'.join(out + held)
+
+
 def prepare(command):
     """Joins continued lines, marks unquoted parentheses, and moves an unquoted `$(...)` ahead of the command that
     uses it, leaving `$` in its place."""
-    text = lock.strip_heredocs(command).replace('\\\n', '')
+    text = strip_heredocs(command).replace('\\\n', '')
     out, opened, start, i = [], [], 0, 0  # start: where the current command begins in out
     while i < len(text):
         c, j = text[i], i + 1
@@ -255,10 +276,27 @@ def email_set(args):
     return '--global' in flags, plain[1]
 
 
+def repo_env(env):
+    """The variables among `env` that pick the repo git reads."""
+    return {k: os.path.expanduser(env[k]) for k in ('GIT_DIR', 'GIT_WORK_TREE') if k in env and not unknown(env[k])}
+
+
 def git_in(folder, repo, extra=None):
+    """The one way git is run. A bare repo must be named (safe.bareRepository), so one the command is in gets
+    --git-dir."""
+    env = dict(os.environ, **QUIET, **(extra or {}))
+    at = folder
+    for flag, value in zip(repo, repo[1:]):
+        if flag == '-C':
+            at = os.path.join(at, value)
+    if (not env.get('GIT_DIR') and not any(a.startswith('--git-dir') for a in repo)
+            and os.path.isfile(os.path.join(at, 'HEAD')) and os.path.isdir(os.path.join(at, 'objects'))):
+        repo = [*repo, '--git-dir', os.path.abspath(at)]
+    options = [word for setting in SAFE for word in ('-c', setting)]
+
     def git(*a):
-        r = subprocess.run(['git', *repo, *a], cwd=folder, capture_output=True, text=True, errors='replace',
-                           timeout=TIMEOUT, stdin=subprocess.DEVNULL, env=dict(os.environ, **extra) if extra else None)
+        r = subprocess.run(['git', *options, *repo, *a], cwd=folder, capture_output=True, text=True, errors='replace',
+                           timeout=TIMEOUT, stdin=subprocess.DEVNULL, env=env)
         return r.stdout.strip() if r.returncode == 0 else ''
     return git
 
@@ -312,7 +350,8 @@ def switched(git, sub, args, head, created):
 
 
 def commit_tips(git, args, changed, head, created):
-    """What `git push <args>` sends, as (tips, tracking refs to leave out), or None when nothing goes to github.com.
+    """What `git push <args>` sends, as (tips, tracking refs to leave out, tag patterns, commits whose tags follow),
+    or None when nothing goes to github.com.
     `changed` holds the remote URLs the same command sets first, as {name: {'url' or 'pushurl': url}}; `head` and
     `created` are what it checks out first (see switched)."""
     flags, plain = read_args(args)
@@ -346,29 +385,64 @@ def commit_tips(git, args, changed, head, created):
     if not any(on_github(u) for u in urls):
         return None
 
-    tips, refspecs = [], plain[1:]
-    if flags & {'--all', '--branches', '--mirror'}:
+    tips, tags, refspecs = [], set(), plain[1:]
+    mirror = '--mirror' in flags or git('config', '--bool', f'remote.{remote}.mirror') == 'true'
+    if mirror:
+        tips.append('--all')  # every ref
+    elif flags & {'--all', '--branches'}:
         tips.append('--branches')
-    if flags & {'--tags', '--mirror'}:
+    if '--tags' in flags:
         tips.append('--tags')
+    if mirror or '--tags' in flags:
+        tags.add('refs/tags')
     if not tips and not refspecs:
-        refspecs = ['HEAD']
+        refspecs = [s for s in git('config', '--get-all', f'remote.{remote}.push').split('\n') if s] or ['HEAD']
     words = iter(refspecs)
     for spec in words:
         if spec == 'tag':
             spec = 'refs/tags/' + next(words, '')
+        if spec.lstrip('+') == ':':  # the branches both sides have
+            tips.append('--branches')
+            continue
         src = spec.lstrip('+').split(':')[0]  # empty for a delete
-        if not src:
+        if not src or src.startswith('^'):
+            continue
+        if '*' in src:
+            tips.append('--glob=' + src)
+            if src.startswith('refs/tags/'):
+                tags.add(src.split('*')[0].rsplit('/', 1)[0])
             continue
         if head:
             src = re.sub(r'^(HEAD|@)(?=$|[~^])', head[0], src)
+        if not unknown(spec):
+            ref = git('rev-parse', '--symbolic-full-name', '--verify', '-q', '--end-of-options', src)
+            if ref.startswith('refs/tags/'):
+                tags.add(ref)
         sha = created.get(src) or (not unknown(spec)
                                    and git('rev-parse', '--verify', '-q', '--end-of-options', src + '^{commit}'))
         tips.append(sha or (head[0] if head else git('rev-parse', '--verify', '-q', 'HEAD^{commit}')))  # likely HEAD
+    followed = []
+    if '--no-follow-tags' not in flags and ('--follow-tags' in flags
+                                            or git('config', '--bool', 'push.followTags') == 'true'):
+        followed = [t for t in tips if t and not t.startswith('--')]
+        if any(t.startswith('--') for t in tips):
+            tags.add('refs/tags')
     exclude = [r for r in remotes if r == known or fetches_github(git, r)]
     if not exclude and known is None:
         exclude = [r for r in remotes if r not in changed and any(on_github(u) for u in urls_of(git, r))]
-    return [t for t in tips if t], [f'--remotes={r}' for r in exclude]
+    return [t for t in tips if t], [f'--remotes={r}' for r in exclude], tags, followed
+
+
+def bad_tags(git, patterns, followed):
+    """The annotated tags with a bad tagger email, among those matching `patterns` and those reachable from the
+    `followed` commits."""
+    form, lines = '--format=%(refname)%09%(taggeremail:trim)', []
+    if patterns:
+        lines += git('for-each-ref', form, *sorted(patterns)).split('\n')
+    if followed:
+        lines += git('for-each-ref', form, *[f'--merged={c}' for c in followed], 'refs/tags').split('\n')
+    found = (line.split('\t') for line in lines if '\t' in line)  # a lightweight tag has no tagger
+    return {ref for ref, email in found if email and bad_email(email)}
 
 
 def common_dir(git):
@@ -396,15 +470,15 @@ def added_refs(git, folder, sub, args):
     return found, stores
 
 
-def outgoing(what, folder, repo, args, made):
-    """The commits with a bad email that this push would send to github.com. `made` holds the SIMULATED commands that
+def outgoing(what, folder, repo, args, made, env):
+    """The commits and tags with a bad email that this push would send to github.com. `made` holds the SIMULATED commands that
     run before it."""
-    git = git_in(folder, repo)
+    git = git_in(folder, repo, repo_env(env))
     here = made and common_dir(git)
     changed = {}
-    for sub, sub_folder, sub_repo, sub_args, _ in made:
+    for sub, sub_folder, sub_repo, sub_args, sub_env in made:
         new = sub == 'remote' and remote_change(sub_args)
-        if new and here and os.path.isdir(sub_folder) and common_dir(git_in(sub_folder, sub_repo)) == here:
+        if new and here and os.path.isdir(sub_folder) and common_dir(git_in(sub_folder, sub_repo, repo_env(sub_env))) == here:
             changed.setdefault(new[0], {})[new[1]] = new[2]
     bad, added = set(), []
     head, created = None, {}  # what the command checks out before the push
@@ -415,7 +489,7 @@ def outgoing(what, folder, repo, args, made):
             setting = sub == 'config' and email_set(sub_args)
             if setting and setting[0]:
                 configured[True] = setting[1]
-            there = git_in(sub_folder, sub_repo)
+            there = git_in(sub_folder, sub_repo, repo_env(env))
             if not here or common_dir(there) != here:
                 continue
             if setting and not setting[0]:
@@ -437,7 +511,7 @@ def outgoing(what, folder, repo, args, made):
                 if email is None and True in configured and not there('config', '--local', '--get', 'user.email'):
                     email = configured[True]
                 if email is not None:
-                    there = git_in(sub_folder, ['-c', f'user.email={email}', *sub_repo])
+                    there = git_in(sub_folder, ['-c', f'user.email={email}', *sub_repo], repo_env(env))
                 for role in ('COMMITTER',) if sub == 'cherry-pick' else ('AUTHOR', 'COMMITTER'):
                     value = author_of(sub_args) if role == 'AUTHOR' and sub == 'commit' else None
                     if value is None:
@@ -461,24 +535,24 @@ def outgoing(what, folder, repo, args, made):
     if what == 'create':  # a new github repo gets all of HEAD that github does not have yet
         tip = head[0] if head else git('rev-parse', '--verify', '-q', 'HEAD^{commit}')
         public = [f'--remotes={r}' for r in git('remote').split() if fetches_github(git, r)]
-        found = ([tip] if tip else []), public
+        found = ([tip] if tip else []), public, set(), []
     else:
         found = commit_tips(git, args, changed, head, created)
     if found is None:
         return set()
-    tips, exclude = found
+    tips, exclude, tags, followed = found
     tips += added
 
     if tips:
         if stores:  # commits pulled from another local repo are read from its objects
-            git = git_in(folder, repo, {'GIT_ALTERNATE_OBJECT_DIRECTORIES': os.pathsep.join(stores)})
+            git = git_in(folder, repo, {**repo_env(env), 'GIT_ALTERNATE_OBJECT_DIRECTORIES': os.pathsep.join(stores)})
         log = git('log', '--no-show-signature', '--format=%H%x09%ae%x09%ce', *tips,
                   *(['--not', *exclude] if exclude else []), '--')
         for line in log.split('\n') if log else []:
             sha, *emails = line.split('\t')
             if any(bad_email(e) for e in emails):
                 bad.add(sha)
-    return bad
+    return bad | bad_tags(git, tags, followed)
 
 
 def decide(hook):
@@ -493,18 +567,22 @@ def decide(hook):
             made.append((what, folder, repo, args, env))
             continue
         try:
-            bad |= outgoing(what, folder, repo, args, made)
+            bad |= outgoing(what, folder, repo, args, made, env)
         except (OSError, ValueError, subprocess.SubprocessError):
             pass  # this one cannot be read; the others still count
     if not bad:
         return None
-    what = '1 outgoing commit carries' if len(bad) == 1 else f'{len(bad)} outgoing commits carry'
+    tags = sum(b.startswith('refs/tags/') for b in bad)
+    counts = [(len(bad) - tags, 'commit'), (tags, 'tag')]
+    what = ' and '.join(f'{n} outgoing {kind}{"s" * (n > 1)}' for n, kind in counts if n)
+    retag = 'Recreate a refused tag with `git tag -f -a <tag> <tag>^{}`. ' if tags else ''
     return {'hookSpecificOutput': {'hookEventName': 'PreToolUse', 'permissionDecision': 'deny', 'permissionDecisionReason': (
-        f'Push guard: {what} an email that is not a GitHub noreply address. Set `git config --global user.email` to '
-        'your noreply address (GitHub Settings, Emails), then rewrite the unpushed commits, for example '
-        "`git rebase <upstream> --exec 'git commit --amend --no-edit --reset-author'`, and push again. For a branch "
-        'never pushed use `--root` in place of `<upstream>`. Run the rewrite and the push as separate commands. '
-        "A repo-level user.email overrides the global one. If a commit is someone else's, ask the user instead.")}}
+        f'Push guard: {what} {"carries" if len(bad) == 1 else "carry"} an email that is not a GitHub noreply address. '
+        'Set `git config --global user.email` to your noreply address (GitHub Settings, Emails), then rewrite the '
+        "unpushed commits, for example `git rebase <upstream> --exec 'git commit --amend --no-edit --reset-author'`, "
+        'and push again. For a branch never pushed use `--root` in place of `<upstream>`. Run the rewrite and the push '
+        f"as separate commands. {retag}A repo-level user.email overrides the global one. If a commit is someone else's, "
+        'ask the user instead.')}}
 
 
 def main():
