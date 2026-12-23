@@ -2,28 +2,123 @@
 
 # mySkillsPublic
 
-**A Claude Code harness that delegates, checks its own work and watches your usage.**
+**A Claude Code harness that remembers what you agreed and watches your context and usage.**
 
 ![skills](https://img.shields.io/badge/skills-17-blue) ![tests](https://img.shields.io/badge/tests-505%20passing-brightgreen)
 
 </div>
 
-The main chat talks with you and decides. Workers do the work in the background, and a fresh reviewer checks it before you hear it's done.
+Long work in Claude Code fills up chats and loses decisions. It can also burn through your 5 hour usage window fast. This harness is built around four features.
 
-| Problem | What the harness does |
+| Feature | What it does for you |
 |---|---|
-| A chat fills up with file reads and loses the thread | The main chat only talks. Workers read files and send back short reports. Say "quick question" or type `/quick` to let it work directly for one turn. |
-| Work called done that nobody checked | A fresh reviewer checks it, two for important work. Up to two more rounds look only at what changed. |
-| Running out of your 5 hour window | New agents stop at 90%. At 95% running agents are held too, and everything picks up a few minutes after the reset. |
-| A burst that burns 30% of the window in 30 minutes | New background work is refused until you type `/heavy`. At most 8 agents and background runs run at once across all chats. |
-| Two chats editing the same repo | A lock stops the second chat's edits while the first is working, and `/save` never overwrites notes another chat changed. |
-| Long chats and long tasks | A worker near its limit is told to hand off to a fresh one. The main chat compacts at 400k tokens, with a save reminder before it does. |
-| You can't see what agents are doing | `/agentview` lists every agent in every chat with a finish estimate. It warns when one is idle, blocked or going in circles. |
-| You need everything to stop now | `/pause` holds every agent in every chat at its next step. `/unpause` lets them carry on. |
-| Decisions lost at compaction or across chats | `/save` shows what was settled, changed or dropped and records it on your yes. `/compact yes` saves, then compacts. |
-| Specs that drift from the work | Specs are Draft or Agreed, with numbered requirements and a progress line. Changing a requirement reopens the work it touched. |
+| [Save](#save) | What you agreed survives the chat. You get a numbered list, and on your yes it goes into the project's `docs/` so new chats start informed. A reminder comes before compaction (the chat being summarised). A save will not overwrite what another chat saved. |
+| [Subagent context limits](#subagent-context-limits) | The main chat stays small. It only talks, while workers (subagents) read the files. Each of the 15 worker files gives its worker a context window (what it can hold at once) of 100k to 200k tokens (the chunks of text a model counts). |
+| [Burst guard](#burst-guard-and-usage-guard) | It catches a runaway batch early. New background work is refused when 30% of your 5 hour usage window goes in 30 minutes (40% if Fable was in use). The usage guard stops new agents near your limit and helps you pick up after the reset. |
+| [Memory in plain files](#how-memory-is-stored) | New chats know the project without loading everything. A small index loads at the start and the rest only when needed. Old history never loads. |
 
-It ships 17 skills of its own and copies 9 from Matt Pocock's skills, Superpowers and Everything Claude Code (ECC). It also installs plugins from Trail of Bits and Anthropic. It leaves out the parts Claude Code now does itself.
+[Install](#install-and-uninstall) · [Other parts](#other-parts) · [Skills](#skills-and-plugins)
+
+## Save
+
+What you agreed in a chat can get lost when the chat compacts or ends. The save's rule is that nothing is settled until you have seen it in a list and said yes. Only `/compact yes` checks that the list was shown to you. When a topic is settled, the main chat is told to show one numbered list. What needs your call should come first, each with a recommendation. Then comes what was decided or dropped, along with spec changes and ideas for later. The list should hold only what is new since the last save. You can also type `/save`.
+
+| You type | What happens |
+|---|---|
+| `yes` | The list is written, with open calls as recommended |
+| `2 yes, drop 6, explain 1` | You answer item by item |
+| `/compact yes` | The list you were shown is saved, then the chat compacts |
+
+Compaction is when Claude Code summarises a long chat to free space. A hook (a script Claude Code runs at set moments) asks for a save at 350,000 tokens. From 390,000 it asks again after each new message of yours. It asks only when you have written something since the last saved list was made. The reminder never holds compaction up. It only fires on a model whose context window can pass 350,000 tokens. The harness sets the main chat's `autoCompactWindow` to 433,000. On a smaller model type `/save` yourself.
+
+A save writes into the project's `docs/` folder and makes a local git commit of its own files. It never pushes. During a merge, rebase, cherry-pick or revert, or with no branch checked out, nothing is saved and you are told why. Outside git, and for files git ignores, it saves without a commit.
+
+New chats do not load the notes of a project this machine has never recorded, such as a fresh clone. A chat there is told to ask whether they are yours. A project is recorded by its first save draft or progress line, or by your yes. After that its notes load even if someone else wrote them.
+
+If another chat changed the notes after your list was made, nothing is written. Progress lines alone do not count. The worker is then told to make the list again from the notes as they are now.
+
+What to list and how to update the notes are instructions in [skills/save/](skills/save/). The code in [`guard/project.py`](harness/guard/project.py) checks some of the result, such as the list's numbering and length, the spec status line, broken links and notes changed after the list was made.
+
+## Subagent context limits
+
+Every file a chat reads stays in its context and fills it up. The main chat talks with you and sends the work out. A hook refuses its work tools and names the worker to use. File reads and command output land in the worker's context window. The main chat gets a short report back.
+
+Each kind of worker has its own context window, set by `autoCompactWindow` in [agents/](agents/). Claude Code compacts a worker about 33,000 tokens below that number. Before then, a hook tells the worker to hand off.
+
+| Context window | Handoff note at about | Workers |
+|---|---|---|
+| 100k | 57k | `Explore` and `worker-haiku` (Haiku) |
+| 120k | 74k | `web-researcher` (Sonnet) |
+| 150k | 99k | `worker-sonnet`, `engineering-worker`, `frontend-worker`, `data-worker`, `writing-worker`, `research-worker`, `browser-worker`, `vercel-worker` (Sonnet) |
+| 200k | 142k | `review-worker` (Sonnet), `worker-opus`, `security-worker`, `orchestrator` (Opus) |
+
+The `orchestrator` is a worker that runs a task of many steps and starts other workers.
+
+The rule is that a full worker ends with a `HANDOFF` block. It holds the goal, what is done, what is left and where the files are. A fresh worker of the same kind starts from that block alone. The rule after 2 handoffs on one task is to stop. The main chat then asks you, and an orchestrator returns the task as open.
+
+The main chat compacts at about 400,000 tokens. This needs a model whose context window is larger than that. Its starting size was about 39k tokens, measured in an empty project.
+
+A small job can use more tokens in total this way, since a worker has to read the files for itself. For those, type `/quick` or say "quick question". The main chat then does that one prompt itself and starts no workers other than a save. `CLAUDE_MAIN_TOOLS=all` turns the limit off. It also lifts at the usage guard's first limit, so the chat can write its handoff note.
+
+## Burst guard and usage guard
+
+Many agents at once can use up your limit before you notice. A window below means the 5 hour usage limit on Claude Code plans. The burst guard catches fast use of it. A workflow is a script that runs many agents. A headless run is `claude -p`, which works with no chat open. `cq` is the job queue described under [Other parts](#other-parts).
+
+| When | What happens |
+|---|---|
+| 30% of the window goes in 30 minutes (40% if Fable was in use) | New agents, workflows, headless `claude -p` runs and `cq run` are refused. Queued `cq` jobs wait. Headless `claude -p` runs already going are paused. |
+| 8 subagents and headless runs are already going, across all chats | The next one is refused |
+| A subagent or headless run passes 30 minutes | You are told once. It is not stopped. |
+
+Typing `/heavy` lifts the first two. A hook stops the easy ways for an agent to type it for you. The lift lasts until the window resets. It also resumes paused runs. The burst guard never pauses your open chats. Agents inside a Workflow are not counted toward the 8.
+
+The usage guard keeps a reserve so a limit does not catch you in the middle of a step.
+
+| Level | What happens |
+|---|---|
+| 90% of the window, or 95% of the week | No new agents. The chat is asked for a handoff note. |
+| 95% of the window | Running agents are held until after the reset, unless the week is at 98% |
+| 95% of the window, or 98% of the week | The main chat stops once and queues the rest as a read only job |
+
+At 90% the chat is also told to set a wake up for 3 minutes after the reset if work is unfinished. That wake up needs the chat to stay open. The queued job needs the `cq` scheduler. The code is [`guard/burst.py`](harness/guard/burst.py) and [`guard/guard.py`](harness/guard/guard.py).
+
+## How memory is stored
+
+A new chat knows nothing about your project unless something tells it. Project memory is plain Markdown in the project's own `docs/` folder. You can read it and edit it. The save's rule is to add to it only after your yes. Progress lines for a running build are written without asking.
+
+| Path | Holds | Loaded |
+|---|---|---|
+| `docs/PROJECT.md` | Vision, decisions and why, what you are not doing, how you work, at most 7 ideas for later. Up to 6,000 characters. | When a chat starts |
+| `docs/STATE.md` | Progress, what is happening now, what is next, open questions. Up to 2,500 characters. | When a chat starts |
+| `docs/specs/` | What each feature must do | When needed |
+| `docs/plans/` | How the work will be done | When needed |
+| `docs/notes/` | One area's decisions, once `PROJECT.md` is full | When needed |
+
+**History is never loaded.** No chat gets an old `HISTORY.md` at the start. The two files that load act as a small index. A file over its limit is cut at a line, with a note saying so. Projects with the older `decisions/` records or `ideas/` folder keep working. The save skill says to add nothing new there.
+
+A changed decision is meant to be replaced across `docs/`. The save is refused while a list line elsewhere in the notes still opens with the old words before `Why:`. Numbered requirements are not compared. The save skill tells the worker to report any plan that still holds the old one. A line taken out of `STATE.md` is not compared. If the old decision linked a record in `decisions/`, the save worker is told to mark that record `Superseded`. For a link written like `decisions/0001.md`, the check warns when that mark is missing. Finished plans and dropped specs move to `docs/work/removed/`. They are deleted at the first save after 30 days there.
+
+A spec is `Draft` or `Agreed` with a date. The save checks that status line. It also checks that a newly agreed spec has numbered requirements, such as `R1. WHEN <X>, THEN <Y>.` Having no open questions is a writing rule that the code does not check.
+
+A save also checks the notes. The save is refused when a link in `PROJECT.md` or `STATE.md` is broken. It warns when the save adds one of these problems.
+
+- a named file or script option that no longer exists
+- a broken `[[link]]`
+- a note that nothing links to
+- a reversed record with no `Superseded` line
+
+## Other parts
+
+| Part | What it does |
+|---|---|
+| Edit lock | One chat at a time can edit a git repo. It frees when that chat finishes its turn with no subagent or background agent running, or when the last one ends after that. It also frees when the chat ends or after 30 minutes without an edit. When it cannot be sure every agent finished, it can hold until those 30 minutes pass. It does not catch writes made by scripts. `CLAUDE_EDIT_LOCK=off` turns it off. |
+| `cq` queue | Runs a long command and has Claude come back to decide. That follow up step is read only unless you add `--edits`. It needs a scheduler that the installer does not load. The installer prints how to turn it on. It lives at `~/.claude/harness/guard/cq`. |
+| Checking rounds | A rule that a separate worker checks work that matters, such as risky changes or anything public. One full check, two for important work, then up to two rounds on only what changed. |
+| Retry rule | A rule for the agents. They try the same step up to 3 times and ask you before a 4th. On a sign in, missing tool or permission failure they stop at once. |
+| `/agentview` | Every running agent in every chat on one screen, with warnings. It calls no model. |
+| `/pause` | Holds every subagent at its next tool call and refuses new ones. `/unpause` lets them carry on. |
+
+Full detail is in [docs/HARNESS.md](docs/HARNESS.md).
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/assets/flow-dark.svg">
@@ -39,156 +134,49 @@ cd mySkillsPublic
 ./uninstall.sh      # remove what install.sh added
 ```
 
-Start a new Claude Code session to pick up the changes. Both scripts take `--config-dir DIR`, so you can try the harness in a scratch folder first. Before its first edit, the installer copies your `settings.json` and `CLAUDE.md` to a backup folder. Every change is recorded in a manifest. If nothing else touched those two files, uninstall puts them back byte for byte.
+Start a new Claude Code session to pick up the changes. Both scripts take `--config-dir DIR`, so you can try it in a scratch folder first. The installer backs up your `settings.json` and `CLAUDE.md` before its first edit and records every change. If nothing else touched them, uninstall puts them back byte for byte.
 
-## Before you install
+Know this before you install.
 
-- The main chat can no longer use Read, Edit or Bash on your project itself. A hook refuses those calls and names the worker to use instead. Start Claude Code with `CLAUDE_MAIN_TOOLS=all` to keep the normal tools.
-- The installer writes one marked block into your `CLAUDE.md`. Text outside the block is untouched.
-- It sets `autoCompactWindow` to 433000 in `settings.json`, so the main session compacts at about 400k tokens. This replaces a value you already set. Uninstall puts your value back.
-- It adds a status line that shows model and usage, only if you have none.
-- It sets `skillOverrides` to `name-only` for 23 of the skills, so only their names load until a task needs them. An entry of yours for a skill wins. Uninstall removes the ones it added.
-- The hooks run on every tool call.
-- It installs plugins from their authors' sources over the internet. `--skip-plugins` leaves them out.
-- An agent file of yours with the same name as one of these is moved to the backup folder. Uninstall puts it back.
+- The main chat can no longer use Read, Edit or Bash on your project itself.
+- It writes one marked block into your `CLAUDE.md`. Text outside the block is untouched.
+- It sets `autoCompactWindow` to 433000, replacing a value you set. Uninstall puts yours back.
+- It sets `skillOverrides` to `name-only` for 23 skills, so only their names load until needed. Your own entries win.
+- It adds a status line only if you have none.
+- Its hooks run on every tool call.
+- It installs plugins from their authors over the internet. `--skip-plugins` leaves them out.
+- An agent file or skill folder of yours with the same name is moved to the backup folder. Uninstall puts it back.
 
-## Where the files go
+Files go into your config folder. [docs/HARNESS.md](docs/HARNESS.md) lists where each part goes.
 
-Once installed, the files are laid out like this.
+## Skills and plugins
 
-```text
-~/.claude/
-├── CLAUDE.md                  marked block of rules for every agent (from shared.md)
-├── settings.json              hooks, status line, 400k session cap
-├── agents/*.md                one per worker, with its model, context cap and tools
-├── skills/*/SKILL.md          opened only when a task calls for it
-└── harness/
-    ├── rules/main.md          main chat rules for discussing, deciding, commissioning and wrapping up
-    ├── rules/routing.md       who does what, briefs, scouting and when to verify (main chat and orchestrator)
-    ├── rules/subagent.md      follow the brief, short returns and handoffs (workers and orchestrator)
-    ├── cards/*.md             one per worker that gets skills, the skill cards that say when to use each of its skills
-    ├── guard/                 usage guards, router (spawn limits, main-chat tool limit), project-files hook, save reminders, job queue (cq), wrap-up hook, edit lock
-    └── bin/cheap-agent        low-cost Haiku chat, about 3k tokens
-```
+It builds on Matt Pocock's skills, Superpowers, Trail of Bits and the Karpathy rules, and goes beyond them with 17 custom skills and the hooks above.
 
-Every file the installer touches, and why it is not a plugin, is in [docs/HARNESS.md](docs/HARNESS.md).
-
-## The features in detail
-
-Full detail for every part is in [docs/HARNESS.md](docs/HARNESS.md).
-
-### The main chat only talks
-
-[`guard/route.py`](harness/guard/route.py) limits the main chat to delegating, messaging agents, asking you, running skills and plan mode. Any other tool is refused, and the refusal names the worker to send the job to. You shape a spec by talking. It is built once you have agreed to it and asked for the build. One step, or one build plus one check, goes to one worker and then one `review-worker`. Anything bigger goes to one `orchestrator`, which plans it. The same file caps how many agents run at once (4 from the main chat, 4 from the orchestrator, 15 per orchestrator task) and refuses a repeat of a job that is already running. This is a routing nudge and not a sandbox. The main chat's rules are in [harness/rules/main.md](harness/rules/main.md).
-
-### Checking rounds
-
-A separate worker checks results before the main chat calls them done. This covers code that touches many files or is risky, security work, research you will act on and anything you publish. The checker gets the artifact and the builder's list of sources, not the conclusion, and it opens those sources. Normal work gets one full check that also runs the thing where it can. Important work gets two at once, one against the sources and one by another method chosen from the kind of work. Then come up to two rounds that recheck only what changed. It stops there unless you ask to iterate. Checkers run on Sonnet. They run on Opus only for security, risky or public work. The rules are in [harness/rules/routing.md](harness/rules/routing.md) and the reasoning is in [docs/specs/checking-and-cost-rules.md](docs/specs/checking-and-cost-rules.md).
-
-### Project notes and save
-
-When a topic is settled, the main chat shows you one numbered list. It holds what needs your call, with a recommendation, then what was decided, dropped or kept for later. Answer `yes` or by number. Only then is it written to `docs/PROJECT.md`, `docs/STATE.md` and `docs/specs/`, as a local git commit of those files. A changed decision replaces the old one, so later plans never see it. A hook gives every new session the first two files, so a new chat knows where the project stands.
-
-The save reminder runs on the main session's size. [`guard/autosave.py`](harness/guard/autosave.py) asks for a save at 350,000 tokens and again at 390,000, before the session compacts at about 400,000. Type `/compact yes` and a PreCompact hook applies the list you were just shown, commits it and lets the compaction go ahead. If another chat saved to the project after your list was made, nothing is written and the list is made again from the notes as they are now. [HARNESS.md](docs/HARNESS.md#project-files-and-save) says which parts are enforced by code and which are only instructed. The skill is in [skills/save/](skills/save/) and the writes are made by [`guard/project.py`](harness/guard/project.py).
-
-### Usage guard, burst guard and resume after a reset
-
-The guard keeps the last 10% of your five hour window. At 95% it also holds running subagents until a few minutes after the reset, and you can type `/unpause` to let them go. At 90% of the window or 95% of the week it blocks new workers and asks the chat for a handoff note. A second check, the burst guard, catches fast use. If 30% of the five hour window goes within 30 minutes (40% when the Fable model is in use), it blocks new workers, background `claude -p` runs and queued jobs, and pauses running `claude -p` runs. A ninth subagent or run at once needs your yes. Anything running past 30 minutes is reported to you once. `/heavy` lifts the burst block and the limit of eight until the window resets.
-
-After a limit, the chat is told to set one wake up for 3 minutes after the reset. The wake up fires only while that chat stays open. When the guard stops a chat at 95% of the five hour window or 98% of the week, it also queues a job that can't write files and carries on from the chat's handoff note. Your next message in that chat cancels the job. The queued job needs the scheduler to be running. See [Requirements and limits](#requirements-and-limits).
-
-Each wrap up carries a usage line, such as `Usage: 18% of 5 hours, +12 in 30 min, about 33% by the 10:10 reset; week 48%.` The numbers behind the guards are fixed. They come from one user's logs and judgement, not a benchmark. The code is in [`guard/guard.py`](harness/guard/guard.py) and [`guard/burst.py`](harness/guard/burst.py).
-
-### The cq job queue
-
-`cq` waits for jobs without using Claude, then starts Claude when there is room in your usage. The installer does not put `cq` on your PATH, so the examples use its full path. You can add `alias cq=~/.claude/harness/guard/cq` to your shell profile. The path is under `$CLAUDE_CONFIG_DIR` if you set it.
-
-```sh
-~/.claude/harness/guard/cq run train --then "decide if the loss curve looks healthy" -- python train.py
-~/.claude/harness/guard/cq add review --then "read the new logs and summarise them"
-~/.claude/harness/guard/cq list
-```
-
-`cq run` starts your command and has Claude come back to decide when it ends. A queued run can't write files unless you add `--edits`. A job counts as done only if its run ends with `STATUS: DONE`. Otherwise it is retried or left blocked, and `cq retry <name>` runs it again. The queue needs its scheduler. See [Requirements and limits](#requirements-and-limits). The commands match the tool's own help text. They were not run end to end for this page. The queue is [`guard/cq`](harness/guard/cq).
-
-### Cross chat edit lock
-
-The first edit in a repo claims it for that chat. If another chat tries to edit the same repo, it is refused, with the holder, its task and the time since its last edit named. Workers share their chat's claim. Reading is never blocked. The lock frees when the chat ends, or after 30 minutes without an edit. `CLAUDE_EDIT_LOCK=off` turns it off. It does not catch your own edits outside Claude Code or writes that a command does not show. The code is [`guard/lock.py`](harness/guard/lock.py) and the design is in [docs/specs/cross-chat-lock.md](docs/specs/cross-chat-lock.md).
-
-### A smaller start
-
-Most skills load by name only, and each worker is handed short cards that say when to use its own skills. Plugin skills that only workers use are kept in a library folder that Claude Code does not load. On the author's machine a fresh chat in an empty project started at about 59.9k tokens before any cuts and now starts at about 39.2k (measured on 21 December 2026). The installer does the skill part. The rest came from turning off unused plugins and connectors in the author's own settings, which the installer does not do for you. That includes keeping Vercel out of the main chat, which is the author's own `deniedMcpServers` setting. Vercel tools then come only through `vercel-worker`'s own connection. See [harness/install.py](harness/install.py), [harness/menus.py](harness/menus.py) and [docs/specs/checking-and-cost-rules.md](docs/specs/checking-and-cost-rules.md).
-
-### Wrap up on long runs
-
-After a prompt that used workers or many tool calls, a Stop hook asks for a wrap up only while work still runs or when the run finished in that turn. A plain chat turn with nothing running and nothing just finished gets none, and a save's turn ends on its own output. Each one shows only what changed since your last message, leaves out empty sections and keeps the `Usage:` line as the hook writes it. The hook is [`guard/wrapup.py`](harness/guard/wrapup.py) and the format is in [harness/rules/main.md](harness/rules/main.md).
-
-### Other details
-
-- Workers compact at 100k to 200k tokens depending on the model. One that nears its limit ends with a handoff block, and a fresh worker of the same tier finishes.
-- Work goes to the cheapest worker that can do it. A hook refuses `general-purpose` calls unless the description starts with `Apps:`, which marks a connected app job that runs on Sonnet. It refuses web lookups only from an Opus or Fable main chat, and names the worker to use instead.
-- The installer writes a short card for each installed skill that says when to use it and how it fits with the others. A hook hands each worker its own cards as it starts.
-- `/quick` anywhere in a prompt, or the words "quick question", has the main chat do that prompt itself. Only a `/quick` at the start also sets low effort. The other ways use your normal effort. `/think` sends three different directions at once and recommends one. `/heavy` lifts the burst limit and the limit of eight at once.
-
-## Workers
-
-| Model | Workers |
+| For | Skills |
 |---|---|
-| Haiku | `Explore` (local search), `worker-haiku` (small edits) |
-| Sonnet | `worker-sonnet` (implementation), `engineering-worker`, `frontend-worker`, `data-worker`, `writing-worker`, `research-worker` (reports), `web-researcher` (lookups), `browser-worker`, `vercel-worker`, `review-worker` (tries to refute results) |
-| Opus | `worker-opus` (hard bugs, design), `security-worker` |
+| Checking and fixing | [adversarial-verify](skills/adversarial-verify/), [fix-issue](skills/fix-issue/), [explain-changes](skills/explain-changes/), [productionize](skills/productionize/) |
+| Cost and tooling | [cost-optimizer](skills/cost-optimizer/), [better-tools](skills/better-tools/), [skill-sourcer](skills/skill-sourcer/) |
+| Data and UI | [statistician](skills/statistician/), [revamp-ui](skills/revamp-ui/), [3d-ui-optimizer](skills/3d-ui-optimizer/) |
+| Commands | [save](skills/save/), [quick](skills/quick/), [think](skills/think/) (three directions, one recommendation), [heavy](skills/heavy/), [agentview](skills/agentview/), [pause](skills/pause/), [unpause](skills/unpause/) |
 
-The installer also adds `orchestrator` (Opus), a subagent the main chat sends any multistep task to. It designs a plan for that task, runs workers, helpers and a verifier, and returns a short report. The `adversarial-verifier` agent comes with the `adversarial-verify` skill. That makes 16 agents installed.
-
-`harness/bin/cheap-agent` is a launcher. It starts a plain, low cost Haiku conversation, about 3k tokens at first load, with web search and file read, write and edit. It loads no user settings, so the usage guard does not run in it.
-
-## The 17 custom skills
-
-| Skill | For |
-|---|---|
-| [adversarial-verify](skills/adversarial-verify/) | A blind second agent tries to refute a result |
-| [fix-issue](skills/fix-issue/) | Reproduce a bug, find the cause, prove the fix |
-| [explain-changes](skills/explain-changes/) | Brief a reviewer on a change before it ships |
-| [productionize](skills/productionize/) | Failures that only show under real traffic |
-| [cost-optimizer](skills/cost-optimizer/) | Cloud and LLM waste, found from the code |
-| [better-tools](skills/better-tools/) | Better or maintained replacements for dependencies |
-| [statistician](skills/statistician/) | Analysis that checks for leakage, bad joins and multiple testing |
-| [revamp-ui](skills/revamp-ui/) | Redesign an existing UI against agreed settings |
-| [3d-ui-optimizer](skills/3d-ui-optimizer/) | 3D and motion UI with the cheapest technique that works |
-| [skill-sourcer](skills/skill-sourcer/) | Find a skill and safety check it before installing |
-| [save](skills/save/) | Shows you what was settled as a short list and records it in the project's files on your yes. The main chat runs it and you can type `/save` too |
-| [quick](skills/quick/) | Type `/quick` in a prompt, or say "quick question", and the main chat does it itself, with no subagents. Low effort only when `/quick` starts the prompt |
-| [think](skills/think/) | Type `/think` before a prompt to get three different directions at once, then one recommendation |
-| [heavy](skills/heavy/) | Type `/heavy` before or during expensive work to lift the fast usage limit and the limit of eight at once until the five hour window resets |
-| [agentview](skills/agentview/) | Type `/agentview` to see every running agent on one screen, with warnings for idle, blocked, going in circles or no real work, estimated finish times and what to cut |
-| [pause](skills/pause/) | Type `/pause` and every subagent in every chat waits at its next tool call and no new agent starts, with no model call |
-| [unpause](skills/unpause/) | Type `/unpause` and the held agents carry on where they were |
-
-Also installed.
-
-- Copied into [skills/third-party/](skills/third-party/) are `codebase-design`, `prototype`, `writing-for-agents` and `grilling` (Matt Pocock), `database-migrations` (ECC) and four of superpowers' skills (`brainstorming`, `test-driven-development`, `writing-plans`, `verification-before-completion`).
-- Plugins come from Trail of Bits and Anthropic. The skill plugins are installed switched off, and workers read copies from `harness/skill-library/`. Playwright and Context7 add tools to the workers that use them.
-
-[Which worker gets which skill](docs/SKILLS.md) · [What each skill does, and installing just one](docs/REPO-SKILLS.md)
+It also copies 9 skills into [skills/third-party/](skills/third-party/) and installs plugins from Trail of Bits and Anthropic. [Which worker gets which skill](docs/SKILLS.md) · [What each skill does, and installing just one](docs/REPO-SKILLS.md)
 
 ## Requirements and limits
 
-- Claims that were corrected are logged in [docs/ACCURACY.md](docs/ACCURACY.md).
-- Python 3 and the `claude` CLI on your PATH. Without the CLI, plugins are skipped and their skills get no card.
-- The save and compact hooks were tried on Claude Code 2.1.346 and 2.1.353. No minimum version is claimed.
-- The queue scheduler ships as a macOS launchd job, and notifications use `osascript`. The installer does not load the scheduler on macOS. When it is not loaded, the installer prints the command that copies the plist and runs `launchctl load`, and you run it yourself. On other systems the installer prints a cron line that runs `cq tick` every 5 minutes. Notifications are skipped there. The repo documents no other Linux or Windows steps.
-- Semgrep and CodeQL scans need those two programs, which you install separately.
-- The guard and queue are built for plans with five hour and weekly limits. An account billed per token has no windows, so the guard never blocks and queued jobs start right away.
-- The 400k main session cap needs a model whose context window is larger than 400k.
-- The installer's tests do not cover signing in, the scheduler running jobs, or live agents and hooks inside a real session.
-- Plugins install from their authors' sources and can change when those update.
+- Python 3 and the `claude` CLI on your PATH. Without the CLI, plugins are skipped.
+- Built for macOS. The queue scheduler is a launchd job that you load with the command the installer prints. On other systems it prints a cron line for `cq tick`. Linux is untested.
+- The save and compact hooks were tried on Claude Code 2.1.346 and 2.1.353.
+- The save reminders need a model with a large context window. On a smaller one type `/save`.
+- The guards are built for plans with 5 hour and weekly limits. An account billed per token has no windows, so the usage guard never blocks.
+- Semgrep and CodeQL scans need those programs installed separately.
 
 ## Credits and licence
 
 This repo is [MIT](LICENSE). It builds on skills from [superpowers](https://github.com/obra/superpowers), [Matt Pocock](https://github.com/mattpocock/skills), [Everything Claude Code](https://github.com/affaan-m/ECC) (ECC) and [Trail of Bits](https://github.com/trailofbits/skills). Its working rules are inspired by [guidelines distilled from Andrej Karpathy's posts](https://github.com/multica-ai/andrej-karpathy-skills).
 
-The skills in [skills/third-party/](skills/third-party/) are copied, with a few edits listed there, from [mattpocock/skills](https://github.com/mattpocock/skills) (MIT, Matt Pocock), [affaan-m/ECC](https://github.com/affaan-m/ECC) (MIT, Affaan Mustafa) and [obra/superpowers](https://github.com/obra/superpowers) (MIT, Jesse Vincent). Four of the superpowers skills are included, so this harness includes parts of superpowers. Each folder keeps its author's LICENSE, and [skills/third-party/README.md](skills/third-party/README.md) records the source commits.
+The skills in [skills/third-party/](skills/third-party/) are copied, with a few edits listed there, from [mattpocock/skills](https://github.com/mattpocock/skills) (MIT, Matt Pocock), [affaan-m/ECC](https://github.com/affaan-m/ECC) (MIT, Affaan Mustafa) and [obra/superpowers](https://github.com/obra/superpowers) (MIT, Jesse Vincent). Each folder keeps its author's LICENSE, and [skills/third-party/README.md](skills/third-party/README.md) records the source commits.
 
-Plugins install from their authors under their own licences. Anthropic's plugins come from an Apache-2.0 marketplace and Trail of Bits is CC-BY-SA-4.0. See [docs/HARNESS.md](docs/HARNESS.md).
+Plugins install from their authors under their own licences and can change when those update. Anthropic's plugins come from an Apache-2.0 marketplace and Trail of Bits is CC-BY-SA-4.0. See [docs/HARNESS.md](docs/HARNESS.md).
 
 Editing this repo? Start with [CLAUDE.md](CLAUDE.md).
