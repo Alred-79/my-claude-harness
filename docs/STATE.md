@@ -19,9 +19,7 @@ Where the work stands; finished work is taken out.
 
 ## Open
 - burst.py notice says "test runs", README says background `claude -p` runs; one-word fix.
-- AgentView needs a README section once its branch merges.
 - The humanizer rule names a skill the harness does not install.
-- Use the GitHub noreply email for future commits.
 - docs/STATE.md and specs are public but written for the owner; decide later.
 - Explainer stays a dated snapshot of ed16c43. basecheck path unknown.
 - Untested: install with plugins, Linux, live hooks, usage-hold release, handoff token counts, "Apps:" worker in auto mode.
@@ -34,3 +32,7 @@ Where the work stands; finished work is taken out.
 - A usage hold's 5% reserve is gone after /unpause; fix only if it bites.
 - context7 needs re-auth in /mcp.
 - Orphan specs save-flow, explain-changes, cost-optimizer; link in a later save.
+- Superseded warning misses ADR links written docs/decisions/ or ../decisions/ (project.py reversed_without_adr_line); small fix.
+- Save warnings miss a file name the save itself leaves dead (note_warnings runs before the move).
+- flow-*.svg says a summary comes at each turn end; wrap-ups come only while work runs.
+- Push guard misses pushes hidden in scripts, aliases or functions, `git am`, `commit -C`, merging FETCH_HEAD, and a push after `git init` in the same command.
