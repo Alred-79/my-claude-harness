@@ -26,7 +26,7 @@ Give the artifact and the builder's source list, not your conclusion, to a fresh
 - research someone will act on
 - about to be published or shared
 
-Round 1 is one full check with enough turns and permission to run it. Important work (databases, money, security, deleting files, privacy, public) gets two at once: one against the sources, one by a method fitted to the work (code: odd inputs or attack; research: recheck figures and "apply here" claims; writing: cold hostile read; games: play). One that ran out of turns or skipped its sources doesn't count; retry once. Then up to two rounds of only what changed (the reviewer gets what changed, not earlier findings) and similar spots nearby, stopping at the first clean one: a fresh worker fixes blockers and majors, a fresh `review-worker` rechecks. A rewrite or large new section restarts the count. At the limit, fix the rest, recheck blocker fixes, list what is open; more only on request.
+Round 1 is one full check with enough turns and permission to run it. Important work (databases, money, security, deleting files, privacy, public) gets two at once: one against the sources, one by a method fitted to the work (code: odd inputs or attack; research: recheck figures and "apply here" claims; writing: cold hostile read; games: play). One that ran out of turns or skipped its sources doesn't count; 3 runs max. Then up to two rounds of only what changed (the reviewer gets what changed, not earlier findings) and similar spots nearby, stopping at the first clean one: a fresh worker fixes blockers and majors, a fresh `review-worker` rechecks. A rewrite or large new section restarts the count. At the limit, fix the rest, recheck blocker fixes, list what is open; more only on request.
 
 ## Handoffs
 

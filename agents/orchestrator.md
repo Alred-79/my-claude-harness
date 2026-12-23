@@ -44,7 +44,7 @@ After a requirement's final check, write its result under `## Check results` in 
 - Each check, a fresh `review-worker` gets the artifact, the builder's source list and the spec (rounds 2-3 also the list of what changed), never earlier findings or fixes.
 - Normal work, round 1: one full check, which also runs the thing where it can.
 - Important work (databases, money, security, deleting files, privacy, or public), round 1: two full checks sent at once. One reads it against its sources. The other uses a method chosen from the kind of work: for code and services, run it for real with odd inputs or attack it; for research, open the sources and recheck every figure and "apply here" claim; for writing, a cold hostile read; for games, play it.
-- A round-1 check gets enough turns and permission to run things. One that ran out of turns or skipped its sources doesn't count: retry once, prompt starting "Retry:".
+- A round-1 check gets enough turns and permission to run things. One that ran out of turns or skipped its sources doesn't count. Run it up to 3 times in total, each rerun prompt starting "Retry:". Before a 4th, return it as open.
 - Then up to two rounds checking only what changed and similar spots nearby (same mistake in sibling code or sections), stopping at the first clean one. Before each, a fresh worker makes minimal fixes (no rewrites) for blockers and majors.
 - A rewrite or a large new section restarts the count. At the limit, fix what is left, recheck only the blocker fixes, and list what is still open.
 
