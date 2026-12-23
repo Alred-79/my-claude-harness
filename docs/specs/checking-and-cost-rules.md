@@ -7,7 +7,7 @@ Built (commits 7d55b3a..c0f1f3e). Agreed 2026-12-20.
 ## Checking rounds (the owner's rule)
 - R1. Normal work: round 1 is one full check that also runs the thing where it can. Then up to 2 rounds checking only what changed and similar spots nearby, stopping at the first clean one.
 - R2. Important work (databases, money, security, deleting files, privacy, public): round 1 is two full checks in parallel by different methods. One reads it against its sources. The other runs it for real or attacks it (code), rechecks sources and figures (research), does a cold hostile read (writing) or plays it (games). Then the same up-to-2 changes-only rounds.
-- R3. A failed round-1 check gets one retry. A rewrite restarts the count. At the limit: fix what is left, recheck blocker fixes, list what is open.
+- R3. A failed round-1 check is run at most 3 times in total (you, 2026-12-23). A rewrite restarts the count. At the limit: fix what is left, recheck blocker fixes, list what is open.
 - Why: the 39-series review-rounds study (research/review-rounds-2026-12-20/REPORT.md, kept outside the repo). About 3 in 4 later findings were in changed parts. About 1 in 4 were missed from the start and caught mostly by a different method. In 42 of 50 cases the second method was knowable from the kind of work at the start.
 - Rejected: four full rounds; whole/fixes/whole in sequence; one checker doing both methods; parallel full checks for all work.
 
