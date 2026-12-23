@@ -50,7 +50,8 @@ def on_github(url):
         if not ssh or not re.match(r'\w[\w.-]*$', host):
             return False
         r = subprocess.run(['ssh', '-G', host], capture_output=True, text=True, errors='replace', timeout=TIMEOUT,
-                           stdin=subprocess.DEVNULL)  # an alias: reads the ssh config, no network
+                           stdin=subprocess.DEVNULL)  # an alias: ssh -G opens no connection, but it does run
+        #                                                any `Match exec` in the user's own ssh config
         name = re.search(r'^hostname (.+)$', r.stdout, re.M)
         return r.returncode == 0 and bool(name) and name[1].lower().rstrip('.') in HOSTS
     except (OSError, ValueError, subprocess.SubprocessError):
@@ -290,7 +291,8 @@ def git_in(folder, repo, extra=None):
         if flag == '-C':
             at = os.path.join(at, value)
     if (not env.get('GIT_DIR') and not any(a.startswith('--git-dir') for a in repo)
-            and os.path.isfile(os.path.join(at, 'HEAD')) and os.path.isdir(os.path.join(at, 'objects'))):
+            and os.path.isfile(os.path.join(at, 'HEAD')) and os.path.isdir(os.path.join(at, 'objects'))
+            and os.path.isdir(os.path.join(at, 'refs')) and not os.path.lexists(os.path.join(at, '.git'))):
         repo = [*repo, '--git-dir', os.path.abspath(at)]
     options = [word for setting in SAFE for word in ('-c', setting)]
 
@@ -396,7 +398,8 @@ def commit_tips(git, args, changed, head, created):
     if mirror or '--tags' in flags:
         tags.add('refs/tags')
     if not tips and not refspecs:
-        refspecs = [s for s in git('config', '--get-all', f'remote.{remote}.push').split('\n') if s] or ['HEAD']
+        refspecs = [s for s in git('config', '--get-all', f'remote.{remote}.push').split('\n') if s]
+        refspecs = refspecs or [':' if git('config', 'push.default') == 'matching' else 'HEAD']
     words = iter(refspecs)
     for spec in words:
         if spec == 'tag':
@@ -409,8 +412,11 @@ def commit_tips(git, args, changed, head, created):
             continue
         if '*' in src:
             tips.append('--glob=' + src)
-            if src.startswith('refs/tags/'):
-                tags.add(src.split('*')[0].rsplit('/', 1)[0])
+            prefix = src.split('*')[0]
+            if prefix.startswith('refs/tags/'):
+                tags.add(prefix.rsplit('/', 1)[0])
+            elif 'refs/tags/'.startswith(prefix):  # a broader glob takes in the tags too
+                tags.add('refs/tags')
             continue
         if head:
             src = re.sub(r'^(HEAD|@)(?=$|[~^])', head[0], src)
@@ -441,8 +447,8 @@ def bad_tags(git, patterns, followed):
         lines += git('for-each-ref', form, *sorted(patterns)).split('\n')
     if followed:
         lines += git('for-each-ref', form, *[f'--merged={c}' for c in followed], 'refs/tags').split('\n')
-    found = (line.split('\t') for line in lines if '\t' in line)  # a lightweight tag has no tagger
-    return {ref for ref, email in found if email and bad_email(email)}
+    found = (line.partition('\t') for line in lines)  # a lightweight tag has no tagger
+    return {ref for ref, _, email in found if email and bad_email(email)}
 
 
 def common_dir(git):
@@ -484,12 +490,12 @@ def outgoing(what, folder, repo, args, made, env):
     head, created = None, {}  # what the command checks out before the push
 
     configured, stores = {}, []  # {is --global: user.email set by this command}
-    for sub, sub_folder, sub_repo, sub_args, env in made:
+    for sub, sub_folder, sub_repo, sub_args, sub_env in made:
         try:
             setting = sub == 'config' and email_set(sub_args)
             if setting and setting[0]:
                 configured[True] = setting[1]
-            there = git_in(sub_folder, sub_repo, repo_env(env))
+            there = git_in(sub_folder, sub_repo, repo_env(sub_env))
             if not here or common_dir(there) != here:
                 continue
             if setting and not setting[0]:
@@ -511,11 +517,11 @@ def outgoing(what, folder, repo, args, made, env):
                 if email is None and True in configured and not there('config', '--local', '--get', 'user.email'):
                     email = configured[True]
                 if email is not None:
-                    there = git_in(sub_folder, ['-c', f'user.email={email}', *sub_repo], repo_env(env))
+                    there = git_in(sub_folder, ['-c', f'user.email={email}', *sub_repo], repo_env(sub_env))
                 for role in ('COMMITTER',) if sub == 'cherry-pick' else ('AUTHOR', 'COMMITTER'):
                     value = author_of(sub_args) if role == 'AUTHOR' and sub == 'commit' else None
                     if value is None:
-                        value = env.get(f'GIT_{role}_EMAIL')
+                        value = sub_env.get(f'GIT_{role}_EMAIL')
                     if value is None:
                         ident = re.search(r'<([^<>]*)>', there('var', f'GIT_{role}_IDENT'))
                         value = ident and ident[1]
@@ -552,7 +558,11 @@ def outgoing(what, folder, repo, args, made, env):
             sha, *emails = line.split('\t')
             if any(bad_email(e) for e in emails):
                 bad.add(sha)
-    return bad | bad_tags(git, tags, followed)
+    try:
+        bad |= bad_tags(git, tags, followed)
+    except (OSError, ValueError, subprocess.SubprocessError):
+        pass  # the bad commits found above still count
+    return bad
 
 
 def decide(hook):

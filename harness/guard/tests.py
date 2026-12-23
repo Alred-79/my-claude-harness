@@ -5266,6 +5266,61 @@ class PushGuard(unittest.TestCase):
             self.refused(f'git push "{url}" main')
         self.allowed('git push "https://$TOKEN@gitlab.com/o/r.git" main', 'git push "git@notgithub.com:$O/r" main')
 
+    def test_r1_a_pull_does_not_change_which_repo_the_push_reads(self):
+        self.commit()
+        other = os.path.join(self.base, 'other')
+        self.git('clone', '-q', self.repo, other, cwd=self.base)
+        self.git('commit', '-q', '--allow-empty', '-m', 'c', cwd=other, GIT_AUTHOR_EMAIL=self.BAD,
+                 GIT_COMMITTER_EMAIL=self.GOOD)
+        self.no_env_ident(self.GOOD)
+        self.refused(f'git -C "{self.repo}" pull "{other}" main && GIT_DIR="{self.repo}/.git" git push origin main',
+                     cwd=self.base)
+
+    def test_r2_a_tab_in_a_tagger_email_does_not_open_the_guard(self):
+        self.commit(author=self.BAD)
+        head = self.git('rev-parse', 'HEAD').strip()
+        body = f'object {head}\ntype commit\ntag v1\ntagger t <a\tb@example.com> 1700000000 +0000\n\nm\n'
+        sha = subprocess.run(['git', 'hash-object', '-t', 'tag', '-w', '--stdin', '--literally'], cwd=self.repo,
+                             input=body, check=True, capture_output=True, text=True).stdout.strip()
+        self.git('update-ref', 'refs/tags/v1', sha)
+        reason = self.push('git push --tags origin main')
+        self.assertIsNotNone(reason)
+        self.assertIn('1 outgoing commit and 1 outgoing tag', reason)
+
+    def test_r2_a_failing_tag_check_keeps_the_bad_commits(self):
+        self.commit(author=self.BAD)
+        with unittest.mock.patch.object(pushguard, 'bad_tags', side_effect=subprocess.TimeoutExpired('git', 1)):
+            self.refused('git push --tags origin main')
+
+    def test_r3_push_default_matching_sends_every_branch(self):
+        self.side()
+        self.allowed('git push')
+        self.git('config', 'push.default', 'matching')
+        self.refused('git push')
+        self.git('config', 'remote.origin.push', 'refs/heads/main')  # a configured refspec wins
+        self.allowed('git push')
+
+    def test_r4_a_broad_glob_checks_tags(self):
+        self.commit()
+        self.git('tag', '-a', '-m', 'm', 'v1', GIT_COMMITTER_EMAIL=self.BAD)
+        for command in ("git push origin 'refs/*:refs/*'", "git push origin 'refs/t*:refs/t*'"):
+            reason = self.push(command)
+            self.assertIsNotNone(reason, command)
+            self.assertIn('1 outgoing tag', reason, command)
+        self.allowed("git push origin 'refs/heads/*:refs/heads/*'")
+        self.git('config', 'remote.origin.push', 'refs/*:refs/*')
+        reason = self.push('git push origin')
+        self.assertIsNotNone(reason)
+        self.assertIn('1 outgoing tag', reason)
+
+    def test_r5_a_work_tree_that_looks_bare_is_still_read(self):
+        self.commit(author=self.BAD)
+        for folder, extra in ((self.repo, ['refs']), (os.path.join(self.repo, 'sub'), [])):
+            for name in ['objects', *extra]:
+                os.makedirs(os.path.join(folder, name))
+            open(os.path.join(folder, 'HEAD'), 'w').close()
+            self.refused(cwd=folder)
+
     def test_the_script_refuses_and_is_silent_on_bad_input(self):
         def run(stdin):
             r = subprocess.run([sys.executable, os.path.join(HERE, 'pushguard.py')], input=stdin, capture_output=True,
