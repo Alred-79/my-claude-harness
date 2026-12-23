@@ -1,6 +1,8 @@
 # Cross-chat edit lock
 
-Status: built (2026-12-20; commits 6a243e0, ca61c6f; code harness/guard/lock.py). Release at SubagentStop and the background shell rule added 2026-12-21, then made to keep the hold when unsure (same day). Worktrees are not used by default: they add a merge step and the lock already prevents overwrites (agreed, 2026-12-20).
+Status: Agreed 2026-12-20
+
+Built 2026-12-20 (commits 6a243e0, ca61c6f; code harness/guard/lock.py). Release at SubagentStop and the background shell rule added 2026-12-21, then made to keep the hold when unsure (same day). Worktrees are not used by default: they add a merge step and the lock already prevents overwrites (agreed, 2026-12-20).
 
 ## Why
 Two Claude Code chats editing the same repo (or ~/.claude) at once overwrite each other's unsaved work. The lock makes the second chat's edits wait instead.
@@ -29,6 +31,7 @@ Full guard suite passes (foreground) with new tests for R1-R9; two simulated ses
 
 ## Open minors (leaning: fix the heredoc one later, accept the rest)
 Quoted `<<` hides later lines; `cd` in parentheses; rsync option order; `touch -h`, `sed -i --expression=`, `chmod --reference`; `install -d` false refusal; `mv` out of a held repo allowed; a claim is made even when another hook refuses; letter-case duplicate locks.
+A background task is taken for a shell, bash or monitor when its type contains one of those words anywhere, in any letter case, so another task type with such a word in its name would not hold the lock (2026-12-23).
 A worker whose SubagentStop never arrives, or whose start never matched its spawn record, still counts as running for up to 1 hour. It cannot free the lock early, so the 30-minute idle release is the backstop. Two SubagentStops at the same moment for the last two workers can each see the other still running, which leaves the hold until the next Stop or the idle release. A Stop that never fires still leaves a hold until the idle release or SessionEnd.
 A denied or resent Agent call leaves an unbound spawn that can hold the lock until the 30-minute idle release. A Stop with no background_tasks field and an agent older than RUN_TTL can free early. Both depend on real payloads that are not verified.
 

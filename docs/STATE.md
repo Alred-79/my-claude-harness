@@ -27,7 +27,6 @@ Where the work stands; finished work is taken out.
 - Untested: install with plugins, Linux, live hooks, usage-hold release, handoff token counts, "Apps:" worker in auto mode.
 - Gate choices in 1873147; leaning keep all three.
 - engineering-worker into worker-sonnet waits for the trial week.
-- Lock minors (substring task-type match, a denied Agent call holds 30 min, simultaneous SubagentStops); leaning accept.
 - Follow-up checking rounds for small jobs: leaning main chat.
 - Orchestrator vs plain Claude Code is unmeasured; leaning a 54-run test.
 - Orchestrator start context is 9,998 of 10,000 characters; new rules need a matching cut.
