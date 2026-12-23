@@ -1,6 +1,6 @@
 <div align="center">
 
-# mySkillsPublic
+# My Claude Harness
 
 **A Claude Code harness that remembers what you agreed and watches your context and usage.**
 
@@ -129,8 +129,8 @@ Full detail is in [docs/HARNESS.md](docs/HARNESS.md).
 ## Install and uninstall
 
 ```sh
-git clone https://github.com/Alred-79/mySkillsPublic.git
-cd mySkillsPublic
+git clone https://github.com/Alred-79/my-claude-harness.git
+cd my-claude-harness
 ./install.sh        # into ~/.claude, or $CLAUDE_CONFIG_DIR if set
 ./uninstall.sh      # remove what install.sh added
 ```

@@ -1,4 +1,4 @@
-# mySkillsPublic
+# My Claude Harness
 
 What is true now; anything reversed is taken out.
 

@@ -1,6 +1,6 @@
 # Spec: Shared Evidence Protocol
 
-> Run-time part of the evidence protocol. The full text (history, eval fixtures, eval rules) is docs/specs/evidence-protocol.md in the mySkillsPublic repo.
+> Run-time part of the evidence protocol. The full text (history, eval fixtures, eval rules) is docs/specs/evidence-protocol.md in the My Claude Harness repo.
 
 Status: approved design, pre-implementation
 Applies to: all skills in this repo (adversarial-verify, fix-issue, revamp-ui, statistician,
