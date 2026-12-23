@@ -35,4 +35,4 @@ Where the work stands; finished work is taken out.
 - Superseded warning misses ADR links written docs/decisions/ or ../decisions/ (project.py reversed_without_adr_line); small fix.
 - Save warnings miss a file name the save itself leaves dead (note_warnings runs before the move).
 - flow-*.svg says a summary comes at each turn end; wrap-ups come only while work runs.
-- Push guard misses pushes hidden in scripts, aliases or functions, `git am`, `commit -C`, merging FETCH_HEAD, and a push after `git init` in the same command.
+- Push guard misses pushes hidden in scripts, aliases or functions, `git am`, `commit -C`, merging FETCH_HEAD, a push after `git init` in the same command, and `-c push.default` and other push-affecting `-c` or config set in the same command.

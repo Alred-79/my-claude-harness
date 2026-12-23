@@ -5005,8 +5005,12 @@ class PushGuard(unittest.TestCase):
 
     def test_h2_matching_glob_and_mirror_refspecs(self):
         self.two_branches()
-        for command in ('git push origin :', 'git push origin +:', "git push origin 'refs/heads/*:refs/heads/*'",
-                        "git push origin '+refs/heads/s*'", 'git push --mirror origin'):
+        self.allowed('git push origin :', 'git push origin +:')  # the remote has neither branch
+        for command in ("git push origin 'refs/heads/*:refs/heads/*'", "git push origin '+refs/heads/s*'",
+                        'git push --mirror origin'):
+            self.refused(command)
+        self.git('update-ref', 'refs/remotes/origin/side', 'main')
+        for command in ('git push origin :', 'git push origin +:'):
             self.refused(command)
         self.git('checkout', '-q', 'side')
         self.allowed("git push origin 'refs/heads/m*:refs/heads/m*'")  # no fall back to HEAD
@@ -5292,13 +5296,26 @@ class PushGuard(unittest.TestCase):
         with unittest.mock.patch.object(pushguard, 'bad_tags', side_effect=subprocess.TimeoutExpired('git', 1)):
             self.refused('git push --tags origin main')
 
-    def test_r3_push_default_matching_sends_every_branch(self):
+    def test_r3_push_default_matching_skips_a_local_only_branch(self):
         self.side()
-        self.allowed('git push')
+        self.git('push', '-q', 'origin', 'main')
         self.git('config', 'push.default', 'matching')
-        self.refused('git push')
+        self.allowed('git push', 'git push origin', 'git push origin :')
+
+    def test_r3_push_default_matching_checks_a_branch_both_sides_have(self):
+        self.side()
+        self.git('push', '-q', 'origin', 'main', 'side~1:refs/heads/side')
+        self.allowed('git push origin main')
+        self.git('config', 'push.default', 'matching')
+        for command in ('git push', 'git push origin :'):
+            self.refused(command)
         self.git('config', 'remote.origin.push', 'refs/heads/main')  # a configured refspec wins
         self.allowed('git push')
+
+    def test_r3_matching_reads_a_branch_the_command_moves(self):
+        self.side()
+        self.git('push', '-q', 'origin', 'main')
+        self.refused('git checkout -B main side && git push origin :')
 
     def test_r4_a_broad_glob_checks_tags(self):
         self.commit()
@@ -5315,11 +5332,39 @@ class PushGuard(unittest.TestCase):
 
     def test_r5_a_work_tree_that_looks_bare_is_still_read(self):
         self.commit(author=self.BAD)
-        for folder, extra in ((self.repo, ['refs']), (os.path.join(self.repo, 'sub'), [])):
-            for name in ['objects', *extra]:
+        for folder in (self.repo, os.path.join(self.repo, 'sub')):
+            for name in ('objects', 'refs'):
                 os.makedirs(os.path.join(folder, name))
             open(os.path.join(folder, 'HEAD'), 'w').close()
             self.refused(cwd=folder)
+
+    def test_r6_a_tab_in_an_author_email_keeps_the_cherry_pick_check(self):
+        self.commit()
+        self.git('checkout', '-q', '-b', 'side')
+        self.commit(author='a\tb@example.com')
+        self.git('checkout', '-q', 'main')
+        self.no_env_ident(self.GOOD)
+        self.refused('git cherry-pick --allow-empty side && git push origin main')
+
+    def test_r6_an_empty_dot_git_does_not_hide_a_bare_repo(self):
+        self.commit(author=self.BAD)
+        mirror = os.path.join(self.base, 'mirror.git')
+        self.git('clone', '-q', '--bare', self.repo, mirror, cwd=self.base)
+        self.git('--git-dir', mirror, 'remote', 'set-url', 'origin', self.URL)
+        self.refused(cwd=mirror)
+        os.mkdir(os.path.join(mirror, '.git'))
+        self.refused(cwd=mirror)
+
+    def test_r6_a_failing_merged_tag_call_keeps_the_bad_tags(self):
+        self.commit()
+        self.git('tag', '-a', '-m', 'm', 'v1', GIT_COMMITTER_EMAIL=self.BAD)
+        real = pushguard.git_in(self.repo, [])
+
+        def git(*a):
+            if any(word.startswith('--merged=') for word in a):
+                raise subprocess.TimeoutExpired('git', 1)
+            return real(*a)
+        self.assertEqual(pushguard.bad_tags(git, {'refs/tags'}, ['HEAD']), {'refs/tags/v1'})
 
     def test_the_script_refuses_and_is_silent_on_bad_input(self):
         def run(stdin):

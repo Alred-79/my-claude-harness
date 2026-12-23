@@ -282,6 +282,20 @@ def repo_env(env):
     return {k: os.path.expanduser(env[k]) for k in ('GIT_DIR', 'GIT_WORK_TREE') if k in env and not unknown(env[k])}
 
 
+def is_bare(folder):
+    """Whether `folder` is itself a bare repo, not a work tree or a folder that only has the same names in it."""
+    dot = os.path.join(folder, '.git')
+    if os.path.isfile(dot) or os.path.exists(os.path.join(dot, 'HEAD')):
+        return False
+    if not all(os.path.isdir(os.path.join(folder, name)) for name in ('objects', 'refs')):
+        return False
+    head = os.path.join(folder, 'HEAD')
+    if not os.path.isfile(head):
+        return False
+    with open(head, errors='replace') as f:
+        return bool(re.match(r'ref:|([0-9a-f]{40}|[0-9a-f]{64})\s*$', f.read(100)))
+
+
 def git_in(folder, repo, extra=None):
     """The one way git is run. A bare repo must be named (safe.bareRepository), so one the command is in gets
     --git-dir."""
@@ -290,9 +304,7 @@ def git_in(folder, repo, extra=None):
     for flag, value in zip(repo, repo[1:]):
         if flag == '-C':
             at = os.path.join(at, value)
-    if (not env.get('GIT_DIR') and not any(a.startswith('--git-dir') for a in repo)
-            and os.path.isfile(os.path.join(at, 'HEAD')) and os.path.isdir(os.path.join(at, 'objects'))
-            and os.path.isdir(os.path.join(at, 'refs')) and not os.path.lexists(os.path.join(at, '.git'))):
+    if not env.get('GIT_DIR') and not any(a.startswith('--git-dir') for a in repo) and is_bare(at):
         repo = [*repo, '--git-dir', os.path.abspath(at)]
     options = [word for setting in SAFE for word in ('-c', setting)]
 
@@ -351,6 +363,14 @@ def switched(git, sub, args, head, created):
     return sha, branch
 
 
+def matching(git, remote, created):
+    """The local branches that have a branch of the same name on `remote`, as the commit the command leaves each one at."""
+    def names(prefix):
+        return {r[len(prefix):] for r in git('for-each-ref', '--format=%(refname)', prefix).split('\n') if r}
+    both = (names('refs/heads/') | set(created)) & names(f'refs/remotes/{remote}/')
+    return [created.get(n, 'refs/heads/' + n) for n in sorted(both)]
+
+
 def commit_tips(git, args, changed, head, created):
     """What `git push <args>` sends, as (tips, tracking refs to leave out, tag patterns, commits whose tags follow),
     or None when nothing goes to github.com.
@@ -405,7 +425,10 @@ def commit_tips(git, args, changed, head, created):
         if spec == 'tag':
             spec = 'refs/tags/' + next(words, '')
         if spec.lstrip('+') == ':':  # the branches both sides have
-            tips.append('--branches')
+            if known:
+                tips += matching(git, known, created)
+            else:  # no tracking refs say what the other side has
+                tips.append('--branches')
             continue
         src = spec.lstrip('+').split(':')[0]  # empty for a delete
         if not src or src.startswith('^'):
@@ -443,10 +466,14 @@ def bad_tags(git, patterns, followed):
     """The annotated tags with a bad tagger email, among those matching `patterns` and those reachable from the
     `followed` commits."""
     form, lines = '--format=%(refname)%09%(taggeremail:trim)', []
-    if patterns:
-        lines += git('for-each-ref', form, *sorted(patterns)).split('\n')
+    asks = [sorted(patterns)] if patterns else []
     if followed:
-        lines += git('for-each-ref', form, *[f'--merged={c}' for c in followed], 'refs/tags').split('\n')
+        asks.append([*[f'--merged={c}' for c in followed], 'refs/tags'])
+    for ask in asks:
+        try:
+            lines += git('for-each-ref', form, *ask).split('\n')
+        except (OSError, ValueError, subprocess.SubprocessError):
+            pass  # what the other call finds still counts
     found = (line.partition('\t') for line in lines)  # a lightweight tag has no tagger
     return {ref for ref, _, email in found if email and bad_email(email)}
 
@@ -511,7 +538,8 @@ def outgoing(what, folder, repo, args, made, env):
                 for ref in plain_args(sub_args, PICK_VALUED):
                     log = git('log', '--no-walk', '--no-show-signature', '--format=%H%x09%ae',
                               '--end-of-options', ref, '--')
-                    bad.update(sha for sha, email in (l.split('\t') for l in log.split('\n') if l) if bad_email(email))
+                    bad.update(sha for sha, *emails in (l.split('\t') for l in log.split('\n') if l)
+                               if any(bad_email(e) for e in emails))
             if not (sub in ('merge', 'pull') and '--squash' in sub_args):  # a squash makes no commit itself
                 email = configured.get(False)
                 if email is None and True in configured and not there('config', '--local', '--get', 'user.email'):
