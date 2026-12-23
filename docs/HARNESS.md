@@ -182,6 +182,12 @@ Escapes: delete the lock file the refusal names, or all of them with `rm ~/.clau
 
 Not caught: your own edits outside Claude Code; writes the command does not show (`python -c`, a script that writes, `find -delete`, a path in a variable). A Bash command that mixes the lock folder with other paths is checked for the other paths.
 
+## Push guard
+
+`guard/pushguard.py` runs before every Bash call, in the main chat and in subagents. When a command would `git push` to GitHub, it refuses if any outgoing commit's author or committer email is not a GitHub noreply address. The refusal says how many commits and gives the fix. You set the global git email to your noreply address and then rewrite the unpushed commits. It never prints the email.
+
+It has no setting to turn it off. It is a safety net, not a sandbox. A push hidden in a script or alias is not seen, and any error allows the call.
+
 ## Requirements and limits
 
 - Python 3 and the `claude` CLI on PATH. Without the CLI, plugins are skipped and their skills get no card.

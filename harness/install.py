@@ -36,7 +36,7 @@ OLD_WINDOW = 400000  # what versions set that did not record it in the manifest
 # /quick (or the words "quick question"), /think, /heavy, /agentview, /pause and /unpause are only ever typed by the user, so they need no card. grilling interviews the user (the
 # installed loop-me runs it), so no worker gets it either.
 MAIN_SKILLS = {'save', 'brainstorming', 'grilling'}
-GUARD_FILES = ['guard.py', 'burst.py', 'route.py', 'context.py', 'project.py', 'wrapup.py', 'autosave.py', 'usage.py', 'statusline.py', 'lock.py', 'agentview.py', 'handoff.py', 'pause.py', 'cq', 'tests.py']
+GUARD_FILES = ['guard.py', 'burst.py', 'route.py', 'context.py', 'project.py', 'wrapup.py', 'autosave.py', 'usage.py', 'statusline.py', 'lock.py', 'pushguard.py', 'agentview.py', 'handoff.py', 'pause.py', 'cq', 'tests.py']
 RULE_FILES = ['shared.md', 'main.md', 'routing.md', 'subagent.md']
 # Left by earlier versions: one rules file, the main rules' old name, the orchestrator launcher,
 # the skill cards as one file.
@@ -223,11 +223,13 @@ class Install:
         wrapup = {'type': 'command', 'command': self.hook_cmd('wrapup.py'), 'timeout': 15}
         autosave = {'type': 'command', 'command': self.hook_cmd('autosave.py'), 'timeout': 15}
         lock = {'type': 'command', 'command': self.hook_cmd('lock.py'), 'timeout': 15}  # one chat edits a repo at a time
+        push = {'type': 'command', 'command': self.hook_cmd('pushguard.py'), 'timeout': 15}  # noreply emails only
         # /pause holds a subagent's tool call up to pause.LAPSE (24 h); the timeout outlasts it (docs/specs/pause.md R6)
         hold = {'type': 'command', 'command': self.hook_cmd('pause.py'), 'timeout': 90000}
         return {'PreToolUse': [{'matcher': '*', 'hooks': [guard]},
                                {'matcher': '*', 'hooks': [route]},  # every tool: route.py limits the main chat's tools
                                {'matcher': 'Edit|Write|MultiEdit|NotebookEdit|Bash', 'hooks': [lock]},
+                               {'matcher': 'Bash', 'hooks': [push]},
                                {'matcher': '*', 'hooks': [hold]}],
                 'PostToolUse': [{'matcher': '*', 'hooks': [guard, autosave]}],
                 'UserPromptSubmit': [{'hooks': [route]}],
