@@ -74,7 +74,7 @@ It explains and de-risks the change you are shipping, where code-review is for h
 Its eval seeds a change with a subtly false commit claim and a caller a grep misses, and scores grounding every line in the diff or a real run. The full benchmark has not been run.
 
 **[save](../skills/save/).**
-Part of the harness rather than a standalone skill: when a topic is settled, changed, dropped or parked, the main chat picks the entries, a cheap worker prepares the text, and you get one numbered list. On your yes, in the chat or as `/compact yes`, it is written to the project's `docs/` folder and committed. You can also type `/save`. It has no eval cases. [HARNESS.md](HARNESS.md#project-files-and-save) lists the files and what is tested.
+Part of the harness rather than a standalone skill: you type `/save`, or the main chat suggests it in one line when choices pile up. A reminder at 350k tokens or a compaction summary listing "Agreed but not saved" brings it up too. The main chat picks the entries, a cheap worker prepares the text, and you get one numbered list. On your yes, in the chat or as `/compact yes`, it is written to the project's `docs/` folder and committed. It has no eval cases. [HARNESS.md](HARNESS.md#project-files-and-save) lists the files and what is tested.
 
 explain-changes and adversarial-verify form one pipeline: the first briefs any change you ship, the second blind-audits the claims in that brief.
 

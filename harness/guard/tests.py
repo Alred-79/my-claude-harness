@@ -1071,6 +1071,15 @@ class Successors(unittest.TestCase):
         self.head(1, via='log')
         self.assertFalse(self.denied(self.next()))
 
+    def test_a_budget_line_may_end_in_punctuation_or_sit_in_backticks(self):
+        for line in ('successors: 2.', 'successors: 2,', 'successors: 2;', '(successors: 2)', '`successors: 2`.', 'successors: 2\r'):
+            self.assertEqual(route.successor_budget(f'Goal: x.\n{line}\nMore.'), 2, line)
+            self.assertTrue(route.no_chain(f'Continue.\n{line.replace("2", "0")}\nMore.'), line)
+        self.assertFalse(route.no_chain('Continue.\nsuccessors: 0.\nsuccessors: 1.'))
+        self.assertIsNone(route.successor_budget('Goal.\nsuccessors: 2, then 3\n'))
+        self.head(brief='Goal: x.\nsuccessors: 2,\nMore.')
+        self.assertFalse(self.denied(self.next('Continue.\nsuccessors: 0.')))
+
     def test_refused_unless_run_in_background_is_false(self):
         self.head(2)
         for flag in (self.OMIT, None, 0, 'false', True):
@@ -3625,12 +3634,15 @@ class Save(ProjectCase):
         self.assertEqual(self.lines[1:], ['clean\tdocs/PROJECT.md', 'new\tdocs/specs/login.md'])
         self.edit(at, 'docs/PROJECT.md', lambda t: t.replace('## Later', '- Add a login. Why: asked.\n\n## Later'))
         self.edit(at, 'docs/specs/login.md', SPEC)
-        shown, warned = self.ready('1. Add a login. Why: asked.', 'Add a login').split('\n\nNote warnings', 1)  # nothing links the new spec
+        self.assertIn('docs/specs/login.md becomes Agreed and no list item names specs/login.md', self.not_ready('1. Add a login. Why: asked.'))
+        items = '1. Add a login. Why: asked. Agreed: specs/login.md'
+        shown, warned = self.ready(items, 'Add a login').split('\n\nNote warnings', 1)  # nothing links the new spec
         self.assertIn('docs/specs/login.md is linked from no other note', warned)
-        self.assertEqual(shown, '1. Add a login. Why: asked.\n\nAlso saved, not listed above:' + ''.join(
-            f'\n- docs/specs/login.md: {line}' for line in re.findall(r'(?m)^- (R\d\. .*)', SPEC))
-            + ''.join(f'\n- docs/specs/login.md: {line}' for line in ('# Login', 'Status: Agreed 2026-12-01', '## Requirements',
-                                                                     '## Check results', 'R1: passed 2026-12-02')))
+        self.assertEqual(shown, '\n'.join([items, '', project.RECORDED] + [f'{n}. docs/specs/login.md: new in this save: {line}' for n, line in
+                                           enumerate(re.findall(r'(?m)^- (R\d\. .*)', SPEC), 2)]))  # the rest is in the log (D2)
+        log = self.read(f'docs/work/save-log/{os.path.basename(at)[len("save-"):]}.md')
+        for line in ['+- Add a login. Why: asked.', '+++ b/docs/specs/login.md'] + [f'+{l}' for l in SPEC.split('\n') if l]:
+            self.assertIn(f'\n{line}\n', log)
         self.assertEqual(self.read('docs/PROJECT.md'), before)
         self.assertNotIn('docs/work', self.git('status', '--porcelain', '-uall'))
         out = self.apply()
@@ -3650,13 +3662,13 @@ class Save(ProjectCase):
         self.edit(at, 'docs/PROJECT.md', lambda t: t.replace('- Use SQLite for storage. Why: one user. (2026-12-01)', '- Use Postgres for storage. Why: many users.')
                   .replace('- Not doing a mobile app: no demand. (2026-12-01)\n', ''))
         self.edit(at, 'docs/specs/login.md', lambda t: t.replace('five fail', 'three fail').replace('- R1: passed 2026-12-02\n', ''))
-        self.assertEqual(self.ready('1. Changed: was SQLite, now Postgres'), '\n'.join([
-            '1. Changed: was SQLite, now Postgres', '', 'Also saved, not listed above:',
-            '- docs/PROJECT.md: Use Postgres for storage. Why: many users.',
-            '- docs/specs/login.md: R2. WHEN three fail, THEN lock.', '', 'Lines removed or replaced:',
-            '- docs/PROJECT.md: Use SQLite for storage. Why: one user. (2026-12-01)',
-            '- docs/PROJECT.md: Not doing a mobile app: no demand. (2026-12-01)',
-            '- docs/specs/login.md: R2. WHEN five fail, THEN lock.']))
+        items = ('1. Use Postgres for storage. Why: many users. Replaces: Use SQLite for storage. Why: one user.\n'
+                 '2. Mobile app back on. Replaces: Not doing a mobile app: no demand\n3. R2. WHEN three fail, THEN lock. Replaces: R2. WHEN five fail, THEN lock.')
+        self.assertEqual(self.ready(items), '\n'.join([
+            *items.split('\n'), '', 'Recorded decisions this save takes out, rewords or retags (answer keep <n> to keep one):',
+            '4. docs/PROJECT.md: Use SQLite for storage. Why: one user. (2026-12-01)',
+            '5. docs/PROJECT.md: Not doing a mobile app: no demand. (2026-12-01)',
+            '6. docs/specs/login.md: R2. WHEN five fail, THEN lock.']))
 
     def test_a_requirement_changed_on_disk_is_named_and_committed_though_the_save_did_not_edit_it(self):
         self.repo()
@@ -3665,11 +3677,8 @@ class Save(ProjectCase):
         self.put('docs/specs/login.md', built)  # the orchestrator's correction and check result
         self.draft('docs/STATE.md', 'docs/specs/login.md')
         self.assertEqual(self.lines[1:], ['clean\tdocs/STATE.md', 'uncommitted\tdocs/specs/login.md'])
-        self.assertEqual(self.ready('1. Done: login'), '1. Done: login\n\nAlso saved, not listed above:\n'
-                                                      '- docs/specs/login.md: R2. WHEN three fail, THEN lock.\n'
-                                                      '- docs/specs/login.md: R2: passed 2026-12-20\n\n'
-                                                      'Lines removed or replaced:\n'
-                                                      '- docs/specs/login.md: R2. WHEN five fail, THEN lock.')
+        self.assertEqual(self.ready('1. Done: login. Replaces: R2. WHEN five fail, THEN lock.'), '1. Done: login. Replaces: R2. WHEN five fail, THEN lock.\n\nRecorded decisions this save takes out, rewords or retags (answer keep <n> to keep one):\n'
+                                                      '2. docs/specs/login.md: R2. WHEN five fail, THEN lock.')
         self.assertIn('Saved: Save (', self.apply())
         self.assertEqual(self.git('show', 'HEAD:docs/specs/login.md'), built)
         self.assertEqual(self.git('status', '--porcelain'), '')
@@ -3697,7 +3706,8 @@ class Save(ProjectCase):
         self.assertIn('still states', self.not_ready('1. x'))  # in the save, and still not changed
         for name in ('docs/specs/login.md', 'docs/notes/data.md'):
             self.edit(at, name, lambda t: t.replace('Use SQLite for storage', 'Use Postgres'))
-        self.ready('1. Changed: was SQLite, now Postgres')
+        self.ready('1. Use Postgres. Why: many. Not: Use SQLite for storage. Replaces: Use SQLite for storage. Why: one user.\n'
+                   '2. Use Postgres. Why: it is in PROJECT.md. Replaces: Use SQLite for storage. Why: it is in PROJECT.md.')
         self.assertIn('Saved', self.apply())
         for name in ('docs/specs/login.md', 'docs/notes/data.md'):
             self.assertNotIn('SQLite', self.read(name))
@@ -3711,7 +3721,7 @@ class Save(ProjectCase):
         def refused(name, text, *why):
             self.edit(at, 'docs/PROJECT.md', project_md), self.edit(at, 'docs/STATE.md', state_md), self.edit(at, 'docs/specs/a.md', SPEC)
             self.edit(at, name, text)
-            out = self.not_ready('1. x')
+            out = self.not_ready('1. specs/a.md: x')
             for part in why:
                 self.assertIn(part, out)
             return out
@@ -3861,18 +3871,18 @@ class Save(ProjectCase):
         at = self.draft('docs/PROJECT.md', 'docs/decisions/001-storage.md')
         self.edit(at, 'docs/PROJECT.md', lambda t: t.replace('- Use SQLite for storage. Why: one user. [more](decisions/001-storage.md) (agreed, 2026-12-01)',
                                                              '- Use Postgres for storage. Why: many users. [more](decisions/001-storage.md) (agreed, 2026-12-21)'))
-        warned = self.warned('1. Use Postgres for storage. Why: many users.')
+        warned = self.warned('1. Use Postgres for storage. Why: many users. Replaces: Use SQLite for storage. Why: one user.')
         self.assertIn('docs/decisions/001-storage.md has no "Superseded <date> by <new choice>." line', warned)
         self.cli('--discard', self.root)
         at = self.draft('docs/PROJECT.md', 'docs/decisions/001-storage.md')
         self.edit(at, 'docs/PROJECT.md', lambda t: t.replace('- Use SQLite for storage. Why: one user. [more](decisions/001-storage.md) (agreed, 2026-12-01)',
                                                              '- Use Postgres for storage. Why: many users. [more](decisions/001-storage.md) (agreed, 2026-12-21)'))
         self.edit(at, 'docs/decisions/001-storage.md', lambda t: t.replace('# 001 Storage\n', '# 001 Storage\n\nSuperseded 2026-12-21 by Postgres for storage.\n'))
-        self.assertEqual(self.warned('1. Use Postgres for storage. Why: many users.'), '')
+        self.assertEqual(self.warned('1. Use Postgres for storage. Why: many users. Replaces: Use SQLite for storage. Why: one user.'), '')
         self.cli('--discard', self.root)
         at = self.draft('docs/PROJECT.md')  # only the reason changes: the choice stands
         self.edit(at, 'docs/PROJECT.md', lambda t: t.replace('Why: one user.', 'Why: one user, and it is simple.'))
-        self.assertEqual(self.warned('1. Use SQLite for storage. Why: one user, and it is simple.'), '')
+        self.assertEqual(self.warned('1. Use SQLite for storage. Why: one user, and it is simple. Replaces: Use SQLite for storage. Why: one user.'), '')
 
     def test_ready_checks_the_list_and_the_headline(self):
         self.repo()
@@ -3890,13 +3900,14 @@ class Save(ProjectCase):
         self.assertIn('Saved', self.apply())
         self.assertEqual(self.git('log', '-n1', '--format=%B').strip(), 'Labels are generated by a script')
 
-    def test_a_removed_spec_names_each_requirement_and_stays_within_one_hook_output(self):
+    def test_a_removed_spec_is_one_line_with_its_count_its_requirements_logged_and_stays_within_one_hook_output(self):
         self.repo()
         self.notes(spec=SPEC.replace('- R3.', ''.join(f'- R{n}. WHEN {"x" * 390}, THEN y.\n' for n in range(4, 60)) + '- R3.'))
         at = self.draft('docs/specs/login.md')
         self.edit(at, 'docs/specs/login.md', None)
-        final = self.ready('1. Dropped the login: ' + 'x' * 2400)
-        self.assertEqual(final.count('\n- docs/specs/login.md: R'), 59)
+        final = self.ready('1. Dropped the login: ' + 'x' * 2400 + ' Replaces: docs/specs/login.md')
+        self.assertRegex(final, r'\n2\. docs/specs/login\.md: removed whole, with 59 recorded decisions: R1\. .*; and 56 more$')
+        self.assertEqual(len(re.findall(r'\n-- R\d+\. WHEN', self.read(f'docs/work/save-log/{os.path.basename(at)[len("save-"):]}.md'))), 59)
         self.assertLessEqual(len(final), project.SHOWN_MAX)
         self.assertLess(len(self.added(waiting_only=True)), 10000)  # Claude Code cuts one hook's text there
         self.assertIn(final, self.added(waiting_only=True))
@@ -3924,7 +3935,7 @@ class Save(ProjectCase):
         self.edit(at, 'docs/specs/b.md', SPEC)  # written without --draft
         self.assertIn('docs/specs/b.md is not in the draft yet', self.not_ready('1. x'))
         self.draft('docs/specs/b.md')
-        self.ready('1. x')
+        self.ready('1. specs/a.md, specs/b.md')
         os.symlink(outside, os.path.join(self.root, 'docs/specs'))  # planted after the list was made
         self.assertIn('is a symlink', self.cli('--apply', self.root)[1])
         self.assertEqual(os.listdir(outside), [])
@@ -3956,7 +3967,7 @@ class Save(ProjectCase):
         self.edit(at, 'docs/STATE.md', lambda t: t.replace('- by hand\n', '- better\n'))
         self.edit(at, 'docs/specs/login.md', None)
         self.edit(at, 'docs/specs/new.md', SPEC)
-        self.ready('1. x')
+        self.ready('1. x. Replaces: docs/specs/login.md. Agreed: specs/new.md')
         self.say(self.shown)
         hook = self.put('.git/hooks/pre-commit', '#!/bin/sh\necho "formatted" >> docs/PROJECT.md\necho no docs today >&2\nexit 1\n')
         os.chmod(hook, 0o755)
@@ -4008,7 +4019,7 @@ class Save(ProjectCase):
             at = self.draft('docs/PROJECT.md')
             self.assertEqual(self.lines[1:], ['uncommitted\tdocs/PROJECT.md'])
             self.edit(at, 'docs/PROJECT.md', lambda t: t.replace('Use SQLite', 'Use Postgres'))
-            self.ready('1. x')
+            self.ready('1. Use Postgres for storage. Why: one user. Replaces: Use SQLite for storage. Why: one user.')
             why = 'git ignores docs/PROJECT.md' if ignored else 'this is not a git repository'
             self.assertEqual(self.apply(), f'Saved: Save. Moved aside: docs/PROJECT.md. Not committed: {why}\n')
             self.assertEqual(self.read(f'docs/work/removed/{os.path.basename(at)}/docs/PROJECT.md'), old)
@@ -4024,7 +4035,7 @@ class Save(ProjectCase):
                 names = ('docs/PROJECT.md', 'docs/STATE.md', 'docs/specs/login.md')
                 at = self.draft(*names)
                 self.edit(at, names[0], lambda t: t + '- idea\n'), self.edit(at, names[1], lambda t: t + '- task\n'), self.edit(at, names[2], None)
-                self.ready('1. x')
+                self.ready('1. x. Replaces: docs/specs/login.md')
                 left = [step]
 
                 def dying(root, name, text):
@@ -4042,7 +4053,7 @@ class Save(ProjectCase):
                     project.command(['--apply', self.root])
                 if not finish:
                     self.draft()
-                    self.assertIn('- docs/specs/login.md: R1.', self.ready('1. x'))  # whatever was written is still listed
+                    self.assertIn('2. docs/specs/login.md: removed whole, with 3 recorded decisions', self.ready('1. x. Replaces: docs/specs/login.md'))  # still listed
                 self.assertIn('Saved: Save (', self.apply())
                 self.assertEqual(self.git('status', '--porcelain'), '')
                 self.assertIn('- idea', self.read(names[0]))
@@ -4160,7 +4171,8 @@ class Save(ProjectCase):
             else:
                 code, _, said = self.compact('yes', session='A')
                 self.assertEqual(code, 2)
-            self.assertIn('docs/PROJECT.md changed after this list was made, as when another chat saved, so nothing was written', said)
+            self.assertIn('docs/PROJECT.md changed after this list was made, by another chat, or an agent or edit in this chat, '
+                          'so nothing was written', said)
             self.assertEqual((self.read('docs/PROJECT.md'), self.git('rev-parse', 'HEAD'), self.git('status', '--porcelain')), before)
             for command in (['--draft', self.root], ['--ready', self.root, 'Save']):
                 self.assertIn('changed after this list was made', self.cli(*command, session='A')[1])
@@ -4261,7 +4273,7 @@ class Save(ProjectCase):
             self.assertNotIn('made there True', self.read('docs/STATE.md'))
 
     # ---- only what was shown
-    def test_a_denied_item_left_in_the_copies_is_shown_and_an_unconfirmed_edit_too(self):
+    def test_a_denied_item_left_in_the_copies_is_refused_and_an_unconfirmed_edit_is_logged_not_shown(self):
         self.repo()
         self.notes()
         self.put('docs/PROJECT.md', self.add('Sell the data. Why: money.')(self.read('docs/PROJECT.md')))  # by hand, in no commit
@@ -4269,10 +4281,14 @@ class Save(ProjectCase):
         self.edit(at, 'docs/PROJECT.md', self.add('Charge per seat. Why: simple.'))
         self.edit(at, 'docs/PROJECT.md', self.add('Use Redis for queues. Why: fast.'))
         self.edit(at, 'docs/STATE.md', lambda t: t + '- Hire a designer\n')
-        shown = self.ready('Decided\n1. Use Redis for queues. Why: fast.\n\nDropped\n2. Charge per seat: denied')
-        self.assertEqual(shown.split('\n\n' + project.ADDED)[1], '\n- docs/PROJECT.md: Sell the data. Why: money.'
-                         '\n- docs/PROJECT.md: Charge per seat. Why: simple.\n- docs/STATE.md: Hire a designer'
-                         f'\n\n{project.MOVED}\n- Moved aside: docs/PROJECT.md (old text not in git)')  # the hand edit
+        items = 'Decided\n1. Use Redis for queues. Why: fast.\n\nDropped\n2. Charge per seat: denied'
+        self.assertIn('"Charge per seat. Why: simple." would be recorded as a decision no list item states', self.not_ready(items))
+        self.edit(at, 'docs/PROJECT.md', lambda t: t.replace('- Charge per seat. Why: simple.\n', ''))
+        self.assertEqual(self.ready(items), items)  # D2: the save list no longer shows them
+        log = self.read(f'docs/work/save-log/{os.path.basename(at)[len("save-"):]}.md')
+        for line in ('+- Sell the data. Why: money.', '+- Hire a designer',
+                     '- docs/PROJECT.md (old text not in git)'):  # the hand edit
+            self.assertIn(f'\n{line}\n', log)
 
     def test_a_spec_becomes_agreed_only_with_every_requirement_shown(self):
         self.repo()
@@ -4280,8 +4296,9 @@ class Save(ProjectCase):
         at = self.draft('docs/specs/login.md')
         self.edit(at, 'docs/specs/login.md', SPEC)
         shown = self.ready('Specs\n1. specs/login.md: Draft to Agreed\n2. R1. WHEN ' + SPEC.split('R1. WHEN ')[1].split('\n')[0])
-        for line in re.findall(r'(?m)^- (R\d+\. .*)', SPEC):
-            self.assertEqual(shown.count(line), 1, line)
+        log = self.read(f'docs/work/save-log/{os.path.basename(at)[len("save-"):]}.md')
+        self.assertEqual(shown, 'Specs\n1. specs/login.md: Draft to Agreed\n2. R1. WHEN a password is wrong, THEN say so.')  # D2
+        self.assertIn('\n-Status: Draft\n+Status: Agreed 2026-12-01\n', log)
         self.put('docs/specs/login.md', self.read('docs/specs/login.md').replace('five fail', 'ten fail'))  # another chat's Draft
         self.say(shown)
         self.assertIn('changed after this list was made', self.compact('yes')[2])
@@ -4289,28 +4306,35 @@ class Save(ProjectCase):
         self.cli('--discard', self.root)
         at = self.draft('docs/specs/login.md')
         self.edit(at, 'docs/specs/login.md', lambda t: t.replace('Status: Draft', 'Status: Agreed 2026-12-20'))
-        self.assertIn('R2. WHEN ten fail', self.ready('1. specs/login.md: Draft to Agreed'))
+        self.ready('1. specs/login.md: Draft to Agreed')
+        self.assertIn('\n+- R2. WHEN ten fail', self.read(f'docs/work/save-log/{os.path.basename(at)[len("save-"):]}.md'))
 
     def test_removed_decisions_are_listed_wherever_and_however_they_are_written(self):
         self.repo()
         self.notes(spec=SPEC)
-        self.put('docs/notes/data.md', '# Data\n\n### Storage\n1. Keep a year of logs. Why: audits.\n* Back up nightly to\n  the second disk.\n'
-                                       '\n## Checkout\n- **Cards only.** Why: fees.\n\n## Checks\n- R9: passed\n')
+        self.put('docs/notes/data.md', '# Data\n\n### Storage\n1. Keep a year of logs. Why: audits. (you, 2026-12-01)\n'
+                                       '* Back up nightly to\n  the second disk. (agreed, 2026-12-01)\n'
+                                       '\n## Decisions\n- **Cards only.** Why: fees.\n- Cache it. (assumed, 2026-12-01)\n'
+                                       '\n## Checkout\n- Show a total.\n\n## Checks\n- R9: passed\n')
         self.commit('more')
         at = self.draft('docs/notes/data.md')
         self.edit(at, 'docs/notes/data.md', '# Data\n')
-        self.assertEqual(self.ready('1. Tidy').split(project.REMOVED)[1],
-                         '\n- docs/notes/data.md: Keep a year of logs. Why: audits.\n- docs/notes/data.md: Back up nightly to the second disk.'
-                         '\n- docs/notes/data.md: **Cards only.** Why: fees.')
+        self.assertEqual(self.ready('1. Tidy. Replaces: Keep a year of logs. Why: audits.\n2. Replaces: Back up nightly to the second disk.'
+                                    '\n3. Replaces: Cards only. Why: fees.\n4. Replaces: Show a total.').split('Recorded decisions this save takes out, rewords or retags (answer keep <n> to keep one):')[1],
+                         '\n5. docs/notes/data.md: Keep a year of logs. Why: audits. (you, 2026-12-01)'
+                         '\n6. docs/notes/data.md: Back up nightly to the second disk. (agreed, 2026-12-01)'
+                         '\n7. docs/notes/data.md: **Cards only.** Why: fees.'
+                         '\n8. docs/notes/data.md: Show a total.')  # the assumed line goes silently, a plain one in notes/ does not
 
     def test_a_changed_requirement_loses_its_old_result(self):
         self.repo()
         self.notes(spec=SPEC + '- R2: passed 2026-12-02\n- R3: passed 2026-12-02\n')
         at = self.draft('docs/specs/login.md')
         self.edit(at, 'docs/specs/login.md', lambda t: t.replace('five fail', 'three fail'))
-        self.assertEqual(self.not_ready('1. x'), 'docs/specs/login.md: take out the check result of R2, which this save changes\n')
+        items = '1. R2. WHEN three fail, THEN lock. Replaces: R2. WHEN five fail, THEN lock.'
+        self.assertEqual(self.not_ready(items), 'docs/specs/login.md: take out the check result of R2, which this save changes\n')
         self.edit(at, 'docs/specs/login.md', lambda t: t.replace('- R2: passed 2026-12-02\n', ''))
-        self.ready('1. x')
+        self.ready(items)
         self.assertIn('Saved', self.apply())
         self.assertIn('- R3: passed', self.read('docs/specs/login.md'))
         self.assertNotIn('R2: passed', self.read('docs/specs/login.md'))
@@ -4320,7 +4344,8 @@ class Save(ProjectCase):
         self.notes(spec=SPEC)
         self.put('docs/specs/login.md', SPEC.replace('say so', 'say nothing'))  # R1 changed by hand, its result kept
         self.draft('docs/specs/login.md')
-        self.assertEqual(self.not_ready('1. x'), 'docs/specs/login.md: take out the check result of R1, which this save changes\n')
+        self.assertEqual(self.not_ready('1. x. Replaces: R1. WHEN a password is wrong, THEN say so.'),
+                         'docs/specs/login.md: take out the check result of R1, which this save changes\n')
 
     def test_a_short_choice_taken_out_is_refused_while_notes_or_old_decisions_state_it(self):
         for where in ('docs/notes/data.md', 'docs/decisions/0001.md'):
@@ -4347,7 +4372,8 @@ class Save(ProjectCase):
         before = self.git('rev-parse', 'HEAD')
         code, said = self.cli('--apply', self.root, session='A')
         self.assertEqual(code, 1)
-        self.assertIn('the notes changed after this list was made, as when another chat saved, so nothing was written', said)
+        self.assertIn('the notes outside this save changed after this list was made (docs/specs/login.md), by another chat, '
+                      'or an agent or edit in this chat, so nothing was written', said)
         self.assertEqual(self.git('rev-parse', 'HEAD'), before)
         self.assertNotIn('Use Redis', self.read('docs/PROJECT.md'))
         self.put('docs/STATE.md', project.set_progress(self.read('docs/STATE.md'), '- specs/login.md: R1 building (2026-12-20 10:00)'))
@@ -4358,7 +4384,7 @@ class Save(ProjectCase):
         self.put('docs/STATE.md', project.set_progress(self.read('docs/STATE.md'), '- specs/login.md: R1 built (2026-12-20 11:00)'))
         self.assertIn('Saved', self.apply(session='A'))  # a progress line written meanwhile does not stop it
 
-    def test_text_outside_the_list_items_is_shown_too(self):
+    def test_text_outside_the_list_items_is_logged_too(self):
         self.repo()
         self.notes(spec=SPEC)
         self.put('docs/PROJECT.md', self.read('docs/PROJECT.md').replace('## Decisions', '## Vision\nFor one user.\n\n## Decisions'))
@@ -4367,10 +4393,12 @@ class Save(ProjectCase):
         self.edit(at, 'docs/PROJECT.md', lambda t: t.replace('For one user.', 'For banks,\nsold to enterprises.'))
         self.edit(at, 'docs/specs/login.md', lambda t: t + '- R2: passed 2026-12-20\n')
         self.edit(at, 'docs/PROJECT.md', self.add('Use Redis. Why: a.'))
-        self.assertEqual(self.ready('1. Use Redis. Why: a.').split(project.ADDED)[1],
-                         '\n- docs/PROJECT.md: For banks,\n- docs/PROJECT.md: sold to enterprises.\n- docs/specs/login.md: R2: passed 2026-12-20')
+        self.assertEqual(self.ready('1. Use Redis. Why: a.'), '1. Use Redis. Why: a.')
+        log = self.read(f'docs/work/save-log/{os.path.basename(at)[len("save-"):]}.md')
+        for line in ('-For one user.', '+For banks,', '+sold to enterprises.', '+- R2: passed 2026-12-20'):
+            self.assertIn(f'\n{line}\n', log)
 
-    def test_every_line_added_or_changed_is_shown_unless_an_item_states_it_why_and_all(self):
+    def test_every_line_added_or_changed_is_logged_and_not_shown(self):
         self.repo()
         self.notes(spec=SPEC)
         at = self.draft('docs/PROJECT.md', 'docs/STATE.md')
@@ -4380,9 +4408,11 @@ class Save(ProjectCase):
         self.edit(at, 'docs/PROJECT.md', self.add('Use Kafka. Why: queues.'))
         self.edit(at, 'docs/STATE.md', lambda t: project.set_progress(t, '- specs/login.md: R1 building (2026-12-20 10:00)'))
         shown = self.ready('Decided\n1. Use Redis. Why: speed.\n2. Use Kafka. Why: queues. You said: "kafka"')
-        self.assertEqual(shown.split(project.ADDED)[1], ''.join(f'\n- docs/PROJECT.md: {line}' for line in (
-            '## Choices', '## Plans', 'Use Redis. Why: the CEO insists.', '## Progress', 'We decided to sell to banks.',
-            'Drop consumers. Why: money.', '## Progressive rollout', 'Ship to all.')) + '\n- docs/STATE.md: ## Progress')
+        self.assertEqual(shown, 'Decided\n1. Use Redis. Why: speed.\n2. Use Kafka. Why: queues. You said: "kafka"')
+        log = self.read(f'docs/work/save-log/{os.path.basename(at)[len("save-"):]}.md')
+        for line in ('## Choices', '## Plans', '- Use Redis. Why: the CEO insists.', '## Progress', 'We decided to sell to banks.',
+                     '- Drop consumers. Why: money.', '## Progressive rollout', 'Ship to all.', '- Use Kafka. Why: queues.'):
+            self.assertIn(f'\n+{line}\n', log)
 
     def test_a_save_keeps_each_files_mode(self):
         self.notes()
@@ -4434,7 +4464,7 @@ class Save(ProjectCase):
             at = self.draft('docs/PROJECT.md', 'docs/STATE.md')
             self.edit(at, 'docs/PROJECT.md', lambda t: t.replace('SQLite for', 'Postgres for'))
             self.type('what is open?')
-            self.ready('Needs your call\n1. Ship <now>? Recommended: yes, because x.\n\nDecided\n2. Use `Postgres`. You said: "go"')
+            self.ready('Needs your call\n1. Ship <now>? Recommended: yes, because x.\n\nDecided\n2. Use `Postgres` for storage. Why: one user. Replaces: Use SQLite for storage. Why: one user. You said: "go"')
             lines = self.shown.split('\n')
             item = '| # | Call | Advice |\n|---|---|---|\n| 1 | **Ship &lt;now&gt;?** | Recommended: yes, because x. |' if said == 'yes' else \
                 '- **1.** Ship &lt;now&gt;? *Recommended:* yes,\n  because x.'  # as a table, or decorated and wrapped
@@ -8739,8 +8769,11 @@ class HandoffHook(unittest.TestCase):
 
 
 class SaveCleanup(ProjectCase):
-    """What a save moves aside, shows and empties (docs/specs/save-cleanup.md)."""
+    """What a save moves aside, logs and empties (docs/specs/save-cleanup.md)."""
     OLD = time.time() - 31 * 86400
+
+    def log(self, at):
+        return self.read(f'docs/work/save-log/{os.path.basename(at)[len("save-"):]}.md')
 
     def age(self, name, when):
         path = os.path.join(self.root, name)
@@ -8924,7 +8957,7 @@ class SaveCleanup(ProjectCase):
         self.assertTrue(self.removed(os.path.basename(at) + '/new/docs/STATE.md'))
 
     # ---- R3, R4
-    def test_a_list_too_long_only_for_moved_files_counts_them(self):
+    def test_files_moved_aside_never_make_the_list_too_long_and_are_all_logged(self):
         self.repo()
         self.notes()
         names = [f'docs/plans/{n:02d}-' + 'p' * 230 + '.md' for n in range(45)]
@@ -8934,7 +8967,8 @@ class SaveCleanup(ProjectCase):
         at = self.draft('docs/STATE.md', *names)
         for name in names:
             self.edit(at, name, None)
-        self.assertIn('45 files moved aside', self.not_ready('1. Done: plans'))
+        self.assertEqual(self.ready('1. Done: plans').split('\n\nNote warnings')[0], '1. Done: plans')  # save-shrink D2
+        self.assertEqual(self.log(at).count(' (finished)\n'), 45)
 
     def test_a_nested_plan_taken_out_is_finished(self):
         self.repo()
@@ -8943,7 +8977,8 @@ class SaveCleanup(ProjectCase):
         self.commit('plan')
         at = self.draft('docs/STATE.md', 'docs/plans/sub/deep plan.md')
         self.edit(at, 'docs/plans/sub/deep plan.md', None)
-        self.assertIn('Moved aside: docs/plans/sub/deep plan.md (finished)', self.ready('1. Done: x'))
+        self.ready('1. Done: x')
+        self.assertIn('\n- docs/plans/sub/deep plan.md (finished)\n', self.log(at))
 
     def moving(self):
         """A plan that is finished and a spec that is dropped, both committed."""
@@ -8956,12 +8991,11 @@ class SaveCleanup(ProjectCase):
         self.edit(at, 'docs/specs/login.md', None)
         return at
 
-    def test_the_list_names_each_file_moved_aside_with_why(self):
-        self.moving()
-        final = self.ready('1. Done: export. Dropped the login')
-        self.assertIn('\n\nMoved to docs/work/removed/, emptied after 30 days:\n- Moved aside: docs/plans/export.md (finished)\n'
-                      '- Moved aside: docs/specs/login.md (dropped)', final)
-        self.assertLessEqual(len(final), project.SHOWN_MAX)
+    def test_the_log_names_each_file_moved_aside_with_why(self):
+        at = self.moving()
+        final = self.ready('1. Done: export. Dropped the login. Replaces: docs/specs/login.md')
+        self.assertNotIn('Moved', final)  # save-shrink D2: in the log, not the list
+        self.assertIn('\n## Moved aside on a yes\n- docs/plans/export.md (finished)\n- docs/specs/login.md (dropped)\n', self.log(at))
 
     def test_a_save_that_moves_nothing_has_no_such_section(self):
         at = self.prepare()
@@ -8974,16 +9008,536 @@ class SaveCleanup(ProjectCase):
         self.put('docs/STATE.md', self.read('docs/STATE.md') + '- by hand\n')  # uncommitted
         at = self.draft('docs/STATE.md')
         self.edit(at, 'docs/STATE.md', lambda t: t.replace('- by hand\n', '- better\n'))
-        self.assertIn('- Moved aside: docs/STATE.md (old text not in git)', self.ready('1. x'))
+        self.ready('1. x')
+        self.assertIn('\n- docs/STATE.md (old text not in git)\n', self.log(at))
 
     def test_the_saved_line_names_the_files_moved_aside(self):
         self.moving()
-        self.ready('1. Done: export. Dropped the login')
+        self.ready('1. Done: export. Dropped the login. Replaces: docs/specs/login.md')
         self.assertRegex(self.apply(), r'^Saved: Save \(\w+\)\. Moved aside: docs/plans/export\.md, docs/specs/login\.md\n$')
 
     def test_the_saved_line_says_nothing_when_nothing_moved(self):
         self.assertNotIn('Moved', self.saved())
 
+
+class SaveShrink(ProjectCase):
+    """docs/plans/save-shrink.md: the list shows the worker's items and then only the recorded decisions a save takes out,
+    rewords or retags (D1, D3). The rest is silent and goes to a log in docs/work/save-log/ (D2, F1)."""
+    HEADING = 'Recorded decisions this save takes out, rewords or retags (answer keep <n> to keep one):'
+
+    def shown_list(self, items, headline='Save'):
+        return self.ready(items, headline).split('\n\nNote warnings', 1)[0]
+
+    def log(self, at):
+        return self.read(f'docs/work/save-log/{os.path.basename(at)[len("save-"):]}.md')
+
+    def prose(self):
+        """Vision prose, an Open line in STATE.md and a parked idea, all committed, and a draft that changes each."""
+        self.repo()
+        self.notes()
+        self.put('docs/PROJECT.md', self.read('docs/PROJECT.md').replace('## Decisions', '## Vision\nFor one user.\n\n## Decisions'))
+        self.put('docs/STATE.md', self.read('docs/STATE.md') + '\n## Open\n- Which queue for jobs?\n')
+        self.commit('vision')
+        at = self.draft('docs/PROJECT.md', 'docs/STATE.md')
+        self.edit(at, 'docs/PROJECT.md', lambda t: t.replace('For one user.', 'For banks.')
+                  .replace('- Dark mode. Parked 2026-12-01: no demand.\n', ''))
+        self.edit(at, 'docs/PROJECT.md', self.add('Use Redis. Why: a.'))
+        self.edit(at, 'docs/STATE.md', lambda t: t.replace('\n## Open\n- Which queue for jobs?\n', '\n- task\n'))
+        return at
+
+    def add(self, line):
+        return lambda t: t.replace('\n\n## Later', f'\n- {line}\n\n## Later')
+
+    # ---- D1, D2: what is shown
+    def test_d2_prose_state_new_lines_and_unrecorded_removals_are_not_shown(self):
+        self.prose()
+        self.assertEqual(self.shown_list('1. Use Redis. Why: a.'), '1. Use Redis. Why: a.')
+
+    def test_d1_recorded_decisions_taken_out_or_reworded_are_listed_numbered_on(self):
+        self.repo()
+        self.notes()
+        self.put('docs/notes/data.md', '# Data\n\n## Storage\n- Keep a year of logs. Why: audits. (you, 2026-12-20)\n'
+                                       '- Back up nightly. (agreed, 2026-12-20)\n- Cache in memory. (assumed, 2026-12-20)\n- Use tabs.\n')
+        self.commit('data')
+        at = self.draft('docs/PROJECT.md', 'docs/notes/data.md')
+        self.edit(at, 'docs/PROJECT.md', lambda t: t.replace('- Not doing a mobile app: no demand. (2026-12-01)\n', ''))
+        self.edit(at, 'docs/notes/data.md', '# Data\n\n## Storage\n- Keep two years of logs. Why: audits. (you, 2026-12-21)\n')
+        self.assertIn('Replaces: not doing a mobile app no demand', self.not_ready('Decided\n1. a\n2. b'))  # D3
+        items = ('Decided\n1. a. Replaces: Not doing a mobile app: no demand\n2. Keep two years of logs. Why: audits. Replaces: '
+                 'Keep a year of logs. Why: audits.; Replaces: Back up nightly.; Replaces: Use tabs.')
+        self.assertEqual(self.shown_list(items), '\n'.join([
+            *items.split('\n'), '', self.HEADING,
+            '3. docs/PROJECT.md: Not doing a mobile app: no demand. (2026-12-01)',
+            '4. docs/notes/data.md: Keep a year of logs. Why: audits. (you, 2026-12-20)',
+            '5. docs/notes/data.md: Back up nightly. (agreed, 2026-12-20)',
+            '6. docs/notes/data.md: Use tabs.']))  # D3: the assumed line goes silently; an untagged one in notes/ does not
+
+    def test_d2_a_tag_change_is_always_listed_and_a_date_change_is_not(self):
+        self.repo()
+        self.notes()
+        self.put('docs/PROJECT.md', self.add('Cache in memory. (assumed, 2026-12-01)')(self.read('docs/PROJECT.md')))
+        self.put('docs/notes/data.md', '# Data\n\n- Ship weekly. (you, 2026-12-01)\n')
+        self.commit('more')
+        at = self.draft('docs/PROJECT.md', 'docs/notes/data.md')
+        self.edit(at, 'docs/PROJECT.md', lambda t: t.replace('one user. (2026-12-01)', 'one user. (you, 2026-12-02)')
+                  .replace('no demand. (2026-12-01)', 'no demand. (2026-12-05)')
+                  .replace('Cache in memory. (assumed, 2026-12-01)', 'Cache in memory. (you, 2026-12-02)'))
+        self.edit(at, 'docs/notes/data.md', lambda t: t.replace('(you, 2026-12-01)', '(assumed, 2026-12-02)'))
+        self.assertIn('retags the recorded decision "Ship weekly. (you, 2026-12-01)" from you to assumed', self.not_ready('1. x'))
+        self.assertEqual(self.shown_list('1. Replaces: Ship weekly'), '\n'.join([
+            '1. Replaces: Ship weekly', '', self.HEADING,
+            '2. docs/PROJECT.md: tag none to you: Use SQLite for storage. Why: one user. (2026-12-01)',
+            '3. docs/PROJECT.md: tag assumed to you: Cache in memory. (assumed, 2026-12-01)',
+            '4. docs/notes/data.md: tag you to assumed: Ship weekly. (you, 2026-12-01)']))
+
+    def test_d1_an_agreed_specs_requirement_reworded_is_listed_but_not_a_drafts(self):
+        for status in ('Status: Agreed 2026-12-01', 'Status: Draft'):
+            self.root = os.path.realpath(tempfile.mkdtemp(dir=TMP))
+            self.repo()
+            self.notes(spec=SPEC.replace('Status: Agreed 2026-12-01', status).replace('- R1: passed 2026-12-02\n', ''))
+            at = self.draft('docs/specs/login.md')
+            self.edit(at, 'docs/specs/login.md', lambda t: t.replace('five fail', 'three fail'))
+            if 'Agreed' in status:
+                self.assertIn('Replaces: r2 when five fail then lock', self.not_ready('1. login: three fail'))
+                self.assertIn('"R2. WHEN three fail, THEN lock." would be recorded as a decision no list item states',
+                              self.not_ready('1. Replaces: R2. WHEN five fail'))
+                items = '1. R2. WHEN three fail, THEN lock. Replaces: R2. WHEN five fail, THEN lock.'
+                self.assertEqual(self.shown_list(items), f'{items}\n\n{self.HEADING}\n2. docs/specs/login.md: R2. WHEN five fail, THEN lock.')
+            else:
+                self.assertEqual(self.shown_list('1. login: three fail'), '1. login: three fail')
+
+    def test_d1_a_whole_file_taken_out_is_one_item_with_its_count(self):
+        self.repo()
+        self.notes(spec=SPEC)
+        at = self.draft('docs/specs/login.md')
+        self.edit(at, 'docs/specs/login.md', None)
+        self.assertIn('no list item says Replaces: docs/specs/login.md', self.not_ready('1. Dropped the login'))
+        self.assertEqual(self.shown_list('1. Dropped the login. Replaces: specs/login.md'),
+                         f'1. Dropped the login. Replaces: specs/login.md\n\n{self.HEADING}\n2. docs/specs/login.md: removed whole, '
+                         'with 3 recorded decisions: R1. WHEN a password is wrong, THEN say so.; R2. WHEN five fail, THEN lock.; '
+                         'R3. WHEN locked, THEN mail the user.')
+
+    def test_a_whole_file_whose_recorded_lines_moved_is_not_listed(self):
+        self.repo()
+        self.notes()
+        line = '- Export as CSV. Why: asked. (you, 2026-12-20)'
+        self.put('docs/plans/export.md', f'# Plan\n\n{line}\n- step one\n')
+        self.commit('plan')
+        at = self.draft('docs/PROJECT.md', 'docs/plans/export.md')
+        self.edit(at, 'docs/plans/export.md', None)
+        self.edit(at, 'docs/PROJECT.md', self.add(line[2:]))
+        self.assertEqual(self.shown_list('1. Done: export'), '1. Done: export')
+
+    def test_a_long_recorded_line_is_cut_near_160_characters(self):
+        self.repo()
+        self.notes()
+        long = 'Keep ' + 'very ' * 60 + 'long logs. (you, 2026-12-20)'
+        self.put('docs/PROJECT.md', self.add(long)(self.read('docs/PROJECT.md')))
+        self.commit('long')
+        at = self.draft('docs/PROJECT.md')
+        self.edit(at, 'docs/PROJECT.md', lambda t: t.replace(f'- {long}\n', ''))
+        item = self.shown_list('1. x. Replaces: Keep very very very very very very very').split('\n')[-1]
+        self.assertTrue(item.startswith('2. docs/PROJECT.md: Keep very') and item.endswith('...'), item)
+        self.assertLessEqual(len(item), len('2. docs/PROJECT.md: ') + 165)
+
+    def test_d1_too_many_to_show_counts_only_the_list_and_the_recorded_part(self):
+        self.repo()
+        self.notes()
+        lines = [f'- Line {n} {"x" * 300}' for n in range(100)]
+        at = self.draft('docs/plans/big.md')
+        self.edit(at, 'docs/plans/big.md', '# Big\n\n' + ''.join(f'{line}\n' for line in lines))
+        self.assertEqual(self.shown_list('1. A big note'), '1. A big note')  # 30,000 characters added, all silent (in notes/ each would need an item)
+        self.apply()
+        at = self.draft('docs/plans/big.md')
+        self.edit(at, 'docs/plans/big.md', '# Big\n\n' + ''.join(f'{line} (you, 2026-12-20)\n' for line in lines))
+        self.assertIn('100 recorded decisions taken out, reworded or retagged, too many to show', self.not_ready('1. Retag'))
+        self.cli('--discard', self.root)
+        self.put('docs/plans/big.md', '# Big\n\n' + ''.join(f'{line} (you, 2026-12-20)\n' for line in lines))
+        self.commit('tagged')
+        at = self.draft('docs/plans/big.md')
+        self.edit(at, 'docs/plans/big.md', '# Big\n\n- One line\n')
+        self.assertIn('too many to show', self.not_ready('1. Cut it'))
+
+    # ---- fix round 1: what counts as recorded, coverage, additions, status
+    def save_of(self, files, edits, extra=()):
+        """A committed project with these files, and a draft that makes these edits (a text, a function or None)."""
+        self.repo()
+        self.notes()
+        for name, text in files.items():
+            self.put(name, text(self.read(name)) if callable(text) else text)
+        self.git('add', 'docs')
+        self.git('commit', '-qm', 'more', '--allow-empty')
+        at = self.draft('docs/PROJECT.md', *edits, *extra)
+        for name, text in edits.items():
+            self.edit(at, name, text)
+        return at
+
+    def refused(self, items, *says):
+        out = self.not_ready(items)
+        for said in says:
+            self.assertIn(said, out)
+        return out
+
+    def takes_out(self, name, line, opening):
+        return (f'{name}: this save takes out the recorded decision "{line}" and no list item says Replaces: {opening}. '
+                'Keep it in the copies, or, if the user changed it in this chat, add Replaces: to that item')
+
+    def states(self, name, line):
+        return (f'{name}: "{line}" would be recorded as a decision no list item states: {project.opening(line)}. State it in '
+                'an item, or take it out of the copies')
+
+    def test_r1_a_new_tagged_line_no_item_states_is_refused_and_one_an_item_states_is_not(self):
+        self.save_of({}, {'docs/PROJECT.md': self.add('Drop the free tier (you, 2026-12-24)')})
+        self.refused('1. Unrelated thing', self.states('docs/PROJECT.md', 'Drop the free tier (you, 2026-12-24)'))
+        self.assertEqual(self.shown_list('1. Drop the free tier. Why: costs.'), '1. Drop the free tier. Why: costs.')
+
+    def test_r1_a_new_dated_or_untagged_line_under_decisions_must_be_stated(self):
+        for line in ('Use Postgres. Why: scale. (2026-12-24)', 'Use Postgres. Why: scale.'):
+            self.root = os.path.realpath(tempfile.mkdtemp(dir=TMP))
+            self.save_of({}, {'docs/PROJECT.md': self.add(line)})
+            self.refused('1. Unrelated thing', self.states('docs/PROJECT.md', line))
+
+    def test_r1_a_requirement_added_to_an_agreed_spec_must_be_stated(self):
+        self.save_of({'docs/specs/login.md': SPEC}, {'docs/specs/login.md': lambda t: t.replace(
+            '- R2.', '- R9. WHEN anyone logs in, THEN email the admin.\n- R2.')})
+        self.refused('1. x', self.states('docs/specs/login.md', 'R9. WHEN anyone logs in, THEN email the admin.'))
+        self.ready('1. R9. WHEN anyone logs in, THEN email the admin.')
+
+    def test_r1_draft_to_agreed_needs_an_item_naming_the_spec_and_lists_what_changed_this_save(self):
+        draft = SPEC.replace('Status: Agreed 2026-12-01', 'Status: Draft').replace('- R1: passed 2026-12-02\n', '')
+        self.save_of({'docs/specs/login.md': draft}, {'docs/specs/login.md': lambda t: t.replace(
+            'Status: Draft', 'Status: Agreed 2026-12-24').replace('five fail', 'fifty fail')})
+        self.refused('1. x', 'docs/specs/login.md becomes Agreed and no list item names specs/login.md')
+        self.assertEqual(self.shown_list('1. specs/login.md: Draft to Agreed'), '\n'.join([
+            '1. specs/login.md: Draft to Agreed', '', self.HEADING,
+            '2. docs/specs/login.md: new in this save: R2. WHEN fifty fail, THEN lock.']))
+
+    def test_r1_agreed_to_draft_is_listed_and_needs_replaces_naming_the_spec(self):
+        self.save_of({'docs/specs/login.md': SPEC}, {'docs/specs/login.md': lambda t: t.replace(
+            'Status: Agreed 2026-12-01', 'Status: Draft')})
+        self.refused('1. x', 'docs/specs/login.md: this save turns the Agreed spec back to Draft and no list item says '
+                             'Replaces: docs/specs/login.md')
+        self.assertEqual(self.shown_list('1. Login back to Draft. Replaces: specs/login.md'), '\n'.join([
+            '1. Login back to Draft. Replaces: specs/login.md', '', self.HEADING, '2. docs/specs/login.md: Agreed to Draft']))
+
+    def test_r1_a_recorded_line_taken_out_needs_replaces_even_when_listed(self):  # D3: a plain yes never deletes it
+        self.save_of({}, {'docs/PROJECT.md': lambda t: t.replace('- Not doing a mobile app: no demand. (2026-12-01)\n', '')})
+        self.refused('1. x', self.takes_out('docs/PROJECT.md', 'Not doing a mobile app: no demand. (2026-12-01)',
+                                            'not doing a mobile app no demand'))
+        self.refused('1. Replaces: not doing a tablet app')
+        self.assertEqual(self.shown_list('1. Mobile app back on. Replaces: Not doing a mobile app: no demand'), '\n'.join([
+            '1. Mobile app back on. Replaces: Not doing a mobile app: no demand', '', self.HEADING,
+            '2. docs/PROJECT.md: Not doing a mobile app: no demand. (2026-12-01)']))
+
+    def test_r1_legacy_lines_in_notes_and_old_adrs_are_recorded(self):
+        files = {'docs/notes/auth.md': '# Auth\n\n## Login\n- Use magic links, no passwords. (2026-01-01)\n- Sessions last a week.\n',
+                 'docs/decisions/0001-db.md': '# Use SQLite\n\n## Decision\n- Host on Fly.io for latency.\n'}
+        self.save_of(files, {'docs/notes/auth.md': '# Auth\n\n## Login\n- Use passwords.\n', 'docs/decisions/0001-db.md': None})
+        out = self.refused('1. Use passwords.', self.takes_out('docs/notes/auth.md', 'Use magic links, no passwords. (2026-01-01)',
+                                                               'use magic links no passwords'),
+                           self.takes_out('docs/notes/auth.md', 'Sessions last a week.', 'sessions last a week'),
+                           'docs/decisions/0001-db.md: this save takes out the whole file with 1 recorded decision, such as '
+                           '"Host on Fly.io for latency." and no list item says Replaces: docs/decisions/0001-db.md')
+        self.assertEqual(self.shown_list('1. Use passwords. Replaces: Use magic links, no passwords\n2. Replaces: Sessions last a week\n'
+                                         '3. Off Fly.io. Replaces: docs/decisions/0001-db.md').split('\n')[4:], [
+            self.HEADING, '4. docs/notes/auth.md: Use magic links, no passwords. (2026-01-01)',
+            '5. docs/notes/auth.md: Sessions last a week.',
+            '6. docs/decisions/0001-db.md: removed whole, with 1 recorded decision: Host on Fly.io for latency.'])
+
+    def test_r1_a_retag_from_you_to_assumed_needs_replaces_and_a_retag_up_does_not(self):  # closes retag, then drop
+        line = 'Drop the free tier (you, 2026-12-01)'
+        self.save_of({'docs/PROJECT.md': self.add(line)}, {'docs/PROJECT.md': lambda t: t.replace(
+            line, 'Drop the free tier (assumed, 2026-12-24)')})
+        self.refused('1. x', f'docs/PROJECT.md: this save retags the recorded decision "{line}" from you to assumed and no list '
+                             'item says Replaces: drop the free tier. Keep its tag in the copies, or, if the user changed it in '
+                             'this chat, add Replaces: to that item')
+        self.assertEqual(self.shown_list('1. Free tier is open again. Replaces: Drop the free tier'), '\n'.join([
+            '1. Free tier is open again. Replaces: Drop the free tier', '', self.HEADING,
+            f'2. docs/PROJECT.md: tag you to assumed: {line}']))
+        self.root = os.path.realpath(tempfile.mkdtemp(dir=TMP))
+        self.save_of({'docs/PROJECT.md': self.add('Drop the free tier (assumed, 2026-12-01)')}, {'docs/PROJECT.md': lambda t: t.replace(
+            'Drop the free tier (assumed, 2026-12-01)', line)})
+        self.assertEqual(self.shown_list('1. x'), '\n'.join(['1. x', '', self.HEADING,
+                                                            f'2. docs/PROJECT.md: tag assumed to you: Drop the free tier (assumed, 2026-12-01)']))
+
+    def test_r1_untagged_ideas_under_later_in_notes_are_not_recorded_and_tagged_ones_are(self):
+        note = '# Auth\n\n## Later\n- Passkeys. Parked 2026-12-01: no demand.\n- SSO for teams (you, 2026-12-01)\n'
+        self.save_of({'docs/notes/auth.md': note}, {'docs/notes/auth.md': '# Auth\n\n## Later\n- Biometrics. Parked 2026-12-24.\n'})
+        out = self.refused('1. x', self.takes_out('docs/notes/auth.md', 'SSO for teams (you, 2026-12-01)', 'sso for teams'))
+        self.assertNotIn('Passkeys', out)
+        self.assertNotIn('Biometrics', out)
+        self.assertEqual(self.shown_list('1. No SSO. Replaces: SSO for teams'), '\n'.join([
+            '1. No SSO. Replaces: SSO for teams', '', self.HEADING, '2. docs/notes/auth.md: SSO for teams (you, 2026-12-01)']))
+
+    def test_r1_a_trailing_link_is_not_part_of_a_lines_opening(self):
+        self.assertEqual(project.opening('Use SQLite. Why: one user. [more](decisions/001-storage.md) (agreed, 2026-12-01)'),
+                         'use sqlite why one user')
+        self.assertEqual(project.opening('See [the plan](plan.md) for storage (you)'), 'see the plan for storage')
+
+    # ---- fix round 2
+    def test_m1_an_open_line_or_later_idea_moved_into_decisions_must_be_stated(self):
+        line = 'Use Redis for the cache; leaning yes.'
+        self.save_of({'docs/STATE.md': lambda t: t + f'\n## Open\n- {line}\n'},
+                     {'docs/STATE.md': lambda t: t.replace(f'\n## Open\n- {line}\n', ''), 'docs/PROJECT.md': self.add(line)})
+        self.refused('1. x', self.states('docs/PROJECT.md', line))
+        self.assertEqual(self.shown_list('1. Use Redis for the cache; leaning yes.'), '1. Use Redis for the cache; leaning yes.')
+        self.root = os.path.realpath(tempfile.mkdtemp(dir=TMP))
+        idea = 'Dark mode. Parked 2026-12-01: no demand.'
+        self.save_of({}, {'docs/PROJECT.md': lambda t: self.add(idea)(t.replace(f'- {idea}\n', '').rstrip('\n') + '\n')})
+        self.refused('1. x', self.states('docs/PROJECT.md', idea))
+
+    def test_m2_a_reword_past_word_eight_shows_the_old_and_new_line(self):
+        old = 'Keep logs for a year in the archive. Why: audits. (you, 2026-12-01)'
+        new = 'Keep logs for a year in the archive. Why: audits and tax. (you, 2026-12-01)'
+        self.save_of({'docs/PROJECT.md': self.add(old)}, {'docs/PROJECT.md': lambda t: t.replace(old, new)})
+        items = '1. Logs kept for tax too. Replaces: Keep logs for a year in the archive'
+        self.assertEqual(self.shown_list(items), '\n'.join([items, '', self.HEADING, f'2. docs/PROJECT.md: was {old} / now {new}']))
+
+    def test_m3_writing_mds_own_shapes_pass_ready(self):
+        with open(os.path.join(ROOT, 'skills', 'save', 'writing.md')) as f:
+            text = f.read()
+        blocks = re.findall(r'```markdown\n(.*?)```', text, re.S)
+        listing = next(b for b in blocks if b.startswith('Needs your call'))
+        stored = next(b for b in blocks if b.startswith('# <project>'))
+        choice, not_doing = re.search(r'^- <what>\..*$', stored, re.M)[0], re.search(r'^- Not doing <X>.*$', stored, re.M)[0]
+        decided = listing.split('Decided\n')[1].split('\n\n')[0].split('\n')
+
+        def fill(shape, **values):
+            for k, v in values.items():
+                shape = shape.replace(f'<{k}>', v)
+            return shape
+        old = fill(choice, what='Use SQLite', why='one user', **{'what was rejected': 'Postgres', 'tag': 'you', 'date': '2026-12-01'})
+        tagged = {'tag': 'you', 'date': '2026-12-24'}
+        lines = [fill(choice, what='Ship weekly', why='calm', **{'what was rejected': 'daily'}, **tagged),
+                 fill(choice, what='Use Postgres', why='more users', **{'what was rejected': 'SQLite'}, **tagged),
+                 fill(not_doing, X='a tablet app', why='no demand', **tagged)]
+        items = [fill(decided[0], what='Ship weekly', why='calm', **{'what was rejected': 'daily'}),
+                 fill(decided[1], **{'new choice': 'Use Postgres', 'why': 'more users', 'what was rejected': 'SQLite',
+                                     "old line's first 8 words": 'Use SQLite. Why: one user. Not: Postgres'}),
+                 fill(decided[2].split('. Or:')[0], X='a tablet app', why='no demand')]
+        self.assertNotIn('<', '\n'.join(lines + items))
+        self.save_of({'docs/PROJECT.md': self.add(old[2:])},
+                     {'docs/PROJECT.md': lambda t: t.replace(old + '\n', ''.join(f'{x}\n' for x in lines))})
+        self.ready('Decided\n' + '\n'.join(items))
+
+    def test_m4_untagged_ideas_in_notes_later_md_are_not_recorded(self):
+        idea = 'Dark mode. Parked 2026-12-01: no demand.'
+        self.save_of({}, {'docs/PROJECT.md': lambda t: t.replace(f'- {idea}\n', '- Later ideas: [notes](notes/later.md)\n'),
+                          'docs/notes/later.md': f'# Later ideas\n\n- {idea}\n'})
+        self.assertEqual(self.shown_list('1. x'), '1. x')
+        self.apply()
+        at = self.draft('docs/notes/later.md')
+        self.edit(at, 'docs/notes/later.md', '# Later ideas\n\n- Other idea.\n')
+        self.assertEqual(self.shown_list('1. x'), '1. x')
+
+    def test_m5_replaces_in_a_needs_your_call_item_covers_no_removal(self):
+        line = 'Not doing a mobile app: no demand. (2026-12-01)'
+        self.save_of({}, {'docs/PROJECT.md': lambda t: t.replace(f'- {line}\n', '')})
+        self.refused('Needs your call\n1. Clash: apps against Replaces: Not doing a mobile app: no demand. Recommended: keep.',
+                     self.takes_out('docs/PROJECT.md', line, 'not doing a mobile app no demand'))
+
+    def test_m5_decomposed_unicode_in_an_item_matches_the_line(self):
+        self.assertEqual(project.words('nai\u0308ve cafe\u0301'), project.words('na\u00efve caf\u00e9'))
+
+    def test_m5_draft_to_agreed_needs_the_spec_named_as_a_whole_path(self):
+        draft = SPEC.replace('Status: Agreed 2026-12-01', 'Status: Draft').replace('- R1: passed 2026-12-02\n', '')
+        self.save_of({'docs/specs/login.md': draft}, {'docs/specs/login.md': lambda t: t.replace('Status: Draft', 'Status: Agreed 2026-12-24')})
+        self.refused('1. specs/login.md.bak: Draft to Agreed', 'docs/specs/login.md becomes Agreed and no list item names specs/login.md')
+        self.ready('1. specs/login.md: Draft to Agreed.')
+
+    def test_r1_a_heading_renamed_away_from_decisions_counts_as_taking_its_lines_out(self):
+        self.save_of({'docs/PROJECT.md': self.add('Use tabs.')},
+                     {'docs/PROJECT.md': lambda t: t.replace('## Decisions', '## Choices')})
+        self.refused('1. x', self.takes_out('docs/PROJECT.md', 'Use tabs.', 'use tabs'))
+
+    def test_r1_a_line_moved_to_notes_stays_recorded_so_the_next_save_cannot_cut_it(self):
+        line = '- Use SQLite for storage. Why: one user. (2026-12-01)'
+        at = self.save_of({}, {'docs/PROJECT.md': lambda t: t.replace(line + '\n', '- Storage: [notes](notes/storage.md)\n'),
+                               'docs/notes/storage.md': f'# Storage\n\n{line}\n'})
+        self.assertEqual(self.shown_list('1. x'), '1. x')  # a move, and the pointer line is no decision
+        self.apply()
+        at = self.draft('docs/notes/storage.md')
+        self.edit(at, 'docs/notes/storage.md', '# Storage\n\n- Use Postgres.\n')
+        self.refused('1. Use Postgres.', self.takes_out('docs/notes/storage.md', line[2:], 'use sqlite for storage why one user'))
+
+    def test_r1_a_line_in_every_format_is_recorded(self):
+        old = ('## How we work\nWe ship on Fridays only. (you, 2026-01-03)\n\n| Choice | Who |\n|---|---|\n'
+               '| Use Postgres | (you, 2026-01-01) |\n\n- Review PRs (you, 2026-01-03). Why: calm weekends.\n'
+               '- Tests first (you, 2026-01-04).\n- Lint _(you, 2026-01-04)_\n- ~~Old idea~~ (you, 2026-01-04)\n'
+               '- We will not use\nPostgres for jobs. (you, 2026-01-01)\n')
+        self.save_of({'docs/PROJECT.md': lambda t: t + '\n' + old},
+                     {'docs/PROJECT.md': lambda t: t.split('## How we work')[0] + '## How we work\n- We will not use\nMySQL for jobs. (you, 2026-01-01)\n'})
+        out = self.refused('1. We will not use MySQL for jobs')
+        for line in ('We ship on Fridays only. (you, 2026-01-03)', '| Use Postgres | (you, 2026-01-01) |',
+                     'Review PRs (you, 2026-01-03). Why: calm weekends.', 'Tests first (you, 2026-01-04).',
+                     'Lint _(you, 2026-01-04)_', '~~Old idea~~ (you, 2026-01-04)', 'We will not use Postgres for jobs. (you, 2026-01-01)'):
+            self.assertIn(f'takes out the recorded decision "{line}"', out)
+
+    def test_r1_punctuation_and_markup_around_a_tag_are_no_change(self):
+        self.save_of({'docs/PROJECT.md': self.add('Use Postgres (you, 2026-01-01)')},
+                     {'docs/PROJECT.md': lambda t: t.replace('- Use Postgres (you, 2026-01-01)', '- **Use Postgres** (you, 2026-01-01).')
+                      .replace('one user. (2026-12-01)', 'one user. (2026-12-01).')})
+        self.assertEqual(self.shown_list('1. x'), '1. x')
+
+    def test_r1_a_whole_file_shows_up_to_three_of_its_recorded_lines(self):
+        self.save_of({'docs/notes/a.md': '# A\n\n- One.\n- Two.\n- Three.\n- Four.\n- Five (assumed, 2026-01-01)\n'},
+                     {'docs/notes/a.md': None, 'docs/PROJECT.md': lambda t: t + '\n'})
+        self.assertEqual(self.shown_list('1. Dropped area a. Replaces: docs/notes/a.md').split('\n')[2:], [
+            self.HEADING, '2. docs/notes/a.md: removed whole, with 4 recorded decisions: One.; Two.; Three.; and 1 more'])
+
+    def test_r1_the_log_says_whether_the_save_was_applied_or_discarded(self):
+        self.repo()
+        self.notes()
+        at = self.simple()
+        self.apply()
+        self.assertRegex(self.log(at), r'\nApplied \d{4}-\d\d-\d\d \d\d:\d\d \([0-9a-f]{7,}\)\n$')
+        at = self.simple(text='- two')
+        self.cli('--discard', self.root)
+        self.assertRegex(self.log(at), r'\nDiscarded \d{4}-\d\d-\d\d \d\d:\d\d\n$')
+
+    # ---- D2, F1: the log
+    def test_f1_the_log_holds_every_change_prose_and_state_too(self):
+        at = self.prose()
+        self.ready('1. Use Redis. Why: a.', 'Use Redis')
+        log = self.log(at)
+        self.assertTrue(log.startswith(f'# Save {os.path.basename(at)[len("save-"):]}: Use Redis\n'), log[:200])
+        for line in ('--- a/docs/PROJECT.md', '+++ b/docs/PROJECT.md', '-For one user.', '+For banks.', '-- Dark mode. Parked',
+                     '+- Use Redis. Why: a.', '--- a/docs/STATE.md', '-## Open', '-- Which queue for jobs?', '+- task'):
+            self.assertIn(f'\n{line}', log)
+        self.assertEqual(self.read('docs/work/.gitignore').split()[-1], '*')
+        self.assertNotIn('docs/work', self.git('status', '--porcelain', '-uall'))
+
+    def test_files_moved_aside_and_note_warnings_go_to_the_log_not_the_list(self):
+        self.repo()
+        self.notes(spec=SPEC.replace('Status: Agreed 2026-12-01', 'Status: Draft'))
+        self.put('docs/plans/export.md', '# Plan\n- step\n')
+        self.commit('plan')
+        at = self.draft('docs/plans/export.md', 'docs/specs/login.md', 'docs/notes/new.md')
+        self.edit(at, 'docs/plans/export.md', None)
+        self.edit(at, 'docs/specs/login.md', None)
+        self.edit(at, 'docs/notes/new.md', '# New\n\n- a fact\n')
+        out = self.ready('1. Dropped the login\n2. A fact.')
+        shown, warned = out.split('\n\nNote warnings', 1)
+        self.assertEqual(shown, '1. Dropped the login\n2. A fact.')
+        self.assertIn('docs/notes/new.md is linked from no other note', warned)  # still returned to the worker
+        log = self.log(at)
+        for line in ('- docs/plans/export.md (finished)', '- docs/specs/login.md (dropped)',
+                     '- docs/notes/new.md is linked from no other note', '+++ /dev/null', '+- a fact'):
+            self.assertIn(line, log)
+
+    def test_the_log_is_rewritten_on_each_ready_and_kept_after_apply_and_discard(self):
+        self.repo()
+        self.notes()
+        at = self.draft('docs/STATE.md')
+        self.edit(at, 'docs/STATE.md', lambda t: t + '- one\n')
+        self.ready('1. x', 'First')
+        self.assertIn(': First\n', self.log(at))
+        self.edit(at, 'docs/STATE.md', lambda t: t + '- two\n')
+        self.ready('1. x', 'Second')
+        self.assertNotIn(': First\n', self.log(at))
+        self.assertIn('+- two', self.log(at))
+        self.apply()
+        self.assertIn(': Second\n', self.log(at))
+        at = self.simple(text='- three')
+        self.cli('--discard', self.root)
+        self.assertIn('+- three', self.log(at))
+
+    # ---- F2
+    def test_f2_notes_changed_outside_the_save_are_named_and_not_blamed_on_another_chat(self):
+        self.repo()
+        self.notes(spec=SPEC)
+        self.simple()
+        self.put('docs/specs/login.md', SPEC.replace('five fail', 'ten fail'))  # this chat's own agent
+        code, said = self.cli('--apply', self.root)
+        self.assertEqual(code, 1)
+        self.assertIn('docs/specs/login.md', said)
+        self.assertIn('another chat, or an agent or edit in this chat', said)
+        self.assertNotIn('as when another chat saved', said)
+
+    def test_f2_an_old_record_without_file_hashes_still_refuses(self):
+        self.repo()
+        self.notes(spec=SPEC)
+        self.simple()
+        rec = project.waiting(self.root)[0]
+        rec.pop('other_files', None)
+        project.keep(rec)
+        self.put('docs/specs/login.md', SPEC.replace('five fail', 'ten fail'))
+        code, said = self.cli('--apply', self.root)
+        self.assertEqual(code, 1)
+        self.assertIn('notes outside this save changed after this list was made', said)
+        self.assertNotIn('Five fail', self.read('docs/specs/login.md'))
+
+    # ---- F3
+    def test_f3_a_subagent_that_compacts_hears_nothing_of_a_waiting_list(self):
+        self.repo()
+        self.notes()
+        self.simple()
+        self.assertIn('A save list still waits', self.added('compact', waiting_only=True))  # the main chat still does
+        self.assertIn('A save list still waits', self.added('startup', waiting_only=True, session='S2'))
+        for waiting_only in (True, False):
+            out = project.decide({'hook_event_name': 'SessionStart', 'source': 'compact', 'cwd': self.root, 'session_id': 'S1',
+                                  'agent_id': 'w1', 'agent_type': 'worker-sonnet'}, env={}, waiting_only=waiting_only)
+            self.assertIsNone(out)
+        code, out, err = self.hook(hook_event_name='SessionStart', source='compact', session_id='S1', agent_id='w1')
+        self.assertEqual((code, out, err), (0, '', ''))
+
+
+    # ---- fix round 3
+    def test_x1_a_retag_up_that_leaves_an_old_tagged_copy_must_be_stated(self):
+        old, up = 'Cache in memory. (assumed, 2026-12-01)', 'Cache in memory. (you, 2026-12-24)'
+        self.save_of({'docs/PROJECT.md': self.add(old)}, {'docs/PROJECT.md': self.add(up)})  # same file, old copy kept
+        self.refused('1. x', self.states('docs/PROJECT.md', up))
+        self.ready('1. Cache in memory.')
+        self.root = os.path.realpath(tempfile.mkdtemp(dir=TMP))
+        self.save_of({'docs/PROJECT.md': self.add(old)}, {'docs/notes/cache.md': f'# Cache\n\n- {up}\n'})  # copy in a note
+        self.refused('1. x', self.states('docs/notes/cache.md', up))
+
+    def test_x2_a_line_that_is_only_a_link_opens_with_its_link_text(self):
+        line = '[Use Postgres for storage](decisions/0007.md) (you, 2026-12-24)'
+        self.assertEqual(project.opening(line), 'use postgres for storage')
+        self.assertFalse(project.stated('Decided\n\n1. x', '[](decisions/0007.md)'))
+        self.assertFalse(project.replaced('1. x. Replaces: anything', '[](decisions/0007.md)'))
+        adr = {'docs/decisions/0007.md': '# Use Postgres\n\nStatus: accepted\n'}
+        self.save_of(adr, {'docs/PROJECT.md': self.add(line)})
+        self.refused('Needs your call\n1. Assumed: x. Recommended: keep.\n\nDecided\n2. y.', self.states('docs/PROJECT.md', line))
+        self.ready('1. Use Postgres for storage.')
+        self.root = os.path.realpath(tempfile.mkdtemp(dir=TMP))
+        self.save_of(dict(adr, **{'docs/PROJECT.md': self.add(line)}), {'docs/PROJECT.md': lambda t: t.replace(f'- {line}\n', '')})
+        self.refused('1. x', self.takes_out('docs/PROJECT.md', line, 'use postgres for storage'))
+        self.assertIn(f'2. docs/PROJECT.md: {line}', self.shown_list('1. Drop it. Replaces: Use Postgres for storage'))
+
+    def test_x3_a_wrapped_or_indented_line_stays_in_needs_your_call(self):
+        own = 'Needs your call\n1. Clash: a.\n   Recommended: keep.\n2. Again. Replaces: x\n\nDecided\n3. y'
+        self.assertEqual([d for d in project.decided(own) if d.strip()], ['3. y'])
+
+    def test_x4_an_untagged_item_under_decisions_in_notes_later_md_is_recorded(self):
+        self.assertTrue(project.recorded('Keep the API private', 'decisions', False, 'docs/notes/later.md'))
+        self.assertFalse(project.recorded('Dark mode.', 'later', False, 'docs/notes/later.md'))
+
+    # ---- fix round 4
+    def test_y1_an_assumed_line_made_recorded_without_a_you_or_agreed_tag_must_be_stated(self):
+        old, dated = 'Cache in memory. (assumed, 2026-12-01)', 'Cache in memory. (2026-12-24)'
+        cases = (({'docs/PROJECT.md': lambda t: t.replace(old, dated)}, 'docs/PROJECT.md', dated),
+                 ({'docs/PROJECT.md': lambda t: t.replace(f'- {old}\n', ''),
+                   'docs/notes/cache.md': '# Cache\n\n- Cache in memory.\n'}, 'docs/notes/cache.md', 'Cache in memory.'),
+                 ({'docs/PROJECT.md': lambda t: t.replace(f'- {old}\n', ''),
+                   'docs/decisions/0002-cache.md': '# Cache\n\n- Cache in memory.\n'}, 'docs/decisions/0002-cache.md',
+                  'Cache in memory.'))
+        for edits, name, line in cases:
+            self.root = os.path.realpath(tempfile.mkdtemp(dir=TMP))
+            self.save_of({'docs/PROJECT.md': self.add(old)}, edits)
+            self.refused('1. x', self.states(name, line))
+            shown = self.shown_list('1. Cache in memory.')
+            self.assertNotIn('to none', shown)
+            self.assertIn(f'docs/PROJECT.md: tag assumed to recorded: {old}', shown)
+
+    def test_y2_only_a_group_heading_ends_needs_your_call(self):
+        rep = '2. Clash: a against b. Recommended: keep b. Replaces: b'
+        for own in (f'Needs your call\n1. Assumed: x. Recommended:\ndrop.\n{rep}',
+                    f'Needs your call\n- note: two calls below\n{rep}',
+                    f'## Needs your call\n1. a\n{rep}', f' Needs your call\n1. a\n{rep}'):
+            self.assertEqual([d for d in project.decided(own) if d.strip()], [], own)
+        self.assertEqual([d for d in project.decided('Needs your call\n1. a\n\n# Decided\n2. b\nSpecs\n3. c') if d.strip()], ['2. b', '3. c'])
 
 if __name__ == '__main__':
     unittest.main()

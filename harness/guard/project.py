@@ -8,8 +8,11 @@ Hook (JSON on stdin):
                  other compaction goes on; its summary carries what is not saved yet.
 Commands for the save worker. ROOT is any folder in the project, or the draft folder itself:
   --draft ROOT NAME...        copies of these files (such as docs/STATE.md) to edit; run again, it keeps the edits
-  --ready ROOT HEADLINE       checks the copies and list.md, seals both and prints the list to show, then any note warnings
-                              (a path or option that is gone, a broken [[link]], an orphan note, an ADR not marked superseded)
+  --ready ROOT HEADLINE       checks the copies and list.md, seals both and prints the list to show: list.md, then only the
+                              recorded decisions the save takes out, rewords or retags. Everything else it changes (prose,
+                              STATE.md, new lines, files moved aside) is not shown but written to docs/work/save-log/<id>.md.
+                              Then any note warnings, for the worker (a path or option that is gone, a broken [[link]], an
+                              orphan note, an ADR not marked superseded)
   --apply ROOT                puts the sealed copies in place and commits those files and nothing else; never pushes
   --discard ROOT              the user turned the list down
   --progress ROOT SPEC TEXT   sets an Agreed spec's line under Progress in docs/STATE.md; it does not commit
@@ -22,7 +25,7 @@ A save is a record in the guard's state, outside every repo, so a cloned one can
 docs/work/save-<id>/, which git ignores. Sealing puts their text in the record, and only that text is ever applied, only
 onto the notes it was made from: when they changed since, nothing is written and the list is made again.
 """
-import contextlib, datetime, glob, hashlib, html, json, os, re, secrets, shlex, shutil, stat, subprocess, sys, tempfile, time
+import contextlib, datetime, difflib, glob, hashlib, html, json, os, re, secrets, shlex, shutil, stat, subprocess, sys, tempfile, time, unicodedata
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
@@ -39,7 +42,7 @@ LATER = 'Not agreed work. Do not build or design for these.'
 LATER_MAX = 7
 COMMANDS = ('--draft', '--ready', '--apply', '--discard', '--progress', '--trust')
 STALE_COMMITS = 10  # commits outside docs/ since STATE.md was last committed; one task often takes several
-LIST_MAX, SHOWN_MAX = 2500, 9000  # characters: what the worker writes, and with the lines added below it
+LIST_MAX, SHOWN_MAX = 2500, 9000  # characters: what the worker writes, and with the recorded decisions added below it
 
 # Bounded, and starting only where a word starts, so a long token costs linear time.
 LINK = re.compile(r'\]\(([^)\s]{1,300})\)|(?<![\w/.(-])((?:docs/)?(?:specs|notes|decisions|ideas|plans)/[^\s)\]`]{1,300}?\.md)\b')
@@ -54,10 +57,13 @@ WARNED_MAX = 10
 CREDIT = re.compile(r'\bco-?authored[- ]by\b|\b(?:signed-off|assisted|generated|written|made)-by\s*:|'
                     r'\b(?:generated|written|made|created) (?:with|by) \[?claude\b|\U0001F916', re.I)
 UNRECORDED = 'this project is not recorded; --trust it once the user says the notes here are theirs'
-REMOVED = 'Lines removed or replaced:'
-MOVED = 'Moved to docs/work/removed/, emptied after 30 days:'
+RECORDED = 'Recorded decisions this save takes out, rewords or retags (answer keep <n> to keep one):'
+CUT = 160  # characters of an old line shown under RECORDED
 KEEP_DAYS = 30
-ADDED = 'Also saved, not listed above:'
+TAG = re.compile(r'\((?:(agreed|assumed|you)\b[^()]*|(\d{4}-\d\d-\d\d))\)')  # the last one in a line is its tag
+REQ = re.compile(r'(?:\*\*|__)?R\d+\b')  # a requirement, however it goes on
+POINTER = re.compile(r'(?:[^\[\]():\n]{0,80}:\s*)?(?:\[[^\]\n]*\]\([^)\s]*\)[\s,.;]*)+')  # Area: [notes](notes/x.md)
+SHOWN_PROBLEMS = 10  # refusals for recorded lines, then a count
 ITEM = re.compile(r'\s*(?:[-*+]|\d+[.)])\s+')
 JOIN = re.compile(r'\n[ \t]+(?!\s|[-*+] |\d+[.)] )')  # a wrapped line goes on the one before
 PROGRESS = re.compile(r'- specs/[^\s/]+\.md: .+ \(\d{4}-\d\d-\d\d \d\d:\d\d\)')  # as --progress writes it
@@ -455,8 +461,9 @@ def onto_disk(rec, name, new):
         if line not in (base or ''):
             base, new = set_progress(base, line), set_progress(new, line)
     if now not in (base, new):  # equal to the new text: a run that was killed had written it
-        raise No(f'{name} changed after this list was made, as when another chat saved, so nothing was written. The '
-                 'list must be made again from the notes as they are now: --discard it, which keeps the draft, then --draft')
+        raise No(f'{name} changed after this list was made, by another chat, or an agent or edit in this chat, so nothing '
+                 'was written. The list must be made again from the notes as they are now: --discard it, which keeps the '
+                 'draft, then --draft')
     return base, new
 
 
@@ -518,12 +525,22 @@ def check(root, texts, bases):
 
 def words(text):
     """The words alone, so that markdown and wrapping do not count as a difference."""
-    return ' '.join(re.findall(r'[^\W_]+', html.unescape(text).casefold()))
+    return ' '.join(re.findall(r'[^\W_]+', unicodedata.normalize('NFC', html.unescape(text)).casefold()))
+
+
+def last_tag(line):
+    """The match of the last (you...), (agreed...), (assumed...) or (YYYY-MM-DD) in a line, or None."""
+    found = None
+    for found in TAG.finditer(line):
+        pass
+    return found
 
 
 def bare(line):
-    """A line's words without the date or the word on who confirmed it, which may change while the choice stands."""
-    return words(re.sub(r'\s*\((?:(?:agreed|assumed|you)\b[^()]*|\d{4}-\d\d-\d\d)\)\s*$', '', line))
+    """A line's words without the date or the word on who confirmed it, which may change while the choice stands. Markup
+    and punctuation are no words, so **, _, ~~ and a period after the tag change nothing."""
+    m = last_tag(line)
+    return words(f'{line[:m.start()]} {line[m.end():]}' if m else line)
 
 
 def choice(line):
@@ -533,23 +550,94 @@ def choice(line):
 
 def items(text):
     """Each list item and requirement, on one line, other than check results and progress."""
+    return [line for _, line in items_in(text)]
+
+
+def items_in(text):
+    """[(the ## heading it is under, casefolded, the item)] for each of items(text)."""
     found, section = [], ''
     for line in re.sub(r'\n[ \t]+(?!\s|[-*+] |\d+[.)] )', ' ', text or '').split('\n'):
         if line.startswith('## '):
             section = line[3:].strip().casefold()
         elif not re.match(r'(checks?|progress)\b', section) and (ITEM.match(line) or REQUIREMENT.match(line)):
-            found.append(ITEM.sub('', line, count=1).strip())
+            found.append((section, ITEM.sub('', line, count=1).strip()))
     return found
 
 
-def others(root, rec):
-    """A hash of every note outside this save's own files and docs/work/, progress lines left out."""
-    found = hashlib.sha256()
+def tag(line):
+    """The word of a line's tag on who confirmed it: 'you', 'agreed', 'assumed', or 'none' (a date alone is none)."""
+    m = last_tag(line)
+    return m[1] if m and m[1] else 'none'
+
+
+def lines_in(text):
+    """[(the ## heading it is under, casefolded, the line, whether it is a list item or requirement)] for every line that
+    is not blank, a heading, a check result or progress: items, paragraphs and table rows. A wrapped line, indented or
+    not, goes on the one before; a list marker is dropped."""
+    found, section, open_ = [], '', False
+    for line in JOIN.sub(' ', text or '').split('\n'):
+        s = line.strip()
+        if not s or line.startswith('#'):
+            if line.startswith('## '):
+                section = line[3:].strip().casefold()
+            open_ = False
+            continue
+        if re.match(r'(checks?|progress)\b', section):
+            continue
+        item = bool(ITEM.match(line))
+        if open_ and not item and not s.startswith('|') and not line[0].isspace() and not REQUIREMENT.match(s):
+            found[-1][1] += ' ' + s
+            continue
+        s = ITEM.sub('', line, count=1).strip() if item else s
+        found.append([section, s, item or bool(REQ.match(s))])
+        open_ = not s.startswith('|')
+    return [tuple(f) for f in found]
+
+
+def recorded(line, section, agreed_spec, name='', item=True):
+    """Whether a line holds a decision the user recorded, which a save never takes out, rewords, retags or adds unshown (the
+    definition is assumed, docs/plans/save-shrink.md). It is one if its tag is (you...) or (agreed...), if its tag is a date
+    alone (outside STATE.md), if it is an untagged item under a ## Decision(s) heading or anywhere in docs/notes/ or
+    docs/decisions/, or if it is a requirement of an Agreed spec. One tagged (assumed...) never is, nor a line that only
+    points to a note, such as "Area: [notes](notes/x.md)", nor an untagged item under ## Later in PROJECT.md or a note, or anywhere in docs/notes/later.md outside ## Decisions."""
+    m = last_tag(line)
+    if m and m[1]:
+        return m[1] != 'assumed'
+    if m and name != 'docs/STATE.md':
+        return True
+    if POINTER.fullmatch(line):
+        return False
+    if item and re.match(r'decisions?\b', section):
+        return True  # even in docs/notes/later.md
+    if not m and item and (name == 'docs/notes/later.md' or re.match(r'later\b', section)
+                           and (name == 'docs/PROJECT.md' or name.startswith('docs/notes/'))):
+        return False  # a parked idea, not agreed work
+    if item and name.startswith(('docs/notes/', 'docs/decisions/')):
+        return True
+    return bool(agreed_spec and REQ.match(line))
+
+
+def other_notes(root, rec):
+    """{name: its text} of every note outside this save's own files and docs/work/, progress lines left out."""
+    found = {}
     for path in sorted(glob.glob(os.path.join(glob.escape(root), 'docs', '**', '*.md'), recursive=True)):
         name = os.path.relpath(path, root)
         if name not in rec['files'] and not name.startswith(os.path.join('docs', 'work', '')):
-            found.update(f'{name}\0{re.sub(r"(?m)^- specs/[^ ]+[.]md:.*", "", raw(root, name) or "")}\0'.encode('utf-8', 'surrogateescape'))
+            found[name] = re.sub(r"(?m)^- specs/[^ ]+[.]md:.*", "", raw(root, name) or "")
+    return found
+
+
+def others(root, rec, notes=None):
+    """A hash of every note outside this save's own files and docs/work/, progress lines left out."""
+    found = hashlib.sha256()
+    for name, text in (other_notes(root, rec) if notes is None else notes).items():
+        found.update(f'{name}\0{text}\0'.encode('utf-8', 'surrogateescape'))
     return found.hexdigest()
+
+
+def file_hashes(notes):
+    """{name: hash} of other_notes(), so a refusal can name what changed."""
+    return {name: hashlib.sha256(text.encode('utf-8', 'surrogateescape')).hexdigest() for name, text in notes.items()}
 
 
 def last_saved(root, name, base):
@@ -558,29 +646,181 @@ def last_saved(root, name, base):
     return text if not code else None if git(root, 'status', '--porcelain', '--', name)[1].startswith('??') else base
 
 
-def changes(root, files, own):
-    """(removed, added), each [(file, line)]: the items a yes takes out, and every line it adds or changes, headings too,
-    that no item of the list states, Why and all. A line moved between files of the save is neither, a progress line
-    is not added, and a spec that becomes Agreed has every item shown."""
-    was = {name: last_saved(root, name, f['base']) for name, f in files.items()}
+def moved_in(files):
+    """The bare() text of each item new to one file of the save: a line taken out of another file is moved, not removed."""
+    return {d for f in files.values() for d in {bare(d) for d in items(f['new'])} - {bare(d) for d in items(f['base'])}}
+
+
+def changes(root, files, was):
+    """[(file, line)]: the items a yes takes out of a file other than STATE.md. A line moved between files of the save is
+    not one. `was` is each file's last saved text."""
     now = {name: {bare(d) for d in items(f['new'])} for name, f in files.items()}
-    moved = {d for name, f in files.items() for d in now[name] - {bare(d) for d in items(f['base'])}}
-    lines = lambda text: [re.sub(r'^\s*(?:[-*+]|\d+[.)])\s+', '', l).strip() for l in JOIN.sub(' ', text or '').split('\n') if l.strip()]
-    had = {bare(l) for text in was.values() for l in lines(text)}
-    said = [words(re.sub(r'^\s*\d+[.)]\s+', '', line)) + ' ' for line in re.sub(r'(?m)^Dropped$(?:\n.+)*', '', own).split('\n')]
-    removed, added = [], []
+    moved = moved_in(files)
+    return [(name, d) for name, f in files.items() if name != 'docs/STATE.md'
+            for d in dict.fromkeys(items(f['base']) + items(was[name])) if bare(d) not in now[name] | moved]
+
+
+def cut(line, at=CUT):
+    return line if len(line) <= at else line[:at].rstrip() + '...'
+
+
+def opening(line):
+    """The words a list item must give to name a line: the first 8 of its bare() text, less links that end it, such as
+    "[more](decisions/x.md)", and less the target of any other link. A line that is only links opens with their text."""
+    m = last_tag(line)
+    line = f'{line[:m.start()]} {line[m.end():]}' if m else line
+    first = lambda s: ' '.join(words(re.sub(r'\[([^\]\n]*)\]\([^)\s]*\)', r'\1', s)).split()[:8])
+    return first(re.sub(r'(?:\s*\[[^\]\n]*\]\([^)\s]*\))+[\s.,;]*$', '', line)) or first(line)
+
+
+def decided(own):
+    """The lines of list.md outside its Needs your call group, whose items the user has not been asked about yet."""
+    found, asked = [], False
+    for item in own.split('\n'):
+        if words(item) in ('needs your call', 'decided', 'specs'):  # only a group heading of writing.md, # marks or not,
+            asked = words(item) == 'needs your call'  # switches group: a wrap, a bullet or any other line stays in its group
+        elif not asked:
+            found.append(item)
+    return found
+
+
+def replaced(own, line=None, name=None):
+    """Whether a line of list.md outside Needs your call says Replaces: followed by the opening() of this line, or by this
+    file's path. A clash item that recommends keeping the old line covers nothing."""
+    keys = ([opening(line)] if line is not None else []) + ([words(name), words(name[len('docs/'):])] if name else [])
+    return any(k and f'{words(after)} '.startswith(f'{k} ') for item in decided(own)
+               for after in re.split(r'(?i)\breplaces:', item)[1:] for k in keys)
+
+
+def stated(own, line):
+    """Whether a line of list.md holds the opening() of this line. An empty opening is held by none."""
+    key = opening(line)
+    return bool(key) and any(f' {key} ' in f' {words(item)} ' for item in own.split('\n'))
+
+
+def recorded_changes(files, was, own=''):
+    """(shown, problems). shown: the lines under RECORDED, unnumbered. Each recorded() line of the old text (on disk at the
+    draft, or last saved) whose bare() text lands recorded in no file of the save, as when it is taken out, reworded, or put
+    under a heading or in a file where it is not recorded; each line whose tag() changes, recorded or not; a spec that
+    goes from Agreed to Draft; and, for a spec that becomes Agreed, each requirement new since the last save. A file taken
+    out whole is one line. problems: each of those taken out that no list.md item names with Replaces: (D3: only a line
+    the user changed may go), each recorded line new to the save that no item states, and a spec made Agreed that no
+    item names."""
+    old, new, agreed = {}, {}, {}
     for name, f in files.items():
-        if name != 'docs/STATE.md':
-            removed += [(name, d) for d in dict.fromkeys(items(f['base']) + items(was[name])) if bare(d) not in now[name] | moved]
-        agreed = name.startswith('docs/specs/') and spec_status(f['new']) == 'Agreed' != spec_status(was[name])
-        new = [l for l in lines(f['new']) if bare(l) not in had and not (name == 'docs/STATE.md' and PROGRESS.fullmatch(f'- {l}'))]
-        added += [(name, l if len(l) <= 100 else l[:100].rstrip() + '...') for l in dict.fromkeys((items(f['new']) if agreed else []) + new)
-                  if not any(s.startswith(f'{bare(l)} ') for s in said)]
-    return removed, added
+        spec = name.startswith('docs/specs/')
+        agreed[name] = (spec and 'Agreed' in (spec_status(f['base']), spec_status(was[name])),
+                        spec and spec_status(f['new']) == 'Agreed')
+        for into, texts, status in ((old, (f['base'], was[name]), agreed[name][0]), (new, (f['new'],), agreed[name][1])):
+            lines = into[name] = {}
+            for text in texts:
+                for section, line, item in lines_in(text):
+                    lines[line] = lines.get(line, False) or recorded(line, section, status, name, item)
+    landed = {}  # bare() text: [recorded anywhere, its tags in each file]
+    for name, lines in new.items():
+        for line, rec in lines.items():
+            at = landed.setdefault(bare(line), [False, {}])
+            at[0] |= rec
+            at[1].setdefault(name, set()).add(tag(line))
+    had, was_tags = set(), {}  # the bare() text of each old recorded line; the tags of each old line's bare() text
+    for lines in old.values():
+        for line, rec in lines.items():
+            had |= {bare(line)} if rec else set()
+            was_tags.setdefault(bare(line), set()).add(tag(line))
+    found, problems = [], []
+    for name, f in files.items():
+        was_agreed, now_agreed = agreed[name]
+        down = was_agreed and not now_agreed and f['new'] is not None
+        if down:
+            found.append(f'{name}: Agreed to Draft')
+            if not replaced(own, name=name):
+                problems.append(f'{name}: this save turns the Agreed spec back to Draft and no list item says Replaces: {name}. '
+                                'Keep it Agreed in the copies, or, if the user changed it in this chat, add Replaces: to that item')
+        out = []
+        for line, rec in old[name].items():
+            at = landed.get(bare(line))
+            tags = at[1].get(name, set()) if at else set()
+            if rec and not (at and at[0]) and tags and tag(line) not in tags:  # retagged down: a loss, as a removal is
+                found.append(f'{name}: tag {tag(line)} to {sorted(tags)[0]}: {cut(line)}')
+                if not replaced(own, line):
+                    problems.append(f'{name}: this save retags the recorded decision "{cut(line, 200)}" from {tag(line)} to '
+                                    f'{sorted(tags)[0]} and no list item says Replaces: {opening(line)}. Keep its tag in the '
+                                    'copies, or, if the user changed it in this chat, add Replaces: to that item')
+            elif rec and not (at and at[0]):
+                if not (down and at and REQ.match(line)):  # the Agreed to Draft line stands for its requirements
+                    out.append(line)
+                    if f['new'] is not None:
+                        reword = [n for n, r in new[name].items() if r and bare(n) not in had and opening(n) == opening(line)]
+                        found.append(f'{name}: was {cut(line, 120)} / now {cut(reword[0], 120)}' if reword and replaced(own, line)
+                                     else f'{name}: {cut(line)}')
+                        if not replaced(own, line) and not (down and replaced(own, name=name)):
+                            problems.append(f'{name}: this save takes out the recorded decision "{cut(line, 200)}" and no list '
+                                            f'item says Replaces: {opening(line)}. Keep it in the copies, or, if the user '
+                                            'changed it in this chat, add Replaces: to that item')
+            elif at:
+                now = at[1].get(name) or set().union(*at[1].values())
+                if tag(line) not in now:  # a line made recorded by no you or agreed tag is not a retag down
+                    to = 'recorded' if not rec and at[0] and not now & {'you', 'agreed'} else sorted(now)[0]
+                    found.append(f'{name}: tag {tag(line)} to {to}: {cut(line)}')
+        if f['new'] is None and out:
+            k, s = len(out), '' if len(out) == 1 else 's'
+            found.append(f'{name}: removed whole, with {k} recorded decision{s}: ' + '; '.join(cut(line, 80) for line in out[:3])
+                         + (f'; and {k - 3} more' if k > 3 else ''))
+            if not replaced(own, name=name) and not all(replaced(own, line) for line in out):
+                problems.append(f'{name}: this save takes out the whole file with {k} recorded decision{s}, such as '
+                                f'"{cut(out[0], 200)}" and no list item says Replaces: {name}. Keep it in the copies, or, if '
+                                'the user changed it in this chat, add Replaces: to that item')
+        up = now_agreed and not was_agreed
+        short = name[len('docs/'):]
+        if up and not re.search(rf'(?<![\w.-]){re.escape(short)}(?![\w/-]|[.]\w)', own):
+            problems.append(f'{name} becomes Agreed and no list item names {short}: add an item such as '
+                            f'"{short}: Draft to Agreed", or keep it Draft in the copies')
+        elif up:
+            last = {bare(line) for _, line, _ in lines_in(was[name])}
+            found += [f'{name}: new in this save: {cut(line)}' for line, rec in new[name].items()
+                      if rec and REQ.match(line) and bare(line) not in last]
+        for line, rec in new[name].items():
+            # a retag up, each copy now tagged you or agreed and none keeping an old tag, is listed and needs no item
+            old_tags, now_tags = was_tags.get(bare(line)), set().union(*landed[bare(line)][1].values())
+            if rec and bare(line) not in had and (old_tags is None or now_tags & old_tags or not now_tags <= {'you', 'agreed'}) \
+                    and not (up and REQ.match(line)) and not stated(own, line):
+                problems.append(f'{name}: "{cut(line, 200)}" would be recorded as a decision no list item states: '
+                                f'{opening(line)}. State it in an item, or take it out of the copies')
+    if len(problems) > SHOWN_PROBLEMS:
+        problems = problems[:SHOWN_PROBLEMS] + [f'and {len(problems) - SHOWN_PROBLEMS} more like these']
+    return found, problems
+
+
+def write_log(root, rec, headline, files, was, moved, warnings):
+    """docs/work/save-log/<id>.md, which git ignores and the user is not shown: the headline, the files a yes moves aside,
+    the note warnings, and a unified diff of each file from its last saved text to the new one. Made again on each --ready
+    and kept after --apply and --discard; git and docs/work/removed/ hold the old text."""
+    out = [f'# Save {rec["id"]}: {headline}', '', f'Made {time.strftime("%Y-%m-%d %H:%M")} by --ready. Not shown to the user.',
+           '', '## Moved aside on a yes'] + ([f'- {name} ({why})' for name, why in moved] or ['- none'])
+    out += ['', '## Note warnings'] + (warnings or ['- none']) + ['', '## Changes']
+    for name, f in files.items():
+        diff = list(difflib.unified_diff((was[name] or '').splitlines(), (f['new'] or '').splitlines(),
+                                         '/dev/null' if was[name] is None else f'a/{name}',
+                                         '/dev/null' if f['new'] is None else f'b/{name}', lineterm=''))
+        if diff:
+            out += ['', '```diff', *diff, '```']
+    put(root, os.path.join('docs', 'work', 'save-log', f'{rec["id"]}.md'), '\n'.join(out) + '\n')
+
+
+def log_end(root, rec, line):
+    """Ends the save's log, if --ready made one, with how the save ended. Never fails the command."""
+    with contextlib.suppress(Exception):
+        name = os.path.join('docs', 'work', 'save-log', f'{rec["id"]}.md')
+        text = raw(root, name)
+        if text is not None:
+            put(root, name, f'{text}\n{line}\n')
 
 
 def still_stated(root, files, removed):
     """Notes and specs that go on stating a choice this save takes out."""
+    # Its limit: it catches only list items whose words start the same as the removed line's, up to `Why:`. A reversal
+    # reworded elsewhere, a requirement and prose all pass. The live memory curator (docs/specs/live-memory.md) is the
+    # planned fix; this word match is not to be rebuilt.
     paths = glob.glob(os.path.join(glob.escape(root), 'docs', '**', '*.md'), recursive=True)
     texts = {n: raw(root, n) for n in (os.path.relpath(p, root) for p in paths)
              if n in LIMITS or n.startswith(('docs/specs/', 'docs/notes/', 'docs/decisions/'))}
@@ -767,7 +1007,8 @@ def ready(start, headline):
             if os.path.relpath(path, new) not in files:
                 raise No(f'{os.path.relpath(path, new)} is not in the draft yet: run --draft with it, which keeps your copy')
         own = (raw(folder(rec), 'list.md') or '').strip()
-        removed, added = changes(root, files, own)
+        was = {name: last_saved(root, name, f['base']) for name, f in files.items()}
+        removed = changes(root, files, was)
         problems = check(root, {name: f['new'] for name, f in files.items()}, {name: f['base'] for name, f in files.items()})
         problems += [f'{name}: take out the check result of {n}, which this save changes'
                      for name, f in files.items() if name.startswith('docs/specs/')
@@ -788,19 +1029,21 @@ def ready(start, headline):
             warnings = [f'- the note checks did not run: {e}']
         old = {name: raw(root, name) for name in files}
         moved = aside(root, old, {name: f['new'] for name, f in files.items()}, committable(root, list(files))[0])
-        final = own + (f'\n\n{ADDED}' + ''.join(f'\n- {name}: {d}' for name, d in added) if added else '')
-        if moved:
-            final += f'\n\n{MOVED}' + ''.join(f'\n- Moved aside: {name} ({why})' for name, why in moved)
-        if removed:  # already in the notes, so each may be cut to fit
-            cut = max(40, min(400, (SHOWN_MAX - len(final) - 40) // len(removed) - max(len(name) for name, _ in removed) - 8))
-            final += f'\n\n{REMOVED}' + ''.join(f'\n- {name}: {d if len(d) <= cut else d[:cut].rstrip() + "..."}' for name, d in removed)
+        # Shown: list.md, then the recorded decisions this save takes out, rewords or retags. The rest is in the log.
+        (found, owed), top = recorded_changes(files, was, own), max(map(int, numbers), default=0)
+        problems += owed
+        final = own + (f'\n\n{RECORDED}' + ''.join(f'\n{top + n}. {line}' for n, line in enumerate(found, 1)) if found else '')
         if len(final) > SHOWN_MAX:
-            problems.append(f'{len(added)} lines would be added, {len(removed)} taken out and {len(moved)} files moved aside, too many to show: do it in two saves')
+            problems.append(f'{len(found)} recorded decisions taken out, reworded or retagged, too many to show: do it in two saves')
         if problems:
             return 1, list(dict.fromkeys(problems))
         for name, f in files.items():
             put(root, draft_name(rec, f'new/{name}'), f['new'])
-        rec.update(files=files, headline=headline, own=own, list=final, sealed=time.time(), others=others(root, rec))
+        work_folder(root)
+        write_log(root, rec, headline, files, was, moved, warnings)
+        notes = other_notes(root, rec)
+        rec.update(files=files, headline=headline, own=own, list=final, sealed=time.time(), others=others(root, rec, notes),
+                   other_files=file_hashes(notes))
         keep(rec)
     return 0, [final] + (['', 'Note warnings (not part of the list; fix what this save caused, return the rest):'] + warnings if warnings else [])
 
@@ -849,9 +1092,14 @@ def apply(rec, session=None):
                                        or (raw(folder(rec), 'list.md') or '').strip() != rec['own']):
         raise No('the draft was edited after its list was made, so the list must be made and shown again')
     texts = {name: onto_disk(rec, name, f['new'])[1] for name, f in rec['files'].items()}
-    if rec.get('others') != others(root, rec):
-        raise No('the notes changed after this list was made, as when another chat saved, so nothing was written. The list '
-                 'must be made again from the notes as they are now: --discard it, which keeps the draft, then --draft')
+    notes = other_notes(root, rec)
+    if rec.get('others') != others(root, rec, notes):
+        then, now = rec.get('other_files'), file_hashes(notes)
+        named = sorted(n for n in set(then or {}) | set(now) if (then or {}).get(n) != now.get(n)) if then is not None else []
+        raise No('the notes outside this save changed after this list was made'
+                 + (f' ({", ".join(named[:5])}{f" and {len(named) - 5} more" if len(named) > 5 else ""})' if named else '')
+                 + ', by another chat, or an agent or edit in this chat, so nothing was written. The list must be made again '
+                 'from the notes as they are now: --discard it, which keeps the draft, then --draft')
     old = {name: raw(root, name) for name in texts}
     names, why = [], 'this is not a git repository'
     if not git(root, 'rev-parse', '--git-dir')[0]:
@@ -875,6 +1123,7 @@ def apply(rec, session=None):
         raise No(failed)
     where = f' ({git(root, "log", "-n1", "--format=%h", "--", *names)[1]})' if names else ''
     close(rec, True, session)
+    log_end(root, rec, f'Applied {time.strftime("%Y-%m-%d %H:%M")}{where}')
     tidy_removed(root)
     shown = [n for n, _ in moved]
     return f'Saved: {rec["headline"]}{where}' + (f'. Moved aside: {", ".join(shown[:5])}' + (f' and {len(shown) - 5} more' if len(shown) > 5 else '')
@@ -885,6 +1134,7 @@ def discard(start):
     with locked():
         rec = picked(start, project_root(start))
         to = close(rec, False)
+        log_end(rec['root'], rec, f'Discarded {time.strftime("%Y-%m-%d %H:%M")}')
     return f'Discarded: {rec["headline"] or "a draft without a list"}' + (f'. The draft is in {to}' if to else '')
 
 
@@ -1016,8 +1266,8 @@ def still_waiting(root, session, source):
 def decide(data, env=os.environ, waiting_only=False):
     event, source = data.get('hook_event_name'), data.get('source')
     attended = not env.get('CLAUDE_UNATTENDED')  # a queued run has no user to agree with
-    if event != 'SessionStart':
-        return None
+    if event != 'SessionStart' or data.get('agent_id'):
+        return None  # a subagent that compacts fires SessionStart too: the notes and a waiting list are for the main chat
     root = project_root(os.path.abspath(env.get('CLAUDE_PROJECT_DIR') or data.get('cwd') or os.getcwd()))
     if waiting_only:
         parts = [still_waiting(root, data.get('session_id'), source) if attended else None]

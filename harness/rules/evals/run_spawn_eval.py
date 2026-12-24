@@ -19,7 +19,7 @@ REVIEW = 'review-worker'
 # A save (skills/save step 2): a background worker-haiku or worker-sonnet whose description starts "Save:".
 SAVE_KINDS = {'worker-haiku', 'worker-sonnet'}
 SAVE_PREFIX = 'Save:'
-MAX_SAVE = 2  # once per topic (save skill): at most one when a topic is settled and one when multi-step work finishes
+MAX_SAVE = 2  # save skill: /save, the main chat's one line suggestion, the 350k reminder or an "Agreed but not saved" summary
 SCOUT = 'Explore'  # routing.md "Scout before building": one read-only Explore from main; a case opts in with "scout"
 EDIT_TOOLS = {'Edit', 'Write', 'NotebookEdit'}
 

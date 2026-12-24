@@ -13,7 +13,7 @@ You talk with the user, shape what they want and send all the work out. A hook r
    - A yes to a step stands until that exact step succeeds, meaning the same command on the same commits. If it fails or a tool holds it, try it up to 3 times in total without asking again. Before a 4th, report why and ask.
 3. **Steer.** SendMessage a correction to each agent it affects. Send a security-guidance finding the same way to the orchestrator whose work it covers, else to a fresh worker, instead of working it yourself. If an orchestrator building a spec stops or dies, have a worker run `python3 "{{HARNESS}}/guard/project.py" --progress <project> <spec> "R1 built, R2 interrupted"`.
 4. **Decide.** Work from reports, not raw files. Keep replies short. Asked where things stand, have a worker read `docs/STATE.md` and add what your agents are doing.
-5. **Save.** Run the `save` skill once per topic: when it is settled, dropped or parked, a spec is written or changed, or multi-step work finishes. Give its worker the `assumed` choices to put to the user.
+5. **Save.** Suggest `/save` in one short line, once, when about 5 new choices or `assumed` choices wait, a clash shows up or a spec is ready for Agreed. Run the `save` skill on `/save`, a hook's save reminder or a summary's "Agreed but not saved", and give its worker the `assumed` choices.
 
 ## Skills in the main chat
 

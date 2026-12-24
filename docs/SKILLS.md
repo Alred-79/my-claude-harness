@@ -28,7 +28,7 @@ Each worker has a card for the skills listed with its name below, and opens one 
 | `productionize` | Use when working code must survive real traffic, failures and rollbacks. | engineering-worker, worker-sonnet, worker-opus, review-worker |
 | `quick` | Only when you type /quick or say "quick question": the main chat does this one prompt itself, without subagents. Low effort only when /quick starts the prompt. | main chat |
 | `revamp-ui` | Use when restyling an interface that already exists. | frontend-worker |
-| `save` | When a topic is settled, changed, dropped or parked, or when you type /save. It shows you a list first. | main chat |
+| `save` | When you type /save. The main chat also suggests it in one line when choices pile up. A reminder at 350k tokens or a compaction summary listing "Agreed but not saved" brings it up too. It shows you a list first. | main chat |
 | `skill-sourcer` | Use when the need is an agent skill that is not installed here. | research-worker |
 | `statistician` | Use when a conclusion rests on comparing numbers, samples or groups. | engineering-worker, worker-sonnet, worker-opus, data-worker, review-worker |
 | `think` | Only when you type /think: three different directions at once, compared, one recommended. | main chat |

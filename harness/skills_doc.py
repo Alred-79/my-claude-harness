@@ -22,7 +22,7 @@ SOURCE = {
 }
 MAIN_CHAT = {
     'brainstorming': 'Before designing something new. It needs your answers.',
-    'save': 'When a topic is settled, changed, dropped or parked, or when you type /save. It shows you a list first.',
+    'save': 'When you type /save. The main chat also suggests it in one line when choices pile up. A reminder at 350k tokens or a compaction summary listing "Agreed but not saved" brings it up too. It shows you a list first.',
     'quick': 'Only when you type /quick or say "quick question": the main chat does this one prompt itself, without subagents. Low effort only when /quick starts the prompt.',
     'think': 'Only when you type /think: three different directions at once, compared, one recommended.',
     'agentview': 'Only when you type /agentview: one screen of every running agent, with warnings and what to cut.',
