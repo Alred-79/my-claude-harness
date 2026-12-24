@@ -27,25 +27,26 @@ LOOK_CAP = 20_000  # characters of a command that the patterns below read; some 
 # What may stand before the router's path: redirects, VAR=val and launchers. No two of them can split the same text in
 # two ways, so a long run of them cannot make the search backtrack without end.
 BEFORE = (r"""(?:(?:\d*<+\s*[^\s;&|<]+|\w+=(?:"[^"\n]*"|'[^'\n]*'|[^\s;&|<"']){0,200}"""
-          r'|(?:nice|nohup|time|command|uvx|sudo|env|uv\s+run|timeout(?:\s+[\d.]+[smhd]?)?))'
-          r'\s+(?:-\w+\s+(?:\d+\s+)?)*){0,8}')
+          r'|(?:nice|nohup|time|command|builtin|exec|uvx|sudo|doas|env|uv\s+run|timeout|stdbuf|caffeinate|xargs))'
+          # then options, numbers and durations; -u -s -k -a take the word after them, and only that way
+          r'\s+(?:(?:-[usak]\s+[A-Za-z_][\w.]*|-(?![usak]\s+[A-Za-z_][\w.]*\s)[\w-]+(?:=[\w.]+)?|\d[\d.]*[smhd]?)\s+)*){0,8}')
 # A command that runs the router: under a python or uv, under a variable, or by its own path at the start of a command.
-RUNS_ROUTER = (r'\b(?:(?:python|pypy)[\d.]*|uvx|uv\s+run)\b[^;&|\n]*?(?:\broute\.py\b|\s-m\s*route\b)'
+RUNS_ROUTER = (r'\b(?:(?:python|pypy)[\d.]*|uvx|uv\s+run)\b[^;&|\n]{0,300}?(?:\broute\.py\b|\s-m\s*route\b)'
                r'|\$\{?\w+\}?["\']?\s+(?:-\w+\s+)*["\']?[^\s;&|<>]*\broute\.py\b'
                r'|(?:^|[;&|({]|\b(?:exec|then|do)\b)[^\S\n]*' + BEFORE + r'["\']?[^\s;&|<>"\'({]*/route\.py\b')
 FED = r'<|(?<!\|)\|(?!\|)'  # anything redirected or piped, anywhere: a group or subshell hands its stdin on
 # A pipe or redirect right at the router, in a command that says "hands": this catches launchers not named above.
 NAMES_HANDS = r'\|\s*(?!\s)[^|;\n]*\broute\.py\b|\broute\.py\b[^|;\n]*<|<[^|;<\n]*\broute\.py\b'
 # Whole commands that look at the router or write about it and feed it nothing, beside burst.PLAIN: --help, a compile
-# check, and a commit whose message is a here-document. One that expands ($, a backtick) is not let through.
+# check, and a commit whose message is a here-document on stdin. One that expands ($, a backtick) is not let through, nor
+# is one inside $(...): bash 3.2 can end the substitution inside the quoted body and run the rest.
 _WORD = r"""[\w./:=,@%+~-]+|'[^']*'|"[^"$`\\!]*\""""
 LOOKING = re.compile(
     r'python3? (?:[\w./~-]+/)?route\.py --help(?: 2>&1)?(?: \| (?:head|tail)(?: -n)?(?: -?\d+)?)?'
     r'|python3? -m py_compile(?: [\w./~-]+)+(?: && echo(?: \w+)+)?(?: \| (?:cat|head|tail))?'
     rf'|(?:(?:cd|git add)(?: (?:{_WORD}))+ && )*git commit(?: -[aq])*'
     r"""(?: -F - <<(?:'(?P<a>\w+)'\n(?:(?!(?P=a)\n)[^\n]*\n)*(?P=a)"""
-    r'|(?P<b>\w+)\n(?:(?!(?P=b)\n)[^$`\\\n]*\n)*(?P=b))'
-    r"""| -a?m "\$\(cat <<'(?P<c>\w+)'\n(?:(?!(?P=c)\n)[^\n]*\n)*(?P=c)\n\)")\n?""", re.ASCII)
+    r'|(?P<b>\w+)\n(?:(?!(?P=b)\n)[^$`\\\n]*\n)*(?P=b)))\n?', re.ASCII)
 
 
 def state_file(sid):
@@ -129,8 +130,8 @@ def forges(tool, args):
     or /handson into the user's hooks (burst.types_command), names a level file, runs or imports this module, or runs
     route.py by one of the forms in RUNS_ROUTER and NAMES_HANDS with something piped or redirected (hand made hook JSON).
     Reading and writing about it stay free in the forms of burst.PLAIN and LOOKING. A command over LOOK_CAP characters is
-    refused only if it names route.py or handslevel. Other tools: a prompt that starts with either command, or a write
-    aimed at a level file under any argument whose name ends in path.
+    refused if it names route.py, handslevel, the route module, either command or UserPromptSubmit. Other tools: a prompt
+    that starts with either command, or a write aimed at a level file under any argument whose name ends in path.
     It refuses the known ways in, not every way: dynamic imports, globs, variables, copies and built up names get past,
     and anything that runs as the user can write the file."""
     try:
@@ -143,7 +144,8 @@ def forges(tool, args):
                 return False
             joined = command.replace('\\\n', '')
             if len(command) > LOOK_CAP:
-                return bool(re.search(r'route\.py|handslevel', joined, re.I))
+                return bool(re.search(r'route\.py|handslevel|-m\s{0,20}route\b|\b(?:import|from)\b[^\n;]{0,200}\broute\b'
+                                      r'|/hands(?:off|on)\b|UserPromptSubmit', joined, re.I))
             texts = {command, joined}  # one search when there was nothing to join
             def has(pattern):   # any letter case: macOS opens HANDSLEVEL.PY as handslevel.py
                 return any(re.search(pattern, t, re.I | re.M) for t in texts)
