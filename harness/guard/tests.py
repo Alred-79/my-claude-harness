@@ -520,7 +520,7 @@ class Autosave(unittest.TestCase):
         self.reply(350_000)
         out = autosave.decide(dict(hook_event_name='UserPromptSubmit', session_id=self.sid, transcript_path=self.path), {})
         self.assertEqual(out['hookSpecificOutput']['hookEventName'], 'UserPromptSubmit')
-        self.assertIn('Run the `save` skill now', out['hookSpecificOutput']['additionalContext'])
+        self.assertIn('run the `save` skill now', out['hookSpecificOutput']['additionalContext'])
 
     def test_every_prompt_past_350k_is_reminded(self):
         seen = []
@@ -529,6 +529,24 @@ class Autosave(unittest.TestCase):
             seen.append(self.prompt())
         self.save(time.time(), done=True)
         self.assertEqual(seen + [self.prompt()], [True] * 4)
+
+    def test_a_worker_report_is_not_reminded(self):
+        self.reply(360_000)
+        for report in ('<task-notification>\n<task-id>a1</task-id>\n</task-notification>',
+                       '<agent-message from="a1">saved</agent-message>'):
+            with self.subTest(report=report):
+                self.assertFalse(self.prompt(prompt=report))
+
+    def test_a_typed_prompt_is_reminded(self):
+        self.reply(360_000)
+        self.assertTrue(self.prompt(prompt='2 yes, drop 6'))
+
+    def test_an_error_leaves_stdout_empty(self):
+        for stdin in ('not json', json.dumps({'session_id': self.sid, 'hook_event_name': 'UserPromptSubmit'})):
+            r = subprocess.run([sys.executable, os.path.join(HERE, 'autosave.py')], input=stdin, capture_output=True,
+                               text=True, env=dict(os.environ, CLAUDE_UNATTENDED=''), timeout=60)
+            self.assertEqual((r.returncode, r.stdout), (0, ''), stdin)
+            self.assertIn('autosave skipped', r.stderr, stdin)
 
     def test_tool_calls_and_stops_do_not_repeat_it(self):
         self.reply(351_000)
@@ -553,12 +571,14 @@ class Autosave(unittest.TestCase):
             return autosave.decide(dict(hook_event_name='UserPromptSubmit', session_id=self.sid, transcript_path=self.path), {})['hookSpecificOutput']['additionalContext']
         self.reply(351_000, {'type': 'tool_use', 'id': 'toolu_1', 'name': 'Agent', 'input': {'description': 'Save: SQLite'}})
         self.save(None)
-        self.assertIn('Run the `save` skill now', text(351_000))  # sent, but nothing is saved by that
+        self.assertIn('run the `save` skill now', text(351_000))  # sent, but nothing is saved by that
         self.save(time.time())
-        self.assertIn('already waiting for an answer, show that one again', text(391_000))
+        waiting = text(391_000)
+        for said in ('answers a waiting save list, act on the answer', 'do not reprint it, only mention it in one line'):
+            self.assertIn(said, waiting)
         self.save(time.time(), done=True)
         self.add(type='user', message={'content': 'no time on it'})  # unknown counts as unsaved
-        self.assertIn('Run the `save` skill now', text(392_000))
+        self.assertIn('run the `save` skill now', text(392_000))
 
     def test_a_compaction_starts_it_over(self):
         self.reply(391_000), self.asks(), self.add(type='system', subtype='compact_boundary')
@@ -5497,6 +5517,15 @@ class Installer(unittest.TestCase):
         self.assertIs(self.settings_now()['idleCompaction'], True)
         self.assertEqual(self.install('--uninstall').returncode, 0)
         self.assertIs(self.settings_now()['idleCompaction'], True)
+
+    def test_a_rerun_leaves_the_users_return_to_the_old_idle_value(self):
+        for before in (True, None):  # the value from before the install is also what the user goes back to
+            self.put('settings.json', json.dumps({} if before is None else {'idleCompaction': before}))
+            self.assertEqual(self.install('--skip-plugins').returncode, 0)
+            self.settings_now(idleCompaction=before)  # None takes the key out
+            self.assertEqual(self.install('--skip-plugins').returncode, 0)
+            self.assertEqual(self.settings_now().get('idleCompaction'), before)
+            self.assertEqual(self.install('--uninstall').returncode, 0)
 
     def test_an_install_made_before_idle_compaction_gets_it_on_the_next_run(self):
         self.put('settings.json', '{}')

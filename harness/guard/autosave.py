@@ -1,22 +1,24 @@
 #!/usr/bin/env python3
 """UserPromptSubmit, PostToolUse and Stop hook: have the main chat save before it is compacted.
 
-From ASK tokens every prompt carries a reminder to run the `save` skill, until the chat compacts. A turn that passes
-ASK with no prompt is reminded once, at a tool call or its end, if the user wrote anything since the list of the last
-save that went through was made. It never holds a compaction up. Below ASK nothing happens, so a chat compacted after
-a long break at a smaller size is not touched.
+From ASK tokens every prompt the user types carries a reminder to run the `save` skill, until the chat compacts.
+Worker reports carry none. A turn that passes ASK with no prompt is reminded once, at a tool call or its end, if the
+user wrote anything since the list of the last save that went through was made. It never holds a compaction up. Below
+ASK nothing happens.
 The size is the token usage of the last reply in the transcript; it leaves out the tool result that came after it.
 Fails open: on any error it does nothing.
 """
 import json, os, re, sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-import project, wrapup
+import guard, project, wrapup
 
 ASK = 350_000  # tokens; install.py sets the window so that compaction comes at about 400,000
 USAGE = ('input_tokens', 'cache_read_input_tokens', 'cache_creation_input_tokens', 'output_tokens')
-NOW = ('Run the `save` skill now for anything settled or in progress that is not in docs/. If its list is already waiting '
-       'for an answer, show that one again. If one is being prepared or nothing is missing, carry on without mentioning this.')
+NOW = ('If this message answers a waiting save list, act on the answer. If a list is waiting and the message is about '
+       'something else, do not reprint it, only mention it in one line. With no list waiting, run the `save` skill now for '
+       'anything settled or in progress that is not in docs/. If a save is being prepared or nothing is missing, carry on '
+       'without mentioning this.')
 
 
 def last_reply(path):
@@ -71,7 +73,10 @@ def decide(hook, env=os.environ):
         if os.path.exists(path):
             os.remove(path)  # compacted since: start over
         return None
-    if event != 'UserPromptSubmit':
+    if event == 'UserPromptSubmit':
+        if guard.is_report(hook.get('prompt')):
+            return None
+    else:
         # the mark says this chat was reminded already; skip reading the whole transcript at every step
         if os.path.exists(path) or unsaved(hook['transcript_path'], project.saved_at(hook['session_id'])) is None:
             return None
