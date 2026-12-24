@@ -178,14 +178,14 @@ def running(s, now):
     return not s.get('stopped') and now - s['t'] < (RUN_TTL if s.get('child') else START_GRACE)
 
 
-SUCCESSORS = re.compile(r'(?mi)^[ \t>*_-]*successors:[ \t]*(\d+)[ \t*_.]*$')  # a line of its own in a brief
-SUCCESSORS_ANY = re.compile(r'(?mi)^[ \t>*_-]*successors:(.*)$')  # every such line, whatever it says
+SUCCESSORS = re.compile(r'(?mi)^[ \t>*_`(-]*successors:[ \t]*(\d+)[ \t*_`.,;:)\r]*$')  # a line of its own in a brief
+SUCCESSORS_ANY = re.compile(r'(?mi)^[ \t>*_`(-]*successors:(.*)$')  # every such line, whatever it says
 
 
 def no_chain(text):
     """Whether a successor's brief has a `successors:` line and every one of them says 0."""
     lines = SUCCESSORS_ANY.findall(str(text or ''))
-    return bool(lines) and all(re.fullmatch(r'[ \t]*0[ \t*_.]*', v) for v in lines)
+    return bool(lines) and all(re.fullmatch(r'[ \t]*0[ \t*_`.,;:)\r]*', v) for v in lines)
 
 
 def successor_budget(text):
