@@ -214,12 +214,12 @@ class Burst(unittest.TestCase):
         self.assertIsNone(self.spawn(prompt='/heavy'))
         self.assertEqual(len(burst.subagents()), 1)
 
-    def test_exactly_eight_start_across_chats(self):
+    def test_exactly_twenty_start_across_chats(self):
         self.running('1 00:10 claude -p a')
-        self.assertEqual([self.spawn(sid) is None for sid in 'aaabbbccc'], [True] * 7 + [False] * 2)
-        self.assertIn('8 subagents and background runs', self.spawn('d'))
+        self.assertEqual([self.spawn(sid) is None for sid in 'aaabbbcccdddeeefffggg'], [True] * 19 + [False] * 2)
+        self.assertIn('20 subagents and background runs', self.spawn('h'))
         burst.typed({'prompt': '/heavy'})
-        self.assertIsNone(self.spawn('d'))
+        self.assertIsNone(self.spawn('h'))
 
     def test_a_broken_burst_check_leaves_the_caps_in_place(self):
         with unittest.mock.patch.object(burst, 'refusal', side_effect=ValueError), \
@@ -245,7 +245,7 @@ class Burst(unittest.TestCase):
     def test_notices_reach_a_main_chat_once(self):
         self.used((20, 10), (0, 50))
         self.gate('Bash', tool_input={'command': 'ls'})          # found before a tool call
-        self.running('7 31:10 claude -p a')
+        self.running('7 01:31:10 claude -p a')
         self.recheck()
         self.assertIn('report what is done', self.gate('Bash', 'PostToolUse', agent_id='w'))   # and in a subagent
         with unittest.mock.patch.dict(os.environ, {'CLAUDE_UNATTENDED': '1'}):
@@ -254,12 +254,12 @@ class Burst(unittest.TestCase):
             self.assertIsNone(self.gate('Read', 'PostToolUse'))
         told = self.gate('Read', 'PostToolUse')
         self.assertIn('40% of the 5-hour window', told)
-        self.assertIn('going for 31 minutes', told)
+        self.assertIn('going for 91 minutes', told)
         self.assertIsNone(self.gate('Read', 'PostToolUse'))
 
     def test_the_reserve_warning_does_not_swallow_a_notice(self):
         self.used((0, 91))
-        self.running('7 31:10 claude -p a')
+        self.running('7 01:31:10 claude -p a')
         burst.watch()
         def after_a_tool():
             hook = dict(hook_event_name='PostToolUse', tool_name='Read', session_id='s')
@@ -269,7 +269,7 @@ class Burst(unittest.TestCase):
                 guard.main()
             return said.getvalue()
         self.assertIn('Keep the reserve', after_a_tool())
-        self.assertIn('going for 31 minutes', after_a_tool())
+        self.assertIn('going for 91 minutes', after_a_tool())
         self.assertEqual(after_a_tool(), '')
 
     def test_a_burst_notice_is_dropped_once_heavy_is_typed(self):
@@ -401,27 +401,39 @@ class Burst(unittest.TestCase):
         self.assertIn("run the grep or the git commit -m '...' on its own, or write the text with the Write or Edit tool", bash)
         self.assertNotIn('Write or Edit', self.gate('Agent', tool_input={'prompt': '/heavy'}))
 
-    def test_the_ninth_at_once_needs_the_user(self):
-        for chat in 'ab':
+    def test_the_twenty_first_at_once_needs_the_user(self):
+        for chat in 'abcdef':
             burst.write(f'spawns-{chat}.json', {'spawns': [{'parent': 'main', 'type': 'x', 'prompt': str(n), 't': time.time()}
                                                              for n in range(3)]})
         self.running('1 00:10 claude -p a')
         self.assertIsNone(self.gate())
         self.running('1 00:10 claude -p a', '2 00:10 claude --model haiku -p b')
-        self.assertIn('8 subagents and background runs', self.gate())
+        self.assertIn('20 subagents and background runs', self.gate())
         self.assertIsNone(self.gate('Read'))
         burst.typed({'prompt': '/heavy'})
         self.assertIsNone(self.gate())
 
     def test_a_long_run_is_reported_once(self):
         self.used((20, 10), (0, 15))
-        self.running('7 31:10 claude -p a', '8 29:00 claude -p b')
+        self.running('7 01:31:10 claude -p a', '8 01:29:00 claude -p b')
         burst.write('spawns-a.json', {'spawns': [{'parent': 'main', 'type': 'orchestrator', 'prompt': 'p', 'child': 'c',
-                                                  't': time.time() - 2000}]})
+                                                  't': time.time() - 5500}]})
         first = burst.watch()
         self.assertEqual([t.split(' has')[0] for t in first], ['A background run', 'Subagent orchestrator'])
         self.assertIn('at 15%, up 5 points', first[0])
         self.assertEqual((burst.watch(), self.kills), ([], []))
+
+    def test_a_subagent_is_reported_at_90_minutes_after_later_spawns_in_its_chat(self):
+        """Its record is older than route.RUN_TTL, so it no longer counts as running, but it must not be forgotten."""
+        record = {'parent': 'main', 'type': 'orchestrator', 'prompt': 'p', 'child': 'c', 't': time.time() - 5300}
+        burst.write('spawns-a.json', {'spawns': [record], 'counts': {}})
+        self.assertIsNone(self.spawn('a'))   # a later write to the same log
+        self.assertEqual(burst.watch(), [])
+        later = time.time() + 200
+        os.utime(burst.state_file('spawns-a.json'), (later - 4000, later - 4000))   # nothing written for over an hour
+        self.recheck()
+        with unittest.mock.patch('time.time', return_value=later):
+            self.assertEqual([t.split(' has')[0] for t in burst.watch()], ['Subagent orchestrator'])
 
     def test_only_headless_claude_is_touched(self):
         for command, want in (('claude -p hi', True), ('/a/claude --model opus --print hi', True),
@@ -458,7 +470,7 @@ class Burst(unittest.TestCase):
 
 
 class BothHooks(unittest.TestCase):
-    def test_parallel_agent_calls_start_exactly_up_to_eight(self):
+    def test_parallel_agent_calls_start_exactly_up_to_twenty(self):
         """guard.py and route.py as Claude Code runs them: two processes per call, all at the same moment."""
         state = tempfile.mkdtemp(dir=TMP)
         ps = os.path.join(state, 'ps')
@@ -469,14 +481,14 @@ class BothHooks(unittest.TestCase):
         env = {k: v for k, v in os.environ.items() if not k.startswith('CLAUDE')}
         env.update(CLAUDE_GUARD_STATE=state, CLAUDE_GUARD_PS=ps, CLAUDE_CONFIG_DIR=tempfile.mkdtemp(dir=TMP))
         def call(n, hooks=('guard.py', 'route.py')):
-            hook = json.dumps(pre('Agent', f'chat{n % 6}', tool_input={'subagent_type': 'worker-haiku', 'prompt': f'task {n}'}))
+            hook = json.dumps(pre('Agent', f'chat{n % 10}', tool_input={'subagent_type': 'worker-haiku', 'prompt': f'task {n}'}))
             runs = [subprocess.Popen([sys.executable, os.path.join(HERE, h)], env=env, text=True, stdin=subprocess.PIPE,
                                      stdout=subprocess.PIPE, stderr=subprocess.PIPE) for h in hooks]
             for r in runs:
                 r.stdin.write(hook)
                 r.stdin.close()
             return runs
-        calls = [call(n) for n in range(14)]
+        calls = [call(n) for n in range(30)]
         started = 0
         for runs in calls:
             out = [r.stdout.read() for r in runs]
@@ -484,7 +496,7 @@ class BothHooks(unittest.TestCase):
             for r in runs:
                 r.wait(), r.stdout.close(), r.stderr.close()
             started += not any('"deny"' in o for o in out)
-        self.assertEqual(started, burst.AT_ONCE - 2)
+        self.assertEqual(started, 18)
 
 class Autosave(unittest.TestCase):
     def setUp(self):
@@ -1099,10 +1111,10 @@ class Queue(QueueCase):
         self.cq('tick')
         self.assertEqual((self.status('held'), self.calls()), ('waiting', []))
 
-    def test_eight_already_going_hold_queued_jobs(self):
+    def test_twenty_already_going_hold_queued_jobs(self):
         state = self.env['CLAUDE_GUARD_STATE']
         with open(os.path.join(state, 'spawns-a.json'), 'w') as f:
-            json.dump({'spawns': [{'parent': 'main', 'type': 'x', 'prompt': str(n), 't': time.time()} for n in range(8)]}, f)
+            json.dump({'spawns': [{'parent': 'main', 'type': 'x', 'prompt': str(n), 't': time.time()} for n in range(20)]}, f)
         self.cq('add', 'held', '--then', 'x', '--cwd', TMP)
         self.cq('tick')
         self.assertEqual((self.status('held'), self.calls()), ('waiting', []))
@@ -6474,7 +6486,7 @@ class AgentView(unittest.TestCase):
             start = time.time()
             out = self.view()
             took = time.time() - start
-        self.assertIn('8/8', out)
+        self.assertIn('8/20', out)
         self.assertEqual(len([l for l in out.splitlines() if 'Task ' in l]), 7)
         self.assertIn('headless', out)
         self.assertLess(took, 1)
@@ -6486,7 +6498,7 @@ class AgentView(unittest.TestCase):
 
     def test_r1_nothing_running_says_so(self):
         out = self.view()
-        self.assertIn('0/8', out)
+        self.assertIn('0/20', out)
         self.assertIn('No agents running', out)
 
     # R2
@@ -6540,7 +6552,7 @@ class AgentView(unittest.TestCase):
         self.log('s1aaaaaa', 'w1', age=route.START_GRACE + 60, child=False)
         self.log('s1aaaaaa', 'w2', age=route.START_GRACE - 60, child=False)
         out = self.view()
-        self.assertIn('Slots 1/8', out.splitlines()[0])
+        self.assertIn('Slots 1/20', out.splitlines()[0])
         self.assertEqual(len(self.warnings(out)), 1)   # the long wait is still reported
 
     # R4
@@ -6699,7 +6711,7 @@ class AgentView(unittest.TestCase):
             out = self.prompt('/agentview')
         self.assertEqual(out['decision'], 'block')   # the prompt never reaches the model
         self.assertIn('Fix the lock', out['reason'])
-        self.assertIn('Slots 1/8', out['reason'].splitlines()[0])
+        self.assertIn('Slots 1/20', out['reason'].splitlines()[0])
         for other in ('/agentviewer', 'go on', 'what does /agentview do'):
             self.assertNotEqual((self.prompt(other) or {}).get('decision'), 'block', other)
 

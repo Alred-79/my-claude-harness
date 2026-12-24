@@ -35,6 +35,7 @@ ORCHESTRATOR_SPAWNS = 15  # spawns per orchestrator task: helpers, builders, up 
 DUPLICATE_WINDOW = 600  # seconds a running identical spawn counts as a duplicate (bounds a missed SubagentStop)
 START_GRACE = 300  # seconds an allowed spawn counts as running before its SubagentStart arrives
 RUN_TTL = 3600  # seconds a started child counts as running if its SubagentStop never arrives
+KEEP = 2 * RUN_TTL  # seconds its record is kept, past burst.LONG so that a long run can still be reported
 
 # Tools the main conversation keeps: delegating, steering, asking, skills (so /save runs) and plan mode.
 CHANGES = {'Write', 'Edit', 'NotebookEdit', 'Bash'}
@@ -98,7 +99,7 @@ class SpawnLog:
 
     def __exit__(self, *exc):
         now = paused_since() or time.time()   # while paused, a held agent does not age out
-        self.data['spawns'] = [s for s in self.data['spawns'] if not s.get('stopped') and now - s['t'] < RUN_TTL]
+        self.data['spawns'] = [s for s in self.data['spawns'] if not s.get('stopped') and now - s['t'] < KEEP]
         with open(self.path + '.tmp', 'w') as f:
             json.dump(self.data, f)
         os.replace(self.path + '.tmp', self.path)

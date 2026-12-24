@@ -20,8 +20,8 @@ import usage
 
 BURST, BURST_FABLE = 30, 40   # percentage points of the 5-hour window
 SPAN = 1800                   # seconds
-AT_ONCE = 8
-LONG = 1800                   # seconds
+AT_ONCE = 20
+LONG = 5400                   # seconds
 WINDOW = 5 * 3600
 CHECK_EVERY = 30              # seconds between checks made from hooks
 READING = 300                 # seconds a reading may be old for the usage line of a wrap-up
@@ -181,13 +181,16 @@ def same(a, b):
     return a['pid'] == b['pid'] and abs(a['start'] - b['start']) < 5
 
 
-def subagents():
-    """Running subagents of every chat, from the router's spawn logs."""
+def subagents(within=None):
+    """Running subagents of every chat, from the router's spawn logs. With `within` seconds, every started one not yet
+    stopped and no older than that, which may be past the age at which it still counts as running."""
     import route
     now, found = time.time(), []
     for path in glob.glob(state_file('spawns-*.json')):
-        if now - os.path.getmtime(path) < route.RUN_TTL:
-            found += [s for s in (read(os.path.basename(path)) or {}).get('spawns', []) if route.running(s, now)]
+        if now - os.path.getmtime(path) < (within or route.RUN_TTL):
+            found += [s for s in (read(os.path.basename(path)) or {}).get('spawns', [])
+                      if (route.running(s, now) if within is None else
+                          s.get('child') and not s.get('stopped') and now - s['t'] < within)]
     return found
 
 
@@ -351,7 +354,8 @@ def watch(probe=False, wait=0, if_due=False):
             resume()
         warned = (read('watch.json') or {}).get('long', [])
         jobs = [(r, 'A background run') for r in runs]
-        jobs += [({'pid': s['child'], 'start': s['t']}, f'Subagent {s["type"]}') for s in subagents() if s.get('child')]
+        import route
+        jobs += [({'pid': s['child'], 'start': s['t']}, f'Subagent {s["type"]}') for s in subagents(route.KEEP)]
         for job, what in jobs:
             age = time.time() - job['start']
             if age >= LONG and not any(same(job, w) for w in warned):

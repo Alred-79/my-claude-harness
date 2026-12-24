@@ -75,10 +75,10 @@ One screen of every running agent in every chat, from a script (`guard/agentview
 | When | What happens |
 |---|---|
 | 30 points of the window go within 30 minutes (40 if any Claude Code session used Fable in that time) | New subagents, workflows, `claude -p` runs and queued jobs are refused, and the refusal says which folders used most. Running `claude -p` processes are paused. A subagent inside a chat cannot be paused, so it is asked once to finish its step and report |
-| 8 subagents and `claude -p` runs are going, across all chats | The next one is refused until you agree, and queued jobs wait |
-| One has been going for 30 minutes | You are told once, with the usage so far. It is not stopped |
+| 20 subagents and `claude -p` runs are going, across all chats | The next one is refused until you agree, and queued jobs wait |
+| One has been going for 90 minutes | You are told once, with the usage so far. It is not stopped |
 
-What the guard finds while no main chat is looking (in a subagent, or from `cq tick`) is passed on after the next tool call of a main chat. Agents started inside a Workflow are not counted: the Workflow call itself is refused at 8, but what it starts does not add to the 8.
+What the guard finds while no main chat is looking (in a subagent, or from `cq tick`) is passed on after the next tool call of a main chat. Agents started inside a Workflow are not counted: the Workflow call itself is refused at 20, but what it starts does not add to the 20.
 
 Typing `/heavy`, before or after, lifts the first two until the window resets and resumes what was paused; so does the reset itself. A headless or queued run cannot type it, also when a chat started that run, and tool calls that would type it, touch the guard's marks or resume a paused run are refused. That stops a shortcut, not a determined program.
 
