@@ -12,7 +12,7 @@ The user waits on agents a lot and cannot see what is using the slots, what is w
 
 ## Must hold
 - Instant (under 1 s) and free (no model call, no probe).
-- Works when all 8 slots are full, and in the main chat, whose tools are limited.
+- Works when all 20 slots are full, and in the main chat, whose tools are limited.
 - Read-only: it changes no file and no state.
 
 ## Requirements
