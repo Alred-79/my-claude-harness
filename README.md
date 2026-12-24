@@ -4,7 +4,7 @@
 
 **A Claude Code harness that remembers what you agreed and watches your context and usage.**
 
-![skills](https://img.shields.io/badge/skills-19-blue) ![tests](https://img.shields.io/badge/tests-649%20passing-brightgreen)
+![skills](https://img.shields.io/badge/skills-19-blue) ![tests](https://img.shields.io/badge/tests-671%20passing-brightgreen)
 
 </div>
 
@@ -61,13 +61,13 @@ Each kind of worker has its own context window, set by `autoCompactWindow` in [a
 | 150k | 99k | `worker-sonnet`, `engineering-worker`, `frontend-worker`, `data-worker`, `writing-worker`, `research-worker`, `browser-worker`, `vercel-worker` (Sonnet) |
 | 200k | 142k | `review-worker` (Sonnet), `worker-opus`, `security-worker`, `orchestrator` (Opus) |
 
-The `orchestrator` is a worker that runs a task of many steps and starts other workers.
+Unless you type `/quick`, the main chat is told to send every task except a save or a single lookup to one `orchestrator`. Independent parts get one orchestrator each. Each owns its task end to end. It runs its own workers and reviews, and the main chat gets one report. When your next message carries on that task, the main chat is told to send it to the same orchestrator while its context has room. After a task that used workers, the main chat writes one `## Wrap-up` when nothing is still running. A routine relay gets none.
 
-The rule is that a full worker ends with a `HANDOFF` block. It holds the goal, what is done, what is left and where the files are. A fresh worker of the same kind starts from that block alone. The rule after 2 handoffs on one task is to stop. The main chat then asks you, and an orchestrator returns the task as open.
+The rule is that a full worker ends with a `HANDOFF` block. It holds the goal, what is done, what is left and where the files are. A fresh worker of the same kind starts from that block alone. The rule after 2 handoffs on one task is to stop. The main chat then asks you, and an orchestrator returns the task as open. The main chat is told to put the line `successors: 2` in every orchestrator brief. That sets N. When such an orchestrator would hand off, it starts a fresh orchestrator itself and waits for its report. It can do this up to N times, one after another, and returns the last report with a line saying how many it used. A hook refuses any successor past N.
 
 The main chat compacts at about 400,000 tokens. This needs a model whose context window is larger than that. Its starting size was about 39k tokens, measured in an empty project.
 
-A small job can use more tokens in total this way, since a worker has to read the files for itself. For those, type `/quick` or say "quick question". The main chat then does that one prompt itself and starts no workers other than a save. `CLAUDE_MAIN_TOOLS=all` turns the limit off. It also lifts at the usage guard's first limit, so the chat can write its handoff note.
+A small job costs more this way, since it starts an orchestrator too and a worker has to read the files for itself. For those, type `/quick` or say "quick question". The main chat then does that one prompt itself and starts no workers other than a save. `CLAUDE_MAIN_TOOLS=all` turns the limit off. It also lifts at the usage guard's first limit, so the chat can write its handoff note.
 
 ## Hands on and hands off
 
@@ -131,6 +131,7 @@ A save also checks the notes. The save is refused when a link in `PROJECT.md` or
 | Retry rule | A rule for the agents. They try the same step up to 3 times and ask you before a 4th. On a sign in, missing tool or permission failure they stop at once. |
 | `/agentview` | Every running agent in every chat on one screen, with warnings. It calls no model. |
 | `/pause` | Holds every subagent at its next tool call and refuses new ones. `/unpause` lets them carry on. |
+| Security review switch | If you have the security-guidance plugin, it reviews commits and pushes, and the working diff when a turn ends. The harness does not install it. Its findings come back into the chat, and no harness hook can catch them. The main chat is told to pass each one to the orchestrator that owns the work, or to a fresh worker. That is a rule, not a hook. To turn the plugin off for one project, merge `{"enabledPlugins": {"security-guidance@claude-plugins-official": false}}` into `.claude/settings.local.json` for just you. In a shared `.claude/settings.json` it turns the plugin off for everyone on the project. Then run `/reload-plugins` or start a new session. This also removes its edit warnings. A project setting beats your user setting, and a managed setting beats both. That project then has no automatic security review, so use `/security-review` or a PR review instead. |
 
 Full detail is in [docs/HARNESS.md](docs/HARNESS.md).
 

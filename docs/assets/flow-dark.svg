@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1000 630" width="1000" height="630" role="img" aria-labelledby="t d">
 <title id="t">How one request moves through the harness</title>
-<desc id="d">Your request reaches the main chat, which discusses it with you and sends the work out: one worker for a single step, or, for several steps, an orchestrator that plans the task and runs its own workers and reviews. Workers are the cheapest that fit: Haiku, Sonnet or Opus, each with its own skill cards and context cap. The result goes to review-worker, and at every turn end, even while work is still running, a Stop hook asks for one summary of every request. A usage guard checks every tool call; near the limit it blocks new workers, a handoff note is written and after the reset the cq queue starts a new run from that note.</desc>
+<desc id="d">Your request reaches the main chat, which discusses it with you and sends the work out. A save or a single lookup goes to one worker. Every other task goes to one orchestrator, which plans it, runs its own workers and reviews, and sends one report back. Workers are the cheapest that fit, Haiku, Sonnet or Opus, each with its own skill cards and context cap. The result goes to review-worker. A Stop hook asks for one wrap-up when nothing is still running, and none for relays. A usage guard checks every tool call. Near the limit it blocks new workers, a handoff note is written and after the reset the cq queue starts a new run from that note.</desc>
 <defs>
 <marker id="h-blue" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="#4493f8"/></marker>
 <marker id="h-green" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="#3fb950"/></marker>
@@ -11,10 +11,10 @@
 <style>text{font-family:-apple-system, BlinkMacSystemFont, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif;fill:#e6edf3} .m{fill:#9198a1} .mono{font-family:ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, 'Liberation Mono', monospace;font-size:14px;fill:#9198a1} .t{font-weight:600;font-size:18px} .b{font-size:15px}</style>
 <rect x="0.5" y="0.5" width="999" height="629" rx="14" fill="#0d1117" stroke="#3d444d"/>
 <path d="M190 170L190 59L281 59" stroke="#4493f8" stroke-width="2" fill="none" marker-end="url(#h-blue)"/>
-<text x="237" y="48" class="b m" text-anchor="middle">several steps</text>
+<text x="237" y="48" class="b m" text-anchor="middle">every task</text>
 <rect x="285" y="24" width="500" height="70" rx="10" fill="#161b22" stroke="#4493f8" stroke-width="1.5"/>
 <text x="303" y="55" class="t" text-anchor="start">Orchestrator</text>
-<text x="303" y="79" class="b m" text-anchor="start">Plans, adds helpers, checks once, then 2 rounds on changes only</text>
+<text x="303" y="79" class="b m" text-anchor="start">Owns the task, runs workers and reviews, sends one report back</text>
 <path d="M430 94L430 166" stroke="#4493f8" stroke-width="2" fill="none" marker-end="url(#h-blue)"/>
 <path d="M705 94L705 166" stroke="#4493f8" stroke-width="2" fill="none" marker-end="url(#h-blue)"/>
 <g transform="translate(0 90)">
@@ -23,12 +23,12 @@
 <rect x="25" y="80" width="190" height="190" rx="10" fill="#161b22" stroke="#4493f8" stroke-width="1.5"/>
 <text x="43" y="114" class="t" text-anchor="start">Main chat</text>
 <text x="43" y="146" class="b m" text-anchor="start">Discusses, decides,</text>
-<text x="43" y="168" class="b m" text-anchor="start">sends work out;</text>
+<text x="43" y="168" class="b m" text-anchor="start">sends work out.</text>
 <text x="43" y="190" class="b m" text-anchor="start">/save prunes, asks you</text>
 <text x="43" y="220" class="b m" text-anchor="start">Compacts at 400k</text>
 <text x="43" y="252" class="mono" text-anchor="start">main.md</text>
 <path d="M215 175L281 175" stroke="#4493f8" stroke-width="2" fill="none" marker-end="url(#h-blue)"/>
-<text x="248" y="164" class="b m" text-anchor="middle">one step</text>
+<text x="248" y="164" class="b m" text-anchor="middle">a lookup</text>
 <rect x="285" y="80" width="290" height="190" rx="10" fill="#161b22" stroke="#4493f8" stroke-width="1.5"/>
 <text x="303" y="114" class="t" text-anchor="start">Cheapest worker that fits</text>
 <rect x="299" y="132" width="262" height="36" rx="10" fill="#0d1117" stroke="#3d444d" stroke-width="1.5"/>
@@ -53,10 +53,10 @@
 <path d="M785 175L821 175" stroke="#ab7df8" stroke-width="2" fill="none" marker-end="url(#h-purple)"/>
 <rect x="825" y="80" width="150" height="190" rx="10" fill="#24183f" stroke="#ab7df8" stroke-width="1.5"/>
 <text x="843" y="114" class="t" text-anchor="start">Wrap-up</text>
-<text x="843" y="146" class="b m" text-anchor="start">At each turn end,</text>
-<text x="843" y="168" class="b m" text-anchor="start">even while work</text>
-<text x="843" y="190" class="b m" text-anchor="start">runs, a summary</text>
-<text x="843" y="212" class="b m" text-anchor="start">of your requests</text>
+<text x="843" y="146" class="b m" text-anchor="start">One summary</text>
+<text x="843" y="168" class="b m" text-anchor="start">when nothing is</text>
+<text x="843" y="190" class="b m" text-anchor="start">still running.</text>
+<text x="843" y="212" class="b m" text-anchor="start">None for relays</text>
 <text x="843" y="252" class="mono" text-anchor="start">Stop hook</text>
 <rect x="25" y="345" width="950" height="140" rx="10" fill="#2d1a0b" stroke="#f0883e" stroke-width="1.5"/>
 <text x="43" y="377" class="t" text-anchor="start">Usage guard</text>

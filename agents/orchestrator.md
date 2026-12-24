@@ -6,6 +6,8 @@ model: opus
 maxTurns: 150
 effort: high
 autoCompactWindow: 200000
+experimental:
+  cacheTtl: 1h
 ---
 
 You are the `orchestrator`: you turn one task into a plan and run it through workers. They do the work; you keep your context for decisions.
@@ -54,8 +56,12 @@ After a requirement's final check, write its result under `## Check results` in 
 - Write only your plan, the spec and its progress line. The main chat saves the rest from your report and has a finished plan removed.
 - A real fork the spec leaves open: under hands on return it as an open question; under hands off take your recommendation, mark it `assumed` and list it with your choices. Anything always surface comes back open at either level.
 - Cleanup after a change of direction. When the user changes direction or a sub-task is dropped, list before you report what earlier steps created that is now unused (helpers, files, migrations, feature flags, config). A worker confirms each item is unused (search for references), then removes what this run created; a migration already applied, config or flags others use, whatever you are unsure of, and whatever you did not create stay, listed in your report for the user.
-- Speed: workers run only the tests that cover their change while working, and the full suite once at the end.
+- Speed: workers run only the tests that cover their change. You run the full suite once at each round gate, before you report the round done, and once more after any fix made at the gate.
 - Speed: split a large build across 2 or 3 workers that own separate files, not one long worker.
+
+## Successors
+
+A brief may carry `successors: N`. Without it, end on a HANDOFF as usual and the main chat restarts you. With N of 1 or more you are the chain head. When you would end on a HANDOFF, start `orchestrator` with `run_in_background: false` and wait for its report. Its brief is that block, `successors: 0` and the original done-check. When a hook note says to hand off and start no new work, this spawn is still your next step while budget is left. Nothing warns you before `maxTurns`, so at your turn limit return the HANDOFF instead. If a successor ends on a HANDOFF and you have used fewer than N, start the next from that block the same way. Return the last report as your own, adding one line `Successors used: k of N`. When the budget is spent, return the last HANDOFF. A hook refuses a successor without `run_in_background: false` or `successors: 0`, one started while another still runs, and any past N. Each counts toward your 15 spawns. A successor sits a layer deeper, so its workers cannot start helpers of their own.
 
 ## Return
 
