@@ -815,6 +815,7 @@ class Route(unittest.TestCase):
                              ('Write', 'writing-worker'), ('WebSearch', 'web-researcher'),
                              ('mcp__claude-in-chrome__navigate', 'browser-worker'), ('Grep', 'Explore')):
             self.assertIn(worker, refused(tool) or '', tool)
+        self.assertIn('Every task except a save and a single read-only lookup goes to one `orchestrator`', refused('Bash'))
         for tool in ('SendMessage', 'TaskStop', 'ToolSearch', 'AskUserQuestion', 'Skill', 'ExitPlanMode', 'EnterPlanMode'):
             self.assertFalse(refused(tool), tool)
         self.assertFalse(refused('Agent', subagent_type='worker-haiku', prompt='main may delegate'))
@@ -1022,6 +1023,121 @@ class Spawns(unittest.TestCase):
         for _ in range(route.RUNNING['main'] + 2):
             self.assertIsNone(route.decide(dict(hook_event_name='PreToolUse', tool_name='Agent',
                                                 tool_input={'subagent_type': 'worker-haiku', 'prompt': 'p'})))
+
+class Successors(unittest.TestCase):
+    """An orchestrator whose own brief says `successors: N` may start up to N foreground successor orchestrators."""
+    setUp, spawn, event, denied, reason = Spawns.setUp, Spawns.spawn, Spawns.event, Spawns.denied, Spawns.reason
+    HEAD = 'Goal: build the thing.\nsuccessors: {}\nDone-check: the suite passes.'
+    NEXT = 'Continue from this HANDOFF.\nsuccessors: 0\nGoal: build the thing.'
+
+    def head(self, budget=2, parent='o1', via='transcript', brief=None):
+        """An orchestrator `parent` whose own brief has `successors: budget` (None: no such line)."""
+        brief = brief or ('Goal: build the thing.' if budget is None else self.HEAD.format(budget))
+        if via == 'transcript':
+            folder = os.path.join(TMP, self.sid, 'subagents')
+            os.makedirs(folder, exist_ok=True)
+            with open(os.path.join(folder, f'agent-{parent}.jsonl'), 'w') as f:
+                f.write(json.dumps({'type': 'attachment', 'attachment': {'type': 'queued_command', 'prompt': 'x'}}) + '\n')
+                f.write(json.dumps({'type': 'user', 'isSidechain': True, 'message': {'role': 'user', 'content': brief}}) + '\n')
+        else:  # only the router's own log knows it: main started it with this brief
+            self.assertFalse(self.denied(self.spawn('orchestrator', prompt=brief)))
+            self.event('SubagentStart', parent, 'orchestrator')
+
+    OMIT = object()
+
+    def next(self, prompt=None, parent='o1', parent_type='orchestrator', **args):
+        args = dict({'subagent_type': 'orchestrator', 'prompt': prompt or self.NEXT, 'run_in_background': False}, **args)
+        args = {k: v for k, v in args.items() if v is not self.OMIT}
+        return route.decide(pre('Agent', self.sid, tool_input=args, agent_id=parent, agent_type=parent_type,
+                                transcript_path=os.path.join(TMP, self.sid + '.jsonl')))
+
+    def finish(self, child='o2'):
+        """The running successor starts and ends."""
+        self.event('SubagentStart', child, 'orchestrator')
+        self.event('SubagentStop', child, 'orchestrator')
+
+    def test_a_head_with_budget_starts_a_foreground_successor(self):
+        self.head(2)
+        self.assertFalse(self.denied(self.next()))
+        self.finish()
+        self.assertFalse(self.denied(self.next('Continue from the second HANDOFF.\nsuccessors: 0')))
+        own_state(self)
+        self.head(1, via='log')
+        self.assertFalse(self.denied(self.next()))
+
+    def test_refused_unless_run_in_background_is_false(self):
+        self.head(2)
+        for flag in (self.OMIT, None, 0, 'false', True):
+            out = self.next(run_in_background=flag)
+            self.assertTrue(self.denied(out), flag)
+            self.assertIn('`run_in_background: false`', self.reason(out))
+
+    def test_every_successors_line_in_the_new_brief_must_be_0(self):
+        self.head(2, brief='Goal: x.\nsuccessors: 2\nNotes.\nsuccessors: 0')  # the budget is the first line
+        out = self.next('Continue.\nsuccessors: 0\nMore.\nsuccessors: 1')
+        self.assertTrue(self.denied(out))
+        self.assertIn('every `successors:` line in the new brief must be 0', self.reason(out))
+        self.assertFalse(self.denied(self.next('Continue.\nsuccessors: 0\nMore.\nsuccessors: 0')))
+
+    def test_refused_while_another_successor_of_the_parent_runs(self):
+        self.head(2)
+        self.assertFalse(self.denied(self.next()))
+        out = self.next('Continue the other half.\nsuccessors: 0')
+        self.assertTrue(self.denied(out))
+        self.assertIn('still running', self.reason(out))
+        self.finish()
+        self.assertFalse(self.denied(self.next('Continue the other half.\nsuccessors: 0')))
+
+    def test_the_parent_type_is_matched_in_any_case(self):
+        self.head(None)
+        out = self.next(parent_type='Orchestrator')
+        self.assertTrue(self.denied(out))
+        self.assertIn('`successors: N`', self.reason(out))
+
+    def test_refused_without_a_budget(self):
+        for budget in (None, 0):
+            own_state(self)
+            self.head(budget)
+            out = self.next()
+            self.assertTrue(self.denied(out), budget)
+            self.assertIn('`successors: N`', self.reason(out))
+            self.assertIn('yourself', self.reason(out))
+        own_state(self)  # no brief found at all: refused the same way
+        self.assertIn('`successors: N`', self.reason(self.next()))
+
+    def test_refused_when_the_successor_brief_lacks_successors_0(self):
+        self.head(2)
+        for prompt in ('Continue from this HANDOFF.', 'Continue.\nsuccessors: 1', 'Say successors: 0 inline. Continue.'):
+            out = self.next(prompt)
+            self.assertTrue(self.denied(out), prompt)
+            self.assertIn('`successors: 0`', self.reason(out))
+
+    def test_refused_when_the_budget_is_used_up(self):
+        self.head(1)
+        self.assertFalse(self.denied(self.next()))
+        out = self.next('Continue from the second HANDOFF.\nsuccessors: 0')
+        self.assertTrue(self.denied(out))
+        self.assertIn('all 1', self.reason(out))
+
+    def test_successors_count_toward_the_15_spawns(self):
+        self.head(3)
+        self.assertFalse(self.denied(self.next()))
+        for i in range(route.ORCHESTRATOR_SPAWNS - 1):
+            self.assertFalse(self.denied(self.spawn(parent='o1', parent_type='orchestrator')), i)
+            self.event('SubagentStart', f'c{i}')
+            self.event('SubagentStop', f'c{i}')
+        out = self.next('Continue from the second HANDOFF.\nsuccessors: 0')
+        self.assertTrue(self.denied(out))
+        self.assertIn('return to main', self.reason(out))
+        self.assertFalse(self.denied(self.spawn(parent='o2', parent_type='orchestrator')))  # a successor has its own 15
+
+    def test_workers_and_main_are_unaffected(self):
+        self.head(2, parent='w1')
+        args = {'subagent_type': 'orchestrator', 'prompt': 'Do it.', 'run_in_background': True}
+        for extra in ({'agent_id': 'w1', 'agent_type': 'engineering-worker'}, {}):
+            out = route.decide(pre('Agent', self.sid, tool_input=args, **extra))
+            self.assertFalse(self.denied(out), extra)
+
 
 class OrchestratorWeb(unittest.TestCase):
     """An orchestrator does not open the web from Bash, and the main chat and orchestrators never start `web-fetch`."""
@@ -4515,6 +4631,54 @@ class Wrapup(unittest.TestCase):
         self.assertIsNone(self.stop([self.PROMPT, self.calls('Agent')], stop_hook_active=True))
         self.assertIsNone(self.stop([self.PROMPT, self.calls('Agent')], last_assistant_message='## Wrap-up\nok'))
 
+    @staticmethod
+    def agent(what='Build it', kind='worker-sonnet', **extra):
+        return {'type': 'assistant', 'message': {'content': [
+            {'type': 'tool_use', 'name': 'Agent', 'input': dict(description=what, subagent_type=kind, **extra)}]}}
+
+    ONE_RUNNING = [{'type': 'local_agent', 'status': 'running'}]
+
+    def test_a_mid_round_relay_while_an_agent_still_runs_is_not_asked(self):
+        relay = {'type': 'assistant', 'message': {'content': [{'type': 'text', 'text': 'A finished. B still runs.'}]}}
+        log = [self.PROMPT, self.agent('Build A'), self.agent('Build B'), self.REPORT, relay]
+        self.assertIsNone(self.stop(log, session_id='m1', background_tasks=self.ONE_RUNNING))
+        answer = [dict(self.PROMPT, message={'content': 'how is it going?'}), relay]
+        self.assertIsNone(self.stop(log + answer, session_id='m1', background_tasks=self.ONE_RUNNING))
+
+    def test_the_last_agent_finishing_asks_once(self):
+        log = [dict(self.PROMPT, uuid='a'), self.agent('Build A'), self.agent('Build B'), self.REPORT]
+        self.assertIsNone(self.stop(log, session_id='m2', background_tasks=self.ONE_RUNNING))
+        log += [dict(self.PROMPT, uuid='b', message={'content': 'and?'}), self.REPLY, self.REPORT]
+        self.assertEqual(self.stop(log, session_id='m2')['decision'], 'block')  # the run started at the first prompt
+        self.assertIsNone(self.stop(log + [self.WRAPPED], last_assistant_message='## Wrap-up\nok'))
+        self.assertIsNone(self.stop(log, stop_hook_active=True))
+
+    def test_a_second_stop_in_the_same_round_after_a_wrapup_is_not_asked(self):
+        log = [self.PROMPT, self.agent(), self.REPORT, self.WRAPPED]
+        self.assertIsNone(self.stop(log + [self.REPLY]))
+        self.assertIsNone(self.stop(log + [self.calls('Skill'), self.REPLY]))
+
+    def test_a_round_of_only_read_only_lookups_is_not_asked(self):
+        for kind in wrapup.LOOKUPS:
+            self.assertIsNone(self.stop([self.PROMPT, self.agent('Find it', kind), self.REPORT, self.REPLY]), kind)
+        both = [self.PROMPT, self.agent('Find it', 'Explore'), self.agent('Fetch it', 'web-fetch'), self.REPORT]
+        self.assertIsNone(self.stop(both))
+        self.assertIsNotNone(self.stop(both + [self.agent('Build it'), self.REPORT]))
+        self.assertIsNotNone(self.stop([self.PROMPT, self.agent('Find it', 'Explore'), self.calls(*['Bash'] * 15)]))
+
+    def test_a_save_turn_is_not_asked(self):
+        done = {'type': 'user', 'origin': {'kind': 'task-notification'}, 'message': {
+            'content': '<task-notification>\n<summary>Agent "Save: x" finished</summary>'}}
+        self.assertIsNone(self.stop([self.PROMPT, self.calls('Skill'), self.agent('Save: x'), done, self.REPLY]))
+
+    def test_many_calls_with_no_agents_is_asked(self):
+        self.assertEqual(self.stop([self.PROMPT, self.calls(*['Bash'] * 15), self.REPLY])['decision'], 'block')
+
+    def test_new_work_after_a_wrapup_is_asked_again(self):
+        log = [self.PROMPT, self.agent(), self.REPORT, self.WRAPPED]
+        self.assertIsNone(self.stop(log + [self.REPLY]))
+        self.assertIsNotNone(self.stop(log + [self.agent('Build more'), self.REPORT, self.REPLY]))
+
     def test_silent_for_short_runs_and_when_unsure(self):
         long_run = [self.PROMPT, self.calls('Agent')]
         self.assertIsNone(self.stop([self.PROMPT, self.calls('Bash')]))
@@ -4555,7 +4719,7 @@ class Wrapup(unittest.TestCase):
         listed = 'Saving needs your yes.\n\nDecided\n1. Postgres. Why: joins. You said: "use Postgres"\n\nAnswer yes.'
         running = [{'type': 'local_agent', 'status': 'running'}]
         build = [dict(self.PROMPT, uuid='a'), agent('Build it')]  # still running, so every turn below is in its run
-        self.assertEqual(self.stop(build, session_id='w1', background_tasks=running)['decision'], 'block')
+        self.assertIsNone(self.stop(build, session_id='w1', background_tasks=running))  # mid-round: the run stays open
         turns = {
             'typed /save': [typed('<command-message>save</command-message>\n<command-name>/save</command-name>'),
                             self.calls('Skill'), say('Nothing new to save.')],
@@ -4570,19 +4734,19 @@ class Wrapup(unittest.TestCase):
                                   self.REPORT, say(listed)],
         }
         for case, turn in turns.items():
-            self.assertIsNone(self.stop(build + turn, session_id='w1', background_tasks=running,
+            self.stop(build, session_id='w1', background_tasks=running)
+            self.assertIsNone(self.stop(build + turn, session_id='w1',
                                         last_assistant_message=self.load(build + turn)), case)
         not_saves = {
             'other workers': [typed('now build the login page'), agent('Build login')],
             'a save beside other work': [typed('<command-name>/save</command-name>'), agent('Save: x'), agent('Build login')],
             'list answered with more work': [say(listed), typed('yes, and fix 2 bugs'), agent('Save: apply'), agent('Fix bugs')],
-            'a reply after the list': [say(listed), typed('what is next on the plan?'), say('The login page.')],
             'another worker returned': [done('Build it'), say('Built it.')],
         }
         for case, turn in not_saves.items():
-            self.assertIsNotNone(self.stop(build + turn, session_id='w1', background_tasks=running,
+            self.stop(build, session_id='w1', background_tasks=running)
+            self.assertIsNotNone(self.stop(build + turn, session_id='w1',
                                            last_assistant_message=self.load(build + turn)), case)
-        self.assertIsNone(self.stop(build + turns['edited the list'], session_id='w1'))  # nothing running: the run ends
         self.assertFalse([f for f in os.listdir(wrapup.STATE) if f.startswith('wrapup-w1')])
 
     @staticmethod
@@ -4597,18 +4761,85 @@ class Wrapup(unittest.TestCase):
         with unittest.mock.patch.dict(os.environ, CLAUDE_UNATTENDED='1'):
             self.assertIsNone(self.stop(run))
 
-    def test_asks_while_a_background_task_is_still_running(self):
+    def test_silent_while_a_background_task_or_timer_is_still_running(self):
         running = [{'type': 'local_agent', 'status': 'running'}]
-        out = self.stop([self.PROMPT, self.calls('Agent')], session_id='r1', background_tasks=running)
+        self.assertIsNone(self.stop([self.PROMPT, self.calls('Agent')], session_id='r1', background_tasks=running))
+        for task in ({'type': 'local_bash', 'command': 'pytest'}, {'type': 'shell', 'command': 'make'},
+                     {'type': 'local_workflow'}, {'type': 'remote_agent', 'status': 'pending'}):
+            self.assertIsNone(self.stop([self.PROMPT, self.calls('Agent')], background_tasks=[task]), task)
+        out = self.stop([self.PROMPT, self.calls('Agent')], session_id='r1')
         self.assertEqual(out['decision'], 'block')
         self.assertIn('only what changed', out['reason'])  # the format, read from rules/main.md
-        self.assertIn('in flight', out['reason'])
-        self.assertIsNone(self.stop([self.PROMPT, self.calls('Agent')], session_id='r1', background_tasks=running,
-                                    stop_hook_active=True))
-        self.assertIsNone(self.stop([self.PROMPT, self.calls('Agent')], session_id='r1', background_tasks=running,
-                                    last_assistant_message='## Wrap-up\nok'))
-        self.assertNotIn('in flight', self.stop([self.PROMPT, self.calls('Agent')], session_id='r1')['reason'])
         self.assertIsNotNone(self.stop([self.PROMPT, self.calls('Agent')], background_tasks=[{'type': 'shell', 'command': 'npm run dev'}]))
+
+    def test_timers_and_finished_tasks_are_not_in_flight(self):
+        run = [self.PROMPT, self.calls('Agent'), self.REPORT]
+        self.assertIsNotNone(self.stop(run, session_crons=[{'id': 'c'}]))
+        for task in ({'type': 'timer'}, {'type': 'monitor', 'status': 'completed'},
+                     {'type': 'local_agent', 'status': 'completed'}, {'type': 'local_bash', 'status': 'killed'},
+                     {'type': 'local_agent', 'status': 'failed'}):
+            self.assertIsNotNone(self.stop(run, background_tasks=[task]), task)
+
+    def test_a_running_monitor_is_in_flight(self):
+        """A monitor waits on a job and wakes the chat when it fires, so the round has not ended."""
+        run = [self.PROMPT, self.calls('Agent'), self.REPORT]
+        for task in ({'type': 'monitor', 'command': 'tail -f log'}, {'type': 'monitor_mcp', 'status': 'running'},
+                     {'type': 'MONITOR'}):
+            self.assertIsNone(self.stop(run, background_tasks=[task]), task)
+
+    def test_a_save_that_never_started_does_not_hide_a_running_worker(self):
+        """A save that route.py held or the user denied gets an error result and never reports, so it is no save in
+        flight. The orchestrator started later is still running, so the round has not ended."""
+        def call(what, kind, tid):
+            return {'type': 'assistant', 'message': {'content': [{'type': 'tool_use', 'id': tid, 'name': 'Agent', 'input': {
+                'description': what, 'subagent_type': kind, 'run_in_background': True}}]}}
+        def launched(what, agent, tid):
+            return {'type': 'user', 'toolUseResult': {'agentId': agent, 'description': what, 'isAsync': True,
+                                                      'status': 'async_launched'},
+                    'message': {'content': [{'type': 'tool_result', 'tool_use_id': tid, 'content': 'launched'}]}}
+        def refused(tid, why):
+            return {'type': 'user', 'toolUseResult': f'Error: {why}',
+                    'message': {'content': [{'type': 'tool_result', 'tool_use_id': tid, 'is_error': True, 'content': why}]}}
+        done = {'type': 'user', 'origin': {'kind': 'task-notification'}, 'message': {
+            'content': '<task-notification>\n<task-id>s1</task-id>\n<summary>Agent "Save: a" finished</summary>'}}
+        say = lambda text: {'type': 'assistant', 'message': {'content': [{'type': 'text', 'text': text}]}}
+        for why in ('A save is already running. Hold the new entries and send them in the next save when it returns.',
+                    "The user doesn't want to proceed with this tool use."):
+            log = [self.prompt('a', 'save'), call('Save: a', 'worker-haiku', 't1'), launched('Save: a', 's1', 't1'),
+                   call('Save: b', 'worker-haiku', 't2'), refused('t2', why), done, say('Decided\n1. x'),
+                   self.prompt('b', 'build'), call('Build it', 'orchestrator', 't3'), launched('Build it', 'o1', 't3'),
+                   say('Started.')]
+            for tasks in (self.RUNNING, [dict(self.RUNNING[0], description='Build it')]):
+                self.assertIsNone(self.stop(log, session_id='hs1', background_tasks=tasks), (why, tasks))
+            self.assertEqual(wrapup.saves_running(os.path.join(TMP, 'transcript.jsonl')), 0)
+
+    def test_a_round_that_ends_with_a_save_gets_one_wrapup(self):
+        """main.md has main start the save when the work is done, so the save runs while main relays the report."""
+        say = lambda text: {'type': 'assistant', 'message': {'content': [{'type': 'text', 'text': text}]}}
+        done = lambda what, task: {'type': 'user', 'origin': {'kind': 'task-notification'}, 'message': {
+            'content': f'<task-notification>\n<task-id>{task}</task-id>\n<summary>Agent "{what}" finished</summary>'}}
+        listed = 'Saving needs your yes.\n\nDecided\n1. Postgres. Why: joins.\n\nAnswer yes.'
+        log = [dict(self.PROMPT, uuid='a'), self.agent('Build it', 'orchestrator', run_in_background=True),
+               self.spawned('Build it', 'o1')]
+        self.assertIsNone(self.stop(log, session_id='sv1', background_tasks=self.RUNNING))  # the work runs
+        log += [done('Build it', 'o1'), say('Report: built.'), self.calls('Skill'),
+                self.agent('Save: build', 'worker-haiku', run_in_background=True), self.spawned('Save: build', 's1')]
+        for tasks in (self.RUNNING, [dict(self.RUNNING[0], description='Save: build')]):
+            out = self.stop(log, session_id='sv1', background_tasks=tasks, last_assistant_message='Report: built.')
+            self.assertEqual((out or {}).get('decision'), 'block', tasks)  # only the save is in flight
+        bare = [self.PROMPT, self.agent('Build it', 'orchestrator'), done('Build it', 'o1'), say('Report: built.'),
+                self.agent('Save: build', 'worker-haiku', run_in_background=True)]  # no tool results logged
+        self.assertIsNotNone(self.stop(bare, background_tasks=self.RUNNING, last_assistant_message='Report: built.'))
+        self.assertIsNone(self.stop(bare, background_tasks=self.RUNNING * 2))  # another agent still runs
+        log += [self.WRAPPED, done('Save: build', 's1'), say(listed)]
+        self.assertIsNone(self.stop(log, session_id='sv1', last_assistant_message=listed))  # the save list's turn
+        nowrap = log[:-3] + [done('Save: build', 's1'), say(listed)]
+        self.assertIsNone(self.stop(nowrap, session_id='sv2', last_assistant_message=listed))
+
+    def test_entries_that_are_not_objects_are_skipped(self):
+        junk = ['user', ['tool_use'], 'agentId wrap-up', 5, None]
+        log = [self.PROMPT] + junk + [self.agent(), self.spawned('Build it')] + junk + [self.REPORT] + junk + [self.REPLY]
+        self.assertEqual(self.stop(log)['decision'], 'block')
 
     RUNNING = [{'type': 'local_agent', 'status': 'running'}]
     REPLY = {'type': 'assistant', 'message': {'content': [{'type': 'text', 'text': 'B answer'}]}}
@@ -4619,7 +4850,7 @@ class Wrapup(unittest.TestCase):
     def open_log(self, session):
         """A run left open by a stop with work in flight."""
         log = [self.prompt('a', 'start the long job'), self.calls('Agent')]
-        self.assertIsNotNone(self.stop(log, session_id=session, background_tasks=self.RUNNING))
+        self.assertIsNone(self.stop(log, session_id=session, background_tasks=self.RUNNING))
         return log
 
     def open_runs(self, session):
@@ -4627,7 +4858,7 @@ class Wrapup(unittest.TestCase):
 
     def test_a_chat_turn_with_no_work_running_or_just_finished_gets_no_wrapup(self):
         log = self.open_log('c1') + [self.prompt('b', 'quick question'), self.REPLY]
-        self.assertIsNotNone(self.stop(log, session_id='c1', background_tasks=self.RUNNING))  # work still runs
+        self.assertIsNone(self.stop(log, session_id='c1', background_tasks=self.RUNNING))  # work still runs
         self.assertIsNone(self.stop(log, session_id='c1'))  # the work ended in no turn of this chat
         self.assertEqual(self.open_runs('c1'), [])
         log = self.open_log('c2') + [self.prompt('b', 'what is in it?'), self.calls('Read'), self.REPLY]
@@ -4643,8 +4874,8 @@ class Wrapup(unittest.TestCase):
         self.assertIsNotNone(self.stop(log, session_id='f2'))  # the report arrived while the chat was busy
 
     def test_the_request_asks_only_for_what_changed(self):
-        log = self.open_log('d1') + [self.prompt('b', 'quick question'), self.REPLY]
-        reason = self.stop(log, session_id='d1', background_tasks=self.RUNNING)['reason']
+        log = self.open_log('d1') + [self.prompt('b', 'quick question'), self.REPLY, self.REPORT]
+        reason = self.stop(log, session_id='d1')['reason']
         for text in ('start the long job', 'quick question', 'Cover each', 'whole run'):
             self.assertNotIn(text, reason)
         for text in ('only what changed since', 'left out when empty', 'no colons', '`Usage:` line'):
@@ -4688,7 +4919,7 @@ class Wrapup(unittest.TestCase):
         built = [self.PROMPT, self.calls('Agent'), self.spawned('Build it'), self.REPLY]
         self.assertIsNotNone(self.stop(built + [self.REPORT, self.REPLY]))
         log = self.open_log('n1') + [self.spawned('Build it'), self.prompt('b', 'and?'), self.MID, self.REPLY]
-        self.assertIsNotNone(self.stop(log, session_id='n1', background_tasks=self.RUNNING))
+        self.assertIsNotNone(self.stop(log, session_id='n1'))
 
     def test_a_task_notification_after_the_hand_back_of_its_agent_is_not_new_work(self):
         note = ('<task-notification>\n<task-id>a1</task-id>\n<summary>Agent "Build it" finished</summary>\n'
@@ -4696,10 +4927,9 @@ class Wrapup(unittest.TestCase):
         own = dict(self.REPORT, message={'content': note})
         mid = dict(self.MID, attachment=dict(self.MID['attachment'], prompt=note))
         for turn, session in (([own], 'n2'), ([self.prompt('b', 'and?'), mid], 'n3')):
-            spawn = self.open_log(session) + [self.spawned('Build it')]  # held open, so a mid-turn report is in the run
             for before, check in (([self.handback()], self.assertIsNone), ([], self.assertIsNotNone)):
-                check(self.stop(spawn + before + [self.WRAPPED] + turn + [self.REPLY], session_id=session,
-                                background_tasks=self.RUNNING))
+                spawn = self.open_log(session) + [self.spawned('Build it')]  # held open, so a mid-turn report is in the run
+                check(self.stop(spawn + before + [self.WRAPPED] + turn + [self.REPLY], session_id=session))
 
     def test_later_news_from_an_agent_that_handed_back_is_new_work(self):
         note = '<task-notification>\n<task-id>a1</task-id>\n<summary>Agent "Build it" failed</summary>'
@@ -4707,8 +4937,7 @@ class Wrapup(unittest.TestCase):
         mid = dict(self.MID, attachment=dict(self.MID['attachment'], prompt=note))
         for turn, session in (([own], 'n4'), ([self.prompt('b', 'and?'), mid], 'n5')):
             log = self.open_log(session) + [self.spawned('Build it'), self.handback(), self.WRAPPED]
-            self.assertIsNotNone(self.stop(log + turn + [self.REPLY], session_id=session,
-                                           background_tasks=self.RUNNING), session)
+            self.assertIsNotNone(self.stop(log + turn + [self.REPLY], session_id=session), session)
 
     NO_IDS = ({}, {'agentId': None}, {'agentId': ''})
 
@@ -4734,9 +4963,8 @@ class Wrapup(unittest.TestCase):
         self.assertIsNone(self.stop([self.PROMPT, eight, other, eight]))
 
     def test_only_real_servers_are_ignored(self):
-        def busy(command):
-            data = self.stop([self.PROMPT, self.calls('Agent')], background_tasks=[{'type': 'shell', 'command': command}])
-            return 'in flight' in data['reason']
+        def busy(command):  # still in flight, so the round has not ended and no wrap-up is asked
+            return self.stop([self.PROMPT, self.calls('Agent')], background_tasks=[{'type': 'shell', 'command': command}]) is None
         for command in ('npm run dev', 'npm start', 'yarn start:dev', 'pnpm --filter web dev', 'next dev -p 3000', 'vite', 'python3 -m http.server 8000', 'python manage.py runserver', 'uvicorn app:app --reload', 'flask run', 'npx serve -s build', 'node server.js', 'tsc --watch', 'mkdocs serve', 'cd web && npm run preview', 'node src/server.js', 'python3 server.py'):
             self.assertFalse(busy(command), command)
         for command in ('python train.py --start-epoch 3', 'python eval.py --split dev', 'vite build', 'pytest test_server.py', 'python sync.py --server-url http://x', './run_benchmark.sh --no-watch', 'python preview_report.py', 'pytest tests/server.py', 'node scripts/migrate-server.js'):
