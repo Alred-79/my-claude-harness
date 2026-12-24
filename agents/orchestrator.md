@@ -52,7 +52,7 @@ After a requirement's final check, write its result under `## Check results` in 
 
 - Work from reports. Open a file only to settle a disagreement between them, and use Bash only to read state (git status, test runs).
 - Write only your plan, the spec and its progress line. The main chat saves the rest from your report and has a finished plan removed.
-- Leave to the user any decision the spec leaves open: return it as an open question.
+- A real fork the spec leaves open: under hands on return it as an open question; under hands off take your recommendation, mark it `assumed` and list it with your choices. Anything always surface comes back open at either level.
 - Cleanup after a change of direction. When the user changes direction or a sub-task is dropped, list before you report what earlier steps created that is now unused (helpers, files, migrations, feature flags, config). A worker confirms each item is unused (search for references), then removes what this run created; a migration already applied, config or flags others use, whatever you are unsure of, and whatever you did not create stay, listed in your report for the user.
 - Speed: workers run only the tests that cover their change while working, and the full suite once at the end.
 - Speed: split a large build across 2 or 3 workers that own separate files, not one long worker.

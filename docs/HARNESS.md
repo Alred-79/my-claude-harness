@@ -16,10 +16,10 @@ Everything is recorded in `<config>/harness/manifest.json`. On the first run, `s
 | Where | What |
 |---|---|
 | `agents/` | 14 workers, the orchestrator and, from skill folders, agents with frontmatter (adversarial-verifier). A file of yours with the same name is moved to the backup and put back on uninstall. |
-| `skills/` | The 17 skills in this repo (10 with eval cases in `evals/` folders, which are left out and have run once with no gain claimed, and `save`, `quick`, `think`, `heavy`, `agentview`, `pause` and `unpause`), plus the 9 in `skills/third-party/`. |
+| `skills/` | The 19 skills in this repo (10 with eval cases in `evals/` folders, which are left out and have run once with no gain claimed, and `save`, `quick`, `think`, `heavy`, `agentview`, `pause`, `unpause`, `handsoff` and `handson`), plus the 9 in `skills/third-party/`. |
 | `harness/` | Usage guard, routing and rules hooks (router, rules, project files), `rules/`, the `cq` job queue, `menus.py`, `bin/cheap-agent` (low-cost chat, about 3k tokens) with its `cheap-agent-prompt.md`, and a launchd plist for the queue (written, never loaded). |
 | `settings.json` | PreToolUse and PostToolUse hooks for the guard and router (the router sees every tool call, to limit the main chat's tools), SessionStart hooks that add the rules, the project files and a save list still waiting for your yes (`project.py --waiting`), PreCompact hooks that save and compact on `/compact yes`, and otherwise tell the summary that an unanswered list is not agreed, a SubagentStart hook that adds the worker rules, a PreToolUse hook on every tool with a 90,000 s timeout that holds subagents while `/pause` is on (`guard/pause.py`), SubagentStart and SubagentStop hooks that let the router count running subagents, a Stop hook that asks, once per turn end, for a wrap-up of what changed after a long run (only while work is still running or when it finished in that turn; a save on its own does not count, and a save's turn ends on its own output) and gives the usage line for its State now, a status line showing model and usage (only if you have none), UserPromptSubmit, PostToolUse and Stop hooks that ask the main chat to save before a compaction, a UserPromptSubmit hook that answers `/agentview`, `/pause` and `/unpause`, spots `/heavy`, `/quick` and the words "quick question", adds the quick skill's instructions when `/quick` does not start the prompt, and gives the main chat the usage line, PreToolUse (Edit, Write, MultiEdit, NotebookEdit, Bash), Stop, SubagentStop and SessionEnd hooks for the cross-chat edit lock, `autoCompactWindow: 433000`, `idleCompaction: false`, and `skillOverrides` that list every skill by name only except `brainstorming`, `save` and `grilling` (a setting you already made wins). Your other keys and hooks are kept. |
-| `CLAUDE.md` | One marked block holding `harness/rules/shared.md`, the working style that sessions and workers both need. Text outside the block is untouched. |
+| `CLAUDE.md` | One marked block holding `harness/rules/shared.md`, the working style that sessions and workers both need, including the hands on and hands off levels. Text outside the block is untouched. |
 | Plugins | The plugins in `harness/plugins.json`, installed from their own marketplaces with `claude plugin install`. Failures are reported and skipped. A plugin an earlier run of this installer added that the list no longer names (such as superpowers) is uninstalled; one you installed yourself is left alone. A plugin marked `library` in `plugins.json` (frontend-design, differential-review, static-analysis) is installed switched off. `menus.py --library` copies its skills into `harness/skill-library/`, which Claude Code does not load, so its descriptions stay out of the main chat and a worker reads the copy by path. The same folder holds copies of the author's other local plugins (gsap-skills, taste-skill, the rest of Trail of Bits) and the claude.ai document skills (pdf, docx, xlsx, pptx, docs), when those exist on the machine. A pointer to a file that is missing is skipped. Turn the superpowers plugin off if it is on: its skills write specs to `docs/superpowers/`, where `save` does not look. The author's own install also keeps superpowers, mattpocock-skills, fp-check, understand-anything, sharp-edges and six claude-design-skillstack packs turned off (`enabledPlugins` false in `settings.json`), not uninstalled; the installer does not do that. |
 
 After installing, `menus.py` writes each worker's skill cards to `harness/cards/<worker>.md`, and a hook adds them when that worker starts: two sentences per installed skill, when to use it and how it fits with the others. One table, `SKILLS` in that file, holds the cards and says which workers get each; [SKILLS.md](SKILLS.md) is generated from it. Builders (engineering-worker, worker-sonnet, worker-opus) get the cards for planning, building, migrations, library choice, production and checking, specialists get only their own, and the orchestrator gets all of them (about 1,000 tokens with every plugin installed), because it names skills in its workers' briefs. `Explore`, `web-researcher`, `worker-haiku`, `vercel-worker` and `adversarial-verifier` get none. A `general-purpose` agent, which runs `Apps:` jobs, gets one line saying where the document skills are, when the library holds them. Cards do not always work, so a brief should name the skill it needs. A worker opens a skill only when its card fits a step. A worker hands back unrelated extra parts, and changes to shared things its brief did not mention, under a `HANDED BACK:` line; the orchestrator or main chat sends each to a fresh worker.
@@ -35,7 +35,7 @@ Each rule is written in one place, the file that reaches exactly the agents that
 
 | File | Added by | Read by | Holds |
 |---|---|---|---|
-| `rules/shared.md` | the block in `CLAUDE.md` | sessions, and workers except `Explore` and `web-researcher` | how to work and report, what waits for the user, queueing long jobs |
+| `rules/shared.md` | the block in `CLAUDE.md` | sessions, and workers except `Explore` and `web-researcher` | how to work and report, the hands on and hands off levels, the always surface list, queueing long jobs |
 | `rules/main.md` | SessionStart hook | the main chat | understand and shape specs, commission, steer, decide, save; its two skills; the wrap-up format, which `guard/wrapup.py` also reads from here, and the instruction to copy the hook's `Usage:` line into State now |
 | `rules/routing.md` | SessionStart hook, and SubagentStart for `orchestrator` | the main chat, the `orchestrator`, and queued runs with `--edits` | who does what, briefs, scouting, when to verify, handoffs |
 | `rules/subagent.md` | SubagentStart hook, and SessionStart after a subagent compacts (the hook input then has an `agent_id`) | workers except `Explore` and `web-researcher`, and the `orchestrator` | reading the brief's files and skills, matching steps to the skill cards, what to hand back, not being able to ask, listing where each fact or change came from, short returns, the HANDOFF block |
@@ -55,6 +55,35 @@ You talk only to the main chat. One step, or one build plus one check (one fix, 
 Vercel work goes to `vercel-worker`, whose frontmatter defines the Vercel MCP server (`https://mcp.vercel.com`, sign-in once with `/mcp`) so its tools are loaded only for that agent and never in the main chat; the router sends a main-chat `mcp__claude_ai_Vercel__` or `mcp__vercel__` call there. The other workers' tool lists leave out your other connected apps (Gmail, Drive and other connectors). A job for one goes to Claude Code's built-in `general-purpose` agent with a description that starts `Apps:` and the parameter `model: "sonnet"`. The router refuses that call without the model, any other `general-purpose` call, and a web agent on Opus or Fable, and says what to send instead. It never changes a call itself: auto mode gives no verdict on a call that a hook changed after its review, so the agent would not start. A wrong call costs one more round trip.
 
 The limit is also off in a queued run, and at the usage guard's soft limit, when no subagent may start: the main chat can then write its handoff note and queue the rest.
+
+### Hands on and hands off
+
+One switch, set for each main chat, says how far Claude goes before it stops to ask. Hands on is the fixed default at the start of every chat. You type `/handsoff` to turn hands off on for that chat and `/handson` to turn it back. It lasts until the chat ends or you type `/handson`. There is no other setting.
+
+At both levels, work you asked for carries on with Claude's recommendation while the next step stays local and can be undone, such as another fix round, a recheck, a draft edit or a local commit. A real fork is a choice where the options trade off differently and Claude is unsure.
+
+| | Hands on | Hands off |
+|---|---|---|
+| Real fork in the main chat | Asks you | Takes the recommendation |
+| Real fork in an orchestrator or worker | Returns it as an open question | Takes the recommendation and lists it in its report |
+
+A choice made this way is marked `assumed`. It is named in the wrap-up and is never recorded as your decision. The main chat also gives the assumed choices to the next save to put to you. State now in the wrap-up shows the current level.
+
+**Always surface.** These wait for your yes at both levels. Nothing switches that off.
+
+- push, publish or deploy
+- deleting data
+- sending or posting anything outward
+- more than 20 agents at once or more than 90 minutes of work
+- reversing a decision you recorded
+- anything blocking
+- changes to the live `~/.claude` setup beyond the fix you just asked for
+- any other step that is irreversible or changes shared state, such as rewriting shared history
+- anything named on the `Always ask me about:` line in the project's `docs/PROJECT.md`, which you write
+
+**How the level reaches agents.** The level applies to every orchestrator and agent the chat starts. A subagent cannot choose one, since it cannot ask you. The rules in `rules/shared.md` describe both levels. When hands off is on, a hook adds a line saying so to each subagent as it starts and to the main chat at each prompt. With hands on there is no line. An agent that was already running when you switched does not get the hook line, so the two skills tell the main chat to send it the change.
+
+The list and the levels are rules that agents follow. The other limits on this page that a hook enforces stay as they are.
 
 ### /quick and /think
 
@@ -202,7 +231,7 @@ It has no setting to turn it off. It is a safety net, not a sandbox. A push hidd
 
 | Piece | Source | Licence |
 |---|---|---|
-| The 17 skills, agents, harness scripts | This repo | MIT |
+| The 19 skills, agents, harness scripts | This repo | MIT |
 | `codebase-design`, `prototype`, `writing-for-agents`, `grilling` | Copied into `skills/third-party/` from mattpocock/skills. `grilling` is unchanged and has no worker card: the installed `loop-me` skill runs `/grilling`, and only the main chat gets its description | MIT |
 | `database-migrations` | Copied into `skills/third-party/` from affaan-m/ECC | MIT |
 | `brainstorming`, `test-driven-development`, `verification-before-completion`, `writing-plans` | Copied into `skills/third-party/` from obra/superpowers (commit and edits in `skills/third-party/README.md`), with its LICENSE | MIT |

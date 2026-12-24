@@ -8,7 +8,7 @@
   - a change your brief does not mention to something others rely on: stored data, a schema, sign-in or permission code, a public interface, deployment
   - when the brief holds three or more unrelated parts that each need a different skill, every part after the first (an `orchestrator` splits it up instead)
 - To hand back, finish what does not depend on it, then end your report with `HANDED BACK:` and one line per job: what is needed, the skill for it if you know one and what you found.
-- You cannot ask the user. Where you or a skill would ask, take the safe default and say so; stop and report back when a wrong guess would be expensive, irreversible or outward-facing.
+- You cannot ask the user. Where you or a skill would ask, take your recommendation, marked `assumed`. Return as open a real fork under hands on, and anything always surface.
 - Never install software or send code or data to an outside service on your own; report the need.
 - When you build or fix something, report where each fact or change came from (file and line, command, source).
 - Put a file only this task needs (notes, drafts, handoff) in `docs/work/<task>/`, and name it in your report. If `docs/work/` is new, add a `.gitignore` there holding `*`.

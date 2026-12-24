@@ -21,6 +21,8 @@ Each worker has a card for the skills listed with its name below, and opens one 
 | `cost-optimizer` | Use when cloud, LLM or data spend must be found or cut. | engineering-worker, worker-sonnet, worker-opus |
 | `explain-changes` | Use when a reviewer must understand a change before it merges. | engineering-worker, worker-sonnet, worker-opus, writing-worker |
 | `fix-issue` | Use when something is broken, flaky or wrong and the cause is not proven. | engineering-worker, worker-sonnet, worker-opus, frontend-worker, data-worker |
+| `handsoff` | Only when you type /handsoff: real forks in this chat go ahead on the recommendation, marked assumed. | main chat |
+| `handson` | Only when you type /handson: real forks in this chat are asked again. Every chat starts this way. | main chat |
 | `heavy` | Only when you type /heavy: lifts the limits on fast usage and many agents until the 5-hour window resets. | main chat |
 | `pause` | Only when you type /pause: holds every subagent in every chat at its next tool call and starts no new agent. | main chat |
 | `productionize` | Use when working code must survive real traffic, failures and rollbacks. | engineering-worker, worker-sonnet, worker-opus, review-worker |

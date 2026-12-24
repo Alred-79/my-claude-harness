@@ -4,7 +4,7 @@
 
 **A Claude Code harness that remembers what you agreed and watches your context and usage.**
 
-![skills](https://img.shields.io/badge/skills-17-blue) ![tests](https://img.shields.io/badge/tests-505%20passing-brightgreen)
+![skills](https://img.shields.io/badge/skills-19-blue) ![tests](https://img.shields.io/badge/tests-505%20passing-brightgreen)
 
 </div>
 
@@ -17,7 +17,7 @@ Long work in Claude Code fills up chats and loses decisions. It can also burn th
 | [Burst guard](#burst-guard-and-usage-guard) | It catches a runaway batch early. New background work is refused when 30% of your 5 hour usage window goes in 30 minutes (40% if Fable was in use). The usage guard stops new agents near your limit and helps you pick up after the reset. |
 | [Memory in plain files](#how-memory-is-stored) | New chats know the project without loading everything. A small index loads at the start and the rest only when needed. Old history never loads. |
 
-[Install](#install-and-uninstall) · [Other parts](#other-parts) · [Skills](#skills-and-plugins)
+[Install](#install-and-uninstall) · [Hands on and hands off](#hands-on-and-hands-off) · [Other parts](#other-parts) · [Skills](#skills-and-plugins)
 
 ## Save
 
@@ -59,6 +59,33 @@ The rule is that a full worker ends with a `HANDOFF` block. It holds the goal, w
 The main chat compacts at about 400,000 tokens. This needs a model whose context window is larger than that. Its starting size was about 39k tokens, measured in an empty project.
 
 A small job can use more tokens in total this way, since a worker has to read the files for itself. For those, type `/quick` or say "quick question". The main chat then does that one prompt itself and starts no workers other than a save. `CLAUDE_MAIN_TOOLS=all` turns the limit off. It also lifts at the usage guard's first limit, so the chat can write its handoff note.
+
+## Hands on and hands off
+
+This sets how often Claude stops to ask you. It is set for one chat at a time. Every chat starts hands on. Type `/handsoff` to turn hands off on, and `/handson` to turn it back. It lasts until the chat ends.
+
+At both levels, work you asked for carries on while the next step stays on your machine and can be undone. A real fork is a choice where the options trade off differently and Claude is unsure.
+
+| Level | At a real fork |
+|---|---|
+| Hands on | The main chat asks you. An orchestrator or worker hands it back as an open question. |
+| Hands off | Claude takes its recommendation and carries on |
+
+A choice Claude made this way is marked `assumed` and named in the wrap-up. It is not recorded as your decision. The wrap-up also says which level is on.
+
+Some steps always wait for your yes, and no level changes that.
+
+- push, publish or deploy
+- deleting data
+- sending or posting anything outward
+- more than 20 agents at once or more than 90 minutes of work
+- reversing a decision you recorded
+- anything blocking
+- changes to your live `~/.claude` setup beyond the fix you just asked for
+- any other step that cannot be undone or changes shared state
+- anything you name on an `Always ask me about:` line in `docs/PROJECT.md`
+
+Agents cannot ask you, so they follow the chat's level. When hands off is on, a hook tells each new subagent so and reminds the main chat at every prompt.
 
 ## Burst guard and usage guard
 
@@ -143,7 +170,7 @@ Know this before you install.
 - It writes one marked block into your `CLAUDE.md`. Text outside the block is untouched.
 - It sets `autoCompactWindow` to 433000, replacing a value you set. Uninstall puts yours back.
 - It sets `idleCompaction` to false, so an idle chat is not compacted. Uninstall puts yours back.
-- It sets `skillOverrides` to `name-only` for 23 skills, so only their names load until needed. Your own entries win.
+- It sets `skillOverrides` to `name-only` for 25 skills, so only their names load until needed. Your own entries win.
 - It adds a status line only if you have none.
 - Its hooks run on every tool call.
 - It installs plugins from their authors over the internet. `--skip-plugins` leaves them out.
@@ -153,14 +180,14 @@ Files go into your config folder. [docs/HARNESS.md](docs/HARNESS.md) lists where
 
 ## Skills and plugins
 
-It builds on Matt Pocock's skills, Superpowers, Trail of Bits and the Karpathy rules, and goes beyond them with 17 custom skills and the hooks above.
+It builds on Matt Pocock's skills, Superpowers, Trail of Bits and the Karpathy rules, and goes beyond them with 19 custom skills and the hooks above.
 
 | For | Skills |
 |---|---|
 | Checking and fixing | [adversarial-verify](skills/adversarial-verify/), [fix-issue](skills/fix-issue/), [explain-changes](skills/explain-changes/), [productionize](skills/productionize/) |
 | Cost and tooling | [cost-optimizer](skills/cost-optimizer/), [better-tools](skills/better-tools/), [skill-sourcer](skills/skill-sourcer/) |
 | Data and UI | [statistician](skills/statistician/), [revamp-ui](skills/revamp-ui/), [3d-ui-optimizer](skills/3d-ui-optimizer/) |
-| Commands | [save](skills/save/), [quick](skills/quick/), [think](skills/think/) (three directions, one recommendation), [heavy](skills/heavy/), [agentview](skills/agentview/), [pause](skills/pause/), [unpause](skills/unpause/) |
+| Commands | [save](skills/save/), [quick](skills/quick/), [think](skills/think/) (three directions, one recommendation), [heavy](skills/heavy/), [handsoff](skills/handsoff/), [handson](skills/handson/), [agentview](skills/agentview/), [pause](skills/pause/), [unpause](skills/unpause/) |
 
 It also copies 9 skills into [skills/third-party/](skills/third-party/) and installs plugins from Trail of Bits and Anthropic. [Which worker gets which skill](docs/SKILLS.md) · [What each skill does, and installing just one](docs/REPO-SKILLS.md)
 
