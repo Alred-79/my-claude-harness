@@ -24,7 +24,7 @@
 <text x="43" y="114" class="t" text-anchor="start">Main chat</text>
 <text x="43" y="146" class="b m" text-anchor="start">Discusses, decides,</text>
 <text x="43" y="168" class="b m" text-anchor="start">sends work out;</text>
-<text x="43" y="190" class="b m" text-anchor="start">/save records it</text>
+<text x="43" y="190" class="b m" text-anchor="start">/save prunes, asks you</text>
 <text x="43" y="220" class="b m" text-anchor="start">Compacts at 400k</text>
 <text x="43" y="252" class="mono" text-anchor="start">main.md</text>
 <path d="M215 175L281 175" stroke="#4493f8" stroke-width="2" fill="none" marker-end="url(#h-blue)"/>
