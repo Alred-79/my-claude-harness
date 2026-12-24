@@ -84,18 +84,18 @@ def owners_line(cwd):
 
 
 def sub_text(hook):
-    """What a subagent is told when it starts, and after its own compaction: '' under hands on."""
-    if not hands_off(hook.get('session_id')):
-        return ''
-    own = owners_line(hook.get('cwd'))
-    return f'{SUB}\n{own}' if own else SUB
+    """What a subagent is told when it starts, and after its own compaction: the owner's line at every level, and the hands
+    off line only under hands off in an attended run."""
+    import burst
+    off = hands_off(hook.get('session_id')) and not burst.unattended()
+    return '\n'.join(filter(None, (SUB if off else '', owners_line(hook.get('cwd')))))
 
 
 def forges(tool, args):
     """Whether a tool call would set or clear the level in the user's place (route.py refuses it).
 
     Bash, in any letter case: a command that types /handsoff or /handson into the user's hooks (burst.types_command), names
-    a level file, or runs or imports this module. Reading stays free: one grep or one git commit -m passes. Other tools: a
+    a level file, runs or imports this module, or mentions "hands" while piping or redirecting into route.py. Reading stays free: one grep or one git commit -m passes. Other tools: a
     prompt that starts with either command, or a write aimed at a level file under any argument whose name ends in path.
     It refuses the known ways in, not every way: anything that runs as the user can write the file."""
     try:
@@ -108,7 +108,9 @@ def forges(tool, args):
                 return re.search(pattern, command, re.I)
             return bool((burst.types_command(command, 'hands(?:off|on)') or has(r'\bhandslevel-')
                          or has(r'\b(?:import|from)\s+(?:[\w.]+\s*,\s*)*handslevel\b') or has(r'-m\s*handslevel\b')
-                         or (has(r'__import__|importlib|import_module|runpy|run_path|run_module') and has(r'\bhandslevel\b')))
+                         or (has(r'__import__|importlib|import_module|runpy|run_path|run_module') and has(r'\bhandslevel\b'))
+                         # hand made JSON fed to route.py, with the command name built up so the checks above miss it
+                         or (has('hands') and has(r'\|\s*[^|;\n]*\broute\.py\b|\broute\.py\b[^|;\n]*<|<[^|;\n]*\broute\.py\b')))
                         and not burst.PLAIN.fullmatch(command))
         if tool in ('Read', 'Grep', 'Glob'):
             return False

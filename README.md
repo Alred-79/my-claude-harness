@@ -4,7 +4,7 @@
 
 **A Claude Code harness that remembers what you agreed and watches your context and usage.**
 
-![skills](https://img.shields.io/badge/skills-19-blue) ![tests](https://img.shields.io/badge/tests-505%20passing-brightgreen)
+![skills](https://img.shields.io/badge/skills-19-blue) ![tests](https://img.shields.io/badge/tests-588%20passing-brightgreen)
 
 </div>
 
@@ -83,9 +83,9 @@ Some steps always wait for your yes, and no level changes that.
 - anything blocking
 - changes to your live `~/.claude` setup beyond the fix you just asked for
 - any other step that cannot be undone or changes shared state
-- anything you name on an `Always ask me about:` line in `docs/PROJECT.md`
+- anything you name on the `Always ask me about:` line in `docs/PROJECT.md`. Put all of it on that one line after the colon.
 
-Agents cannot ask you, so they follow the chat's level. When hands off is on, a hook tells each new subagent so and reminds the main chat at every prompt.
+Agents cannot ask you, so they follow the chat's level. When hands off is on, a hook tells each new subagent so and reminds the main chat at every prompt you type. That line comes only under hands off. Your `Always ask me about:` line reaches agents at both levels in a project you have trusted.
 
 ## Burst guard and usage guard
 
