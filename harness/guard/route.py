@@ -226,13 +226,19 @@ SUCCESSORS_USED = ('Not started: you have started all {n} successors your brief 
                    'report to main as your own, with its HANDOFF block if it ended on one.')
 
 
+def agent_type(name):
+    """An agent type as compared here: a requested `subagent_type` or a hook's `agent_type`, trimmed and lowercased."""
+    return str(name or '').strip().lower()
+
+
 def check_spawn(hook, kind, prompt, description='', full=None, background=None):
     """The reason to deny this Agent call, or None after recording it as running. `full` is burst.py's reason, given when
     nothing about this call itself rules it out."""
     session = hook.get('session_id')
     if not session:
         return full
-    parent, parent_type = hook.get('agent_id') or 'main', str(hook.get('agent_type') or '').strip().lower()
+    parent, parent_type = hook.get('agent_id') or 'main', agent_type(hook.get('agent_type'))
+    kind = agent_type(kind) or 'general-purpose'
     tier = 'main' if parent == 'main' else 'orchestrator' if parent_type == 'orchestrator' else 'other'
     successor = parent_type == 'orchestrator' and kind == 'orchestrator'
     now, text = time.time(), ' '.join(str(prompt or '').split())
@@ -315,6 +321,7 @@ def start_spawn(hook, kind, args):
 def send_back(kind, args):
     """What to send instead of this Agent call, or None when it may go as it is."""
     model = str(args.get('model') or '')
+    kind = agent_type(kind) or 'general-purpose'
     if kind == 'general-purpose':
         if not str(args.get('description') or '').strip().lower().startswith(APPS):
             return ('Not started: `general-purpose` is only for the user\'s connected apps. Send this again with the '
@@ -336,7 +343,8 @@ def child_event(hook):
     with SpawnLog(session) as log:
         if hook['hook_event_name'] == 'SubagentStart':
             waiting = [s for s in log.data['spawns']
-                       if not s.get('child') and s['type'] == hook.get('agent_type') and running(s, now)]
+                       if not s.get('child') and agent_type(s['type']) == agent_type(hook.get('agent_type'))
+                       and running(s, now)]
             if waiting:
                 min(waiting, key=lambda s: s['t'])['child'] = child
         else:
@@ -1418,7 +1426,7 @@ def decide(hook):
         return deny('Refused: this could set the hands on/off level, which only the user does, by typing /handsoff or '
                     '/handson. A command that runs the harness router with piped or redirected input counts too: run it '
                     'without the pipe or redirect, or ask the user.')
-    orchestrator = str(hook.get('agent_type') or '').strip().lower() == 'orchestrator'
+    orchestrator = agent_type(hook.get('agent_type')) == 'orchestrator'
     if tool == 'Bash' and orchestrator:   # rule 10; an error here refuses, never allows
         try:
             reason = orchestrator_net(args.get('command'))
@@ -1442,9 +1450,9 @@ def decide(hook):
         if not hook.get('agent_id') and tool in ('WebSearch', 'WebFetch'):
             return deny('This queued job reads local files, so it does not open the web itself. Start `web-researcher`, '
                         'and put no private file content in its brief.')
-        if tool in ('Agent', 'Task') and args.get('subagent_type') != 'web-researcher':
+        if tool in ('Agent', 'Task') and agent_type(args.get('subagent_type')) != 'web-researcher':
             return deny('This queued job is read-only. The only agent it may start is `web-researcher`.')
-    if (tool in ('Agent', 'Task') and str(args.get('subagent_type')).strip().lower() == 'web-fetch'
+    if (tool in ('Agent', 'Task') and agent_type(args.get('subagent_type')) == 'web-fetch'
             and (not hook.get('agent_id') or orchestrator)):   # rule 11, even under /quick
         return deny(WEB_FETCH_REASON)
     if not hook.get('agent_id') and os.path.exists(quick_mark(hook)):
@@ -1457,7 +1465,7 @@ def decide(hook):
         if reason:
             return deny(reason)
     if tool in ('Agent', 'Task'):
-        kind = args.get('subagent_type') or 'general-purpose'
+        kind = agent_type(args.get('subagent_type')) or 'general-purpose'
         reason = send_back(kind, args) or start_spawn(hook, kind, args)
         return deny(reason) if reason else None
     if tool in ('WebSearch', 'WebFetch') and not hook.get('agent_id'):

@@ -780,6 +780,12 @@ class Route(unittest.TestCase):
             self.assertIsNone(self.agent(f'web{i}', subagent_type=kind))
             self.assertIsNone(self.agent(f'web{i}b', subagent_type=kind, model='sonnet'))
         self.assertIsNone(self.agent('web9', subagent_type='frontend-worker', model='opus'))
+        for i, kind in enumerate(('Web-Researcher', ' research-worker ')):  # any case or spacing
+            self.assertIn('without `model`', self.agent(f'webc{i}', subagent_type=kind, model='opus'))
+
+    def test_general_purpose_is_sent_back_in_any_case(self):
+        for i, kind in enumerate(('General-Purpose', ' general-purpose ', ' ')):
+            self.assertIn('`worker-sonnet`', self.agent(f'gpc{i}', subagent_type=kind), kind)
 
     def test_web_search_only_blocked_for_big_main_models(self):
         opus, sonnet = self.transcript('claude-opus-5-5'), self.transcript('claude-sonnet-5-5')
@@ -1093,6 +1099,37 @@ class Successors(unittest.TestCase):
         out = self.next(parent_type='Orchestrator')
         self.assertTrue(self.denied(out))
         self.assertIn('`successors: N`', self.reason(out))
+
+    def test_the_requested_type_is_matched_in_any_case(self):
+        for kind in ('Orchestrator', ' orchestrator ', 'ORCHESTRATOR'):
+            own_state(self)
+            self.head(None)
+            out = self.next(subagent_type=kind)
+            self.assertTrue(self.denied(out), kind)  # no budget: refused, whatever the case
+            self.assertIn('`successors: N`', self.reason(out))
+            own_state(self)
+            self.head(1)
+            self.assertFalse(self.denied(self.next(subagent_type=kind)), kind)
+            self.finish()
+            out = self.next('Continue from the second HANDOFF.\nsuccessors: 0', subagent_type='orchestrator')
+            self.assertTrue(self.denied(out), kind)  # the mixed-case one was counted
+            self.assertIn('all 1', self.reason(out))
+
+    def test_a_budget_cannot_be_passed_by_mixing_cases(self):
+        self.head(2)
+        for i, kind in enumerate(('orchestrator', 'Orchestrator')):
+            self.assertFalse(self.denied(self.next(f'Continue {i}.\nsuccessors: 0', subagent_type=kind)), kind)
+            self.finish(f'o{i + 2}')
+        for kind in (' orchestrator ', 'ORCHESTRATOR', 'orchestrator'):
+            out = self.next('Continue again.\nsuccessors: 0', subagent_type=kind)
+            self.assertTrue(self.denied(out), kind)
+            self.assertIn('all 2', self.reason(out))
+
+    def test_main_mixed_case_orchestrator_carries_its_budget(self):
+        # main starts ' Orchestrator ' with a budget; its transcript cannot be read, so the log's record is used
+        self.assertFalse(self.denied(self.spawn(' Orchestrator ', prompt=self.HEAD.format(1))))
+        self.event('SubagentStart', 'o1', 'orchestrator')
+        self.assertFalse(self.denied(self.next()))
 
     def test_refused_without_a_budget(self):
         for budget in (None, 0):

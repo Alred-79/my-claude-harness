@@ -4,7 +4,7 @@
 
 **A Claude Code harness that remembers what you agreed and watches your context and usage.**
 
-![skills](https://img.shields.io/badge/skills-19-blue) ![tests](https://img.shields.io/badge/tests-671%20passing-brightgreen)
+![skills](https://img.shields.io/badge/skills-19-blue) ![tests](https://img.shields.io/badge/tests-675%20passing-brightgreen)
 
 </div>
 
