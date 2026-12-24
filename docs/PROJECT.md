@@ -25,7 +25,7 @@ Always ask me about:
 - Harness rules for checking, workers, skills, cleanup, README, history, wrap-ups, phone, approvals, /think and the rename: [notes](notes/harness-rules.md)
 - AgentView, /pause and /quick: [AgentView spec](specs/agentview.md), [pause spec](specs/pause.md), [notes](notes/harness-rules.md)
 - Web research, queue jobs and the 90% wake-up: [notes](notes/queue-and-limits.md)
-- Live memory is live tracking plus a curator, with `/save` as the review queue. Unanswered items hold as `assumed`. Not: live tracking only or the full memory system. [Spec](specs/live-memory.md). (you, 2026-12-23)
+- Live memory is live tracking plus a curator seeing all live decisions, a periodic contradiction sweep and `/save` as the review queue. Unanswered items hold as `assumed`. Not: tracking only, the full system or a `topic` field. [Spec](specs/live-memory.md). (you, 2026-12-24)
 - Changing once live memory is built: a curator writes clear decisions without a yes, and chats' notes merge by decision id. Until then /save works as before. Was: a list and a yes for each, and a merge that left about 1,000 lines half merged. (you, 2026-12-24)
 - Save reminders come at every prompt from 350,000 tokens until compaction. Was: at 350,000 and 390,000. (you, 2026-12-24)
 - Not doing Rattle: Linux only, so it cannot host the hooks or speed agents up. (assumed, 2026-12-24)
@@ -45,6 +45,6 @@ Not agreed work. Do not build or design for these.
 - /pause leftovers: zero-width space before /unpause; pipes via env, xargs or a quoted claude; pause.py --unpause in unattended runs. Parked 2026-12-22. Revisit if one bites.
 - Cold-start check: a fresh agent reads only PROJECT.md and STATE.md and says where things stand. Parked 2026-12-20: try in the trial week; icm-architect not adopted. Revisit after.
 - Search inside one worker (qmd), only past about 100 files. Parked 2026-12-21: not needed yet. Revisit if graph memory is wanted and this is not enough.
-- Wrap-up edges: timer wake-ups aren't seen as turn starts; a resumed agent's "delivered" notice would be skipped; live Stop payload unseen. Parked 2026-12-22. Revisit if a wrap-up misfires.
-- Save edges: /save waiting on a running orchestrator gives no notice; one starting between list and yes forces a new list. Parked 2026-12-22. Revisit if either bites.
+- Wrap-up and save edges: timer wake-ups or resumed agents may misfire wrap-ups, live Stop payload unseen; /save on an orchestrator gives no wait notice, one starting before yes forces a new list. Parked 2026-12-22. Revisit if one bites.
 - Six gaps to a software factory: intake, unattended PR loop, sandboxed runs, CI with hidden tests, ship and monitor, metrics. Parked 2026-12-24. Revisit if it should run unattended.
+- Ledger `topic` field. Parked 2026-12-24. Revisit if lookup gets noisy at scale.
