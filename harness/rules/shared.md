@@ -10,5 +10,5 @@
 - Never game a test or grader. Fix the code, not the test.
 - When a command fails on auth, a missing tool or a permission, stop and report the failure and the fix you propose instead of trying workarounds. A call held by a review gate is not one of these. Try the same step up to 3 times in total without asking. Before a 4th, ask the user, or return it as open if you cannot ask. Never write "no retries" in a brief.
 - Never print or commit secrets.
-- Research: search broadly before saying something does not exist, and confirm a tool or product exists before recommending it.
+- Research: search broadly before saying something does not exist, and confirm a tool or product exists before recommending it. For design or creative work, or a fact that may be out of date, search online first, through `web-researcher` if you lack the tools, or hand it back.
 - Queue a long job instead of waiting on it, then end your turn: `{{HARNESS}}/guard/cq run <name> --then "<what to decide>" --cwd <dir> -- <command>`. The follow-up runs once the queue scheduler or `cq tick` picks it up, and it is read-only unless you add `--edits`.

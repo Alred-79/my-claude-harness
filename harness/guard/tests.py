@@ -788,6 +788,24 @@ class Route(unittest.TestCase):
             self.assertIsNone(route.decide(pre('WebSearch', 's', transcript_path=sonnet)))
         self.assertIsNone(route.decide(pre('WebFetch', 's', transcript_path=opus, agent_id='1')))
 
+    def test_the_web_stays_with_the_search_agents(self):
+        opus = self.transcript('claude-opus-5-5')
+        for tool in ('WebSearch', 'WebFetch'):  # on any model, the main chat is sent to the searcher while its tool limit is on (under /quick or CLAUDE_MAIN_TOOLS=all a main chat may search, by design)
+            for path in (opus, self.transcript('claude-sonnet-5-5')):
+                out = route.decide(pre(tool, 'web-main', tool_input={}, transcript_path=path))['hookSpecificOutput']
+                self.assertEqual(out['permissionDecision'], 'deny', tool)
+                self.assertIn('`web-researcher`', out['permissionDecisionReason'], tool)
+        for agent in ('orchestrator', 'research-worker', 'web-researcher'):
+            with open(os.path.join(ROOT, 'agents', agent + '.md')) as f:
+                tools = [t.strip() for t in re.split(r'\s*,\s*', re.search(r'^tools: (.*)$', f.read(), re.M).group(1).strip())]
+            web = {'WebSearch', 'WebFetch'}
+            self.assertEqual(web & set(tools), set() if agent == 'orchestrator' else web, agent)
+            if agent == 'orchestrator':
+                self.assertEqual([t for t in tools if t.startswith('mcp__')], [], agent)  # no hand-added browser or web MCP tool
+        sys.path.insert(0, os.path.join(ROOT, 'harness'))
+        import menus
+        self.assertNotIn('orchestrator', menus.AGENT_MCP)  # the install adds it no browser or docs tools either
+
     def test_main_chat_only_commissions(self):
         def refused(tool, **args):
             out = route.decide(pre(tool, 'mt', tool_input=args))
