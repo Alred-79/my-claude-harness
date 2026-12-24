@@ -142,6 +142,7 @@ Know this before you install.
 - The main chat can no longer use Read, Edit or Bash on your project itself.
 - It writes one marked block into your `CLAUDE.md`. Text outside the block is untouched.
 - It sets `autoCompactWindow` to 433000, replacing a value you set. Uninstall puts yours back.
+- It sets `idleCompaction` to false, so an idle chat is not compacted. Uninstall puts yours back.
 - It sets `skillOverrides` to `name-only` for 23 skills, so only their names load until needed. Your own entries win.
 - It adds a status line only if you have none.
 - Its hooks run on every tool call.

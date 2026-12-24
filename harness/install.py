@@ -10,7 +10,7 @@ What it touches, all recorded in <config>/harness/manifest.json so uninstall can
   skills/<name>/              this repo's skills (without their evals) and the copies in skills/third-party/
   harness/                    guard hooks, job queue, skill-card generator, cheap-agent launcher, scheduler template,
                               and rules/ and cards/, which hooks add to sessions and workers
-  settings.json               hooks, status line, autoCompactWindow and skillOverrides merged in, after a backup
+  settings.json               hooks, status line, autoCompactWindow, idleCompaction and skillOverrides merged in, after a backup
   CLAUDE.md                   one marked block: the working rules that sessions and workers both need
   plugins                     third-party plugins from harness/plugins.json, installed from their own sources;
                               a plugin this installer added that the list no longer names is uninstalled. The ones
@@ -418,6 +418,11 @@ class Install:
             log(f'  settings.json: autoCompactWindow {MAIN_WINDOW}')
         else:
             log('  autoCompactWindow: kept yours')
+        # idle compaction off; threshold compaction stays. idle_set says it was written, so a later change is the user's
+        idle = s.get('idleCompaction', ABSENT)
+        if not self.m.get('idle_set') and idle == prev.setdefault('idleCompaction', idle):
+            s['idleCompaction'] = False
+            log('  settings.json: idleCompaction false')
         if 'statusLine' not in s and not (merged and self.m['statusline_added']):
             s['statusLine'] = {'type': 'command', 'command': self.hook_cmd('statusline.py')}
             self.m['statusline_added'] = True
@@ -446,7 +451,7 @@ class Install:
         self.m['window_next'] = MAIN_WINDOW
         self.save()  # what settings.json held before, recorded before it changes
         write_json(path, s)
-        self.m['window_set'] = MAIN_WINDOW
+        self.m['window_set'], self.m['idle_set'] = MAIN_WINDOW, True
         self.save()
         log('  settings.json: hooks and status line merged')
 
@@ -629,8 +634,9 @@ def uninstall(cfg):
         if not s.get('hooks'):
             s.pop('hooks', None)
         ours = m.get('window_set', OLD_WINDOW)
+        set_here = {'autoCompactWindow': (ours, m.get('window_next', ours)), 'idleCompaction': (False,)}
         for key, value in m['settings_prev'].items():
-            if s.get(key) not in (ours, m.get('window_next', ours)):
+            if s.get(key) not in set_here[key]:
                 continue  # changed since: the user's
             if value == ABSENT:
                 s.pop(key, None)

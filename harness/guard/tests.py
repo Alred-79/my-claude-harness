@@ -5478,6 +5478,40 @@ class Installer(unittest.TestCase):
         self.assertEqual(self.install('--uninstall').returncode, 0)
         self.assertEqual(self.files(), before)
 
+    def test_install_turns_idle_compaction_off_and_uninstall_restores_it(self):
+        for before in (True, None):  # set to true by the user, or absent
+            self.put('settings.json', json.dumps({} if before is None else {'idleCompaction': before}))
+            self.assertEqual(self.install('--skip-plugins').returncode, 0)
+            self.assertIs(self.settings_now()['idleCompaction'], False)
+            self.assertEqual(self.install('--skip-plugins').returncode, 0)  # a rerun keeps the first record
+            self.assertIs(self.settings_now()['idleCompaction'], False)
+            self.settings_now(model='x')  # so uninstall restores key by key, not the original bytes
+            self.assertEqual(self.install('--uninstall').returncode, 0)
+            self.assertEqual(self.settings_now().get('idleCompaction'), before)
+
+    def test_idle_compaction_turned_back_on_by_the_user_is_kept(self):
+        self.put('settings.json', '{}')
+        self.assertEqual(self.install('--skip-plugins').returncode, 0)
+        self.settings_now(idleCompaction=True)
+        self.assertEqual(self.install('--skip-plugins').returncode, 0)
+        self.assertIs(self.settings_now()['idleCompaction'], True)
+        self.assertEqual(self.install('--uninstall').returncode, 0)
+        self.assertIs(self.settings_now()['idleCompaction'], True)
+
+    def test_an_install_made_before_idle_compaction_gets_it_on_the_next_run(self):
+        self.put('settings.json', '{}')
+        self.assertEqual(self.install('--skip-plugins').returncode, 0)
+        path = os.path.join(self.cfg, 'harness', 'manifest.json')
+        with open(path) as f:
+            m = json.load(f)
+        m['settings_prev'].pop('idleCompaction', None)
+        m.pop('idle_set', None)
+        with open(path, 'w') as f:
+            json.dump(m, f)
+        self.settings_now(idleCompaction=None)
+        self.assertEqual(self.install('--skip-plugins').returncode, 0)
+        self.assertIs(self.settings_now()['idleCompaction'], False)
+
     def test_linked_settings_stay_linked_and_private(self):
         dots = os.path.join(self.base, 'dotfiles')
         os.makedirs(dots)
