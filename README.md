@@ -12,16 +12,23 @@ Long work in Claude Code fills up chats and loses decisions. It can also burn th
 
 | Feature | What it does for you |
 |---|---|
-| [Save](#save) | What you agreed survives the chat. You get a numbered list, and on your yes it goes into the project's `docs/` so new chats start informed. A reminder comes before compaction (the chat being summarised). A save will not overwrite what another chat saved. |
+| [Save](#save) | You run it before compaction (the chat being summarised), and a reminder asks for it on models whose context window passes 350,000 tokens. It prunes the project notes. A new choice that clashes with an older one is put to you. You see one numbered list. On your yes the project's `docs/` is rewritten to match what is true now, so new chats start informed. A save will not overwrite what another chat saved. |
 | [Subagent context limits](#subagent-context-limits) | The main chat stays small. It only talks, while workers (subagents) read the files. Each of the 15 worker files gives its worker a context window (what it can hold at once) of 100k to 200k tokens (the chunks of text a model counts). |
 | [Burst guard](#burst-guard-and-usage-guard) | It catches a runaway batch early. New background work is refused when 30% of your 5 hour usage window goes in 30 minutes (40% if Fable was in use). The usage guard stops new agents near your limit and helps you pick up after the reset. |
 | [Memory in plain files](#how-memory-is-stored) | New chats know the project without loading everything. A small index loads at the start and the rest only when needed. Old history never loads. |
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/flow-dark.svg">
+  <img src="docs/assets/flow-light.svg" width="100%" alt="Diagram of one request moving through the harness. The main chat sends work to a worker or an orchestrator, a review worker checks the result, and a usage guard watches every tool call.">
+</picture>
 
 [Install](#install-and-uninstall) · [Hands on and hands off](#hands-on-and-hands-off) · [Other parts](#other-parts) · [Skills](#skills-and-plugins)
 
 ## Save
 
-What you agreed in a chat can get lost when the chat compacts or ends. The save's rule is that nothing is settled until you have seen it in a list and said yes. Only `/compact yes` checks that the list was shown to you. When a topic is settled, the main chat is told to show one numbered list. What needs your call should come first, each with a recommendation. Then comes what was decided or dropped, along with spec changes and ideas for later. The list should hold only what is new since the last save. You can also type `/save`.
+Over many chats a project's notes drift. An old choice can sit next to the new one that replaced it. Two chats can settle the same thing in different ways. A save is the step you run before the chat compacts. It brings in what this chat settled, prunes what that replaces and puts each clash it finds to you. Nothing is settled until you have seen it in a list and said yes. A plain `yes` trusts the chat to have shown you the list. `/compact yes` also checks in code that it was shown. You can also type `/save`.
+
+When a topic is settled, the main chat is told to show one numbered list of only what is new since the last save. What needs your call comes first, each with a recommendation. The save checks each new choice against the vision, earlier decisions and agreed specs. A clash goes under what needs your call, with both versions and the date of the old one. Then comes what was decided or dropped, along with spec changes and ideas for later. Below that, the save itself lists each line it adds or changes that no item covers. It also names each list item or requirement taken out, except in `STATE.md`, and each file moved aside. Other text taken out is not listed.
 
 | You type | What happens |
 |---|---|
@@ -29,13 +36,15 @@ What you agreed in a chat can get lost when the chat compacts or ends. The save'
 | `2 yes, drop 6, explain 1` | You answer item by item |
 | `/compact yes` | The list you were shown is saved, then the chat compacts |
 
-Compaction is when Claude Code summarises a long chat to free space. A hook (a script Claude Code runs at set moments) reminds the chat to save with every message you type from 350,000 tokens until it compacts. Reports from workers do not count. If a single turn passes that size it asks once during the turn, and only when you have written something since the last saved list was made. The reminder never holds compaction up. It only fires on a model whose context window can pass 350,000 tokens. The harness sets the main chat's `autoCompactWindow` to 433,000. On a smaller model type `/save` yourself.
+On your yes the notes are rewritten to match what is true now. Finished work comes out of `STATE.md`. Finished plans and dropped specs are moved to `docs/work/removed/`. So is the old version of any file git does not already hold. You can bring them back until the first save after 30 days deletes them. Git ignores `docs/work/`, so these copies are only on this machine. To keep `PROJECT.md` within 6,000 characters and `STATE.md` within 2,500, the save shortens lines or moves detail into a spec or a note. The list is not made while a file is still over. Nor is it made while another note or spec has a line that starts with the same words as a choice it takes out. A repeated requirement or a reworded line is not caught.
+
+If another chat changed the notes after your list was made, nothing is written. Progress lines alone do not count. The worker is then told to make the list again from the notes as they are now.
+
+A hook (a script Claude Code runs at set moments) reminds the chat to save with every message you type from 350,000 tokens until it compacts. Reports from workers do not count. If a single turn passes that size it asks once during the turn, and only when you have written something since the last saved list was made. The reminder never holds compaction up. It only fires on a model whose context window can pass 350,000 tokens. The harness sets the main chat's `autoCompactWindow` to 433,000. On a smaller model type `/save` yourself. When a chat compacts without a save, its summary is told to keep what was settled under the heading "Agreed but not saved". The chat after it is told to save that before going on.
 
 A save writes into the project's `docs/` folder and makes a local git commit of its own files. It never pushes. During a merge, rebase, cherry-pick or revert, or with no branch checked out, nothing is saved and you are told why. Outside git, and for files git ignores, it saves without a commit.
 
 New chats do not load the notes of a project this machine has never recorded, such as a fresh clone. A chat there is told to ask whether they are yours. A project is recorded by its first save draft or progress line, or by your yes. After that its notes load even if someone else wrote them.
-
-If another chat changed the notes after your list was made, nothing is written. Progress lines alone do not count. The worker is then told to make the list again from the notes as they are now.
 
 What to list and how to update the notes are instructions in [skills/save/](skills/save/). The code in [`guard/project.py`](harness/guard/project.py) checks some of the result, such as the list's numbering and length, the spec status line, broken links and notes changed after the list was made.
 
@@ -62,30 +71,7 @@ A small job can use more tokens in total this way, since a worker has to read th
 
 ## Hands on and hands off
 
-This sets how often Claude stops to ask you. It is set for one chat at a time. Every chat starts hands on. Type `/handsoff` to turn hands off on, and `/handson` to turn it back. It lasts until the chat ends.
-
-At both levels, work you asked for carries on while the next step stays on your machine and can be undone. A real fork is a choice where the options trade off differently and Claude is unsure.
-
-| Level | At a real fork |
-|---|---|
-| Hands on | The main chat asks you. An orchestrator or worker hands it back as an open question. |
-| Hands off | Claude takes its recommendation and carries on |
-
-A choice Claude made this way is marked `assumed` and named in the wrap-up. It is not recorded as your decision. The wrap-up also says which level is on.
-
-Some steps always wait for your yes, and no level changes that.
-
-- push, publish or deploy
-- deleting data
-- sending or posting anything outward
-- more than 20 agents at once or more than 90 minutes of work
-- reversing a decision you recorded
-- anything blocking
-- changes to your live `~/.claude` setup beyond the fix you just asked for
-- any other step that cannot be undone or changes shared state
-- anything you name on the `Always ask me about:` line in `docs/PROJECT.md`. Put all of it on that one line after the colon.
-
-Agents cannot ask you, so they follow the chat's level. When hands off is on, a hook tells each new subagent so and reminds the main chat at every prompt you type. That line comes only under hands off. Your `Always ask me about:` line reaches agents at both levels in a project you have trusted.
+Controlled decision autonomy. Each chat starts hands on and asks you at a real fork, where options trade off and Claude is unsure. `/handsoff` lets Claude take its own recommendation, marked `assumed`, until `/handson`. Some steps always wait for your yes ([full list](docs/HARNESS.md#hands-on-and-hands-off)).
 
 ## Burst guard and usage guard
 
@@ -147,11 +133,6 @@ A save also checks the notes. The save is refused when a link in `PROJECT.md` or
 | `/pause` | Holds every subagent at its next tool call and refuses new ones. `/unpause` lets them carry on. |
 
 Full detail is in [docs/HARNESS.md](docs/HARNESS.md).
-
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/flow-dark.svg">
-  <img src="docs/assets/flow-light.svg" width="100%" alt="Diagram of one request moving through the harness. The main chat sends work to a worker or an orchestrator, a review worker checks the result, and a usage guard watches every tool call.">
-</picture>
 
 ## Install and uninstall
 
