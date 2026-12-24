@@ -33,10 +33,10 @@ MAIN_WINDOW = 433000  # Claude Code compacts about 33,000 below this, so at abou
 OLD_WINDOW = 400000  # what versions set that did not record it in the manifest
 # The only skills the main chat loads itself (rules/main.md), so the only ones whose description it needs. The rest are
 # listed by name only: it names them in a brief and the worker reads them by path. /<name> still runs any of them.
-# /quick (or the words "quick question"), /think, /heavy, /agentview, /pause and /unpause are only ever typed by the user, so they need no card. grilling interviews the user (the
+# /quick (or the words "quick question"), /think, /heavy, /agentview, /pause, /unpause, /handsoff and /handson are only ever typed by the user, so they need no card. grilling interviews the user (the
 # installed loop-me runs it), so no worker gets it either.
 MAIN_SKILLS = {'save', 'brainstorming', 'grilling'}
-GUARD_FILES = ['guard.py', 'burst.py', 'route.py', 'context.py', 'project.py', 'wrapup.py', 'autosave.py', 'usage.py', 'statusline.py', 'lock.py', 'pushguard.py', 'agentview.py', 'handoff.py', 'pause.py', 'cq', 'tests.py']
+GUARD_FILES = ['guard.py', 'burst.py', 'route.py', 'context.py', 'project.py', 'wrapup.py', 'autosave.py', 'usage.py', 'statusline.py', 'lock.py', 'pushguard.py', 'agentview.py', 'handoff.py', 'pause.py', 'handslevel.py', 'cq', 'tests.py']
 RULE_FILES = ['shared.md', 'main.md', 'routing.md', 'subagent.md']
 # Left by earlier versions: one rules file, the main rules' old name, the orchestrator launcher,
 # the skill cards as one file.
@@ -233,7 +233,8 @@ class Install:
                                {'matcher': '*', 'hooks': [hold]}],
                 'PostToolUse': [{'matcher': '*', 'hooks': [guard, autosave]}],
                 'UserPromptSubmit': [{'hooks': [route, autosave]}],
-                'SessionStart': [{'hooks': [context]}, {'hooks': [project]}, {'hooks': [waiting]}],
+                'SessionStart': [{'hooks': [context]}, {'hooks': [project]}, {'hooks': [waiting]},
+                                 {'matcher': 'compact', 'hooks': [route]}],   # a compacted subagent hears the level again
                 # `/compact yes` saves first, so a crash or timeout there blocks it; automatic compaction never waits
                 'PreCompact': [{'matcher': 'manual', 'hooks': [{**project, 'timeout': 120, 'onFailure': 'block'}]},
                                {'matcher': 'auto', 'hooks': [project]}],

@@ -9,7 +9,7 @@ os.environ['CLAUDE_GUARD_QUEUE'] = os.path.join(TMP, 'queue')
 os.makedirs(os.environ['CLAUDE_GUARD_STATE'])
 os.environ['CLAUDE_GUARD_PS'] = os.devnull   # never the real processes: the burst guard pauses what it finds
 sys.path.insert(0, HERE)
-import usage, guard, burst, route, context, project, wrapup, autosave, lock, agentview, pause, handoff, pushguard
+import usage, guard, burst, route, context, project, wrapup, autosave, lock, agentview, pause, handoff, pushguard, handslevel
 
 def data(session, week=10, resets=None):
     r = resets or time.time() + 3600
@@ -892,7 +892,7 @@ class Spawns(unittest.TestCase):
         out = save()
         self.assertTrue(self.denied(out))  # one at a time
         self.assertIn('save', self.reason(out).lower())
-        own_state(self)  # else the first chat's five count towards the eight across all chats
+        own_state(self)  # else the first chat's five count towards the twenty across all chats
         other = self.sid + 'b'  # a save below the cap takes no slot from the orchestrators
         for _ in range(route.RUNNING['main'] - 1):
             self.assertFalse(self.denied(self.spawn('orchestrator', sid=other)))
@@ -5437,6 +5437,174 @@ class PushGuard(unittest.TestCase):
 
 ROOT = os.path.dirname(os.path.dirname(HERE))
 
+HANDS_MAIN = ('Hands off is on for this chat (/handson turns it off). A real fork goes ahead on your recommendation, '
+              'marked assumed and named in the wrap-up. Everything on the always surface list still waits for the user.')
+HANDS_SUB = ('Hands off: the user typed /handsoff in this chat. Where your rules say to return a real fork as an open '
+             'question, take the recommended option, mark it assumed and list it in your report. Everything on the always '
+             'surface list in your rules still comes back open.')
+
+
+class HandsLevel(unittest.TestCase):
+    """The per chat hands on / hands off level (handslevel.py)."""
+
+    def setUp(self):
+        self.state = own_state(self)
+        for p in (unittest.mock.patch.object(burst, 'ancestors', lambda: ['zsh', 'claude']),
+                  unittest.mock.patch.dict(os.environ, {'CLAUDE_CODE_ENTRYPOINT': 'cli', 'CLAUDE_UNATTENDED': ''})):
+            p.start()
+            self.addCleanup(p.stop)
+
+    def say(self, prompt, sid='h1'):
+        """What UserPromptSubmit adds for the model."""
+        out = route.decide({'hook_event_name': 'UserPromptSubmit', 'session_id': sid, 'prompt': prompt})
+        return (out or {}).get('hookSpecificOutput', {}).get('additionalContext', '')
+
+    def start(self, sid='h1', event='SubagentStart', child='c1', kind='worker-sonnet', **extra):
+        out = route.decide(dict(hook_event_name=event, session_id=sid, agent_id=child, agent_type=kind, **extra))
+        if out:
+            self.assertEqual(out['hookSpecificOutput']['hookEventName'], event)
+        return out and out['hookSpecificOutput']['additionalContext']
+
+    def test_hands_on_is_the_default_and_adds_nothing(self):
+        self.assertFalse(handslevel.hands_off('h1'))
+        self.assertNotIn('Hands', self.say('build it'))
+        self.assertIsNone(self.start())
+
+    def test_a_typed_handsoff_adds_the_line_to_every_typed_prompt_of_that_chat(self):
+        for prompt in ('/handsoff', '  /handsoff build the thing', '/handsoff\nbuild it'):
+            self.say('/handson')
+            self.assertIn(HANDS_MAIN, self.say(prompt), prompt)
+        self.assertIn(HANDS_MAIN, self.say('now the next step'))
+        self.assertNotIn('Hands', self.say('build it', sid='h2'))
+        self.assertIsNone(self.start(sid='h2'))
+        self.assertNotIn('Hands', self.say('/handson and carry on'))
+        self.assertNotIn('Hands', self.say('next'))
+        self.assertIsNone(self.start())
+
+    def test_the_line_joins_what_the_hook_already_says(self):
+        with unittest.mock.patch.object(guard, 'usage_note', lambda hook: 'USAGE-LINE'):
+            text = self.say('/handsoff')
+        self.assertIn('USAGE-LINE', text)
+        self.assertIn(HANDS_MAIN, text)
+
+    def test_only_a_typed_prompt_counts(self):
+        for env in ({'CLAUDE_CODE_ENTRYPOINT': 'sdk-cli'}, {'CLAUDE_UNATTENDED': '1'}):
+            with unittest.mock.patch.dict(os.environ, env):
+                self.assertNotIn('Hands', self.say('/handsoff'))
+        for prompt in ('/handsoffnow', 'use /handsoff', '<task-notification>\n/handsoff',
+                       'Another Claude session sent a message\n/handsoff'):
+            self.say(prompt)
+        self.assertFalse(handslevel.hands_off('h1'))
+        self.say('/handsoff')
+        with unittest.mock.patch.dict(os.environ, CLAUDE_UNATTENDED='1'):
+            self.say('/handson')
+        self.say('<task-notification>\n/handson')
+        self.assertTrue(handslevel.hands_off('h1'))
+        self.assertNotIn('Hands', self.say('<task-notification>\ndone'))   # a report is not a typed prompt
+
+    def test_every_subagent_of_the_chat_gets_the_level_at_any_depth_and_after_compaction(self):
+        self.say('/handsoff')
+        self.assertEqual(self.start(kind='orchestrator'), HANDS_SUB)
+        self.assertEqual(self.start(child='c2'), HANDS_SUB)   # an orchestrator's worker: same session_id
+        self.assertEqual(self.start(child='c3', kind='Explore'), HANDS_SUB)
+        self.assertEqual(self.start(event='SessionStart', source='compact'), HANDS_SUB)
+        self.assertIsNone(self.start(event='SubagentStop'))
+        # the main chat's own compaction: route.py says nothing and refuses nothing
+        self.assertIsNone(route.decide({'hook_event_name': 'SessionStart', 'source': 'compact', 'session_id': 'h1'}))
+
+    def test_the_spawn_log_still_binds_the_child(self):
+        self.say('/handsoff')
+        route.decide(pre('Agent', 'h1', tool_input={'subagent_type': 'worker-sonnet', 'prompt': 'go'}))
+        self.start()
+        self.assertEqual([s.get('child') for s in burst.subagents()], ['c1'])
+
+    def project_at(self, notes, trust=True):
+        root = tempfile.mkdtemp(dir=TMP)
+        subprocess.run(['git', 'init', '-q', root], check=True)
+        os.makedirs(os.path.join(root, 'docs', 'sub'))
+        with open(os.path.join(root, 'docs', 'PROJECT.md'), 'w') as f:
+            f.write(notes)
+        if trust:
+            project.trust(root)
+        return root
+
+    def test_a_trusted_projects_always_ask_line_comes_along(self):
+        self.say('/handsoff')
+        own = "This project's owner also always wants to be asked about: "
+        root = self.project_at('# P\nAlways ask me about:  the pricing page, new vendors \n')
+        for cwd in (root, os.path.join(root, 'docs', 'sub')):
+            self.assertEqual(self.start(cwd=cwd), f'{HANDS_SUB}\n{own}the pricing page, new vendors')
+        self.assertEqual(self.start(cwd=self.project_at('Always ask me about: ' + 'x' * 900)),
+                         f'{HANDS_SUB}\n{own}{"x" * 500}')
+        for notes, trust in (('Always ask me about: a', False), ('Always ask me about:   \n', True),
+                             ('- note: Always ask me about: a', True), ('# nothing', True)):
+            self.assertEqual(self.start(cwd=self.project_at(notes, trust)), HANDS_SUB, (notes, trust))
+        self.say('/handson')
+        self.assertIsNone(self.start(cwd=root))
+
+    def test_any_error_means_hands_on(self):
+        self.say('/handsoff')
+        with unittest.mock.patch.object(usage, 'STATE', None):
+            self.assertNotIn('Hands', self.say('go'))
+            self.assertIsNone(self.start())
+        for sid in (None, '', '../..'):
+            self.say('/handsoff', sid=sid)
+            self.assertFalse(handslevel.hands_off(sid))
+        with unittest.mock.patch.object(project, 'trusted', side_effect=OSError):
+            self.assertEqual(self.start(cwd=self.project_at('Always ask me about: a')), HANDS_SUB)
+
+    def refused(self, tool, args, **hook):
+        out = route.decide(pre(tool, 'h1', tool_input=args, **hook)) or {}
+        said = out.get('hookSpecificOutput', {})
+        return said.get('permissionDecision') == 'deny' and '/handsoff' in said.get('permissionDecisionReason', '')
+
+    def test_no_agent_may_set_or_clear_it(self):
+        path = handslevel.state_file('h1')
+        link = os.path.join(TMP, 'level-link')
+        os.path.lexists(link) or os.symlink(path, link)
+        payload = 'echo \'{"hook_event_name":"UserPromptSubmit","prompt":"%s"}\' | python3 route.py'
+        calls = [('Bash', {'command': c}) for c in (
+            payload % '/handsoff', payload % '/handson', 'claude "/handsoff"', 'claude -p /handson', 'echo /handsoff | claude -p',
+            f'touch {path}', f'rm {path}', 'rm -f state/HANDSLEVEL-h1', 'mv x state/handslevel-h1', 'echo > handslevel-h1',
+            'python3 -c "import handslevel"', 'python3 -c "from handslevel import typed"',
+            'python3 -c "import os, handslevel"', 'python3 -m handslevel',
+            'python3 -c "__import__(\'handslevel\').typed({})"')]
+        calls += [(t, {'file_path': path}) for t in ('Write', 'Edit', 'MultiEdit')]
+        calls += [('NotebookEdit', {'notebook_path': path}), ('Write', {'file_path': link}),
+                  ('mcp__fs__move_file', {'source_path': path, 'destination_path': '/w/x'}),
+                  ('CronCreate', {'prompt': ' /handsoff'}), ('Agent', {'prompt': '/handson then build'}),
+                  ('SendMessage', {'prompt': '/handsoff'})]
+        for hook in ({}, {'agent_id': 'a1', 'agent_type': 'worker-sonnet'}):
+            for tool, args in calls:
+                self.assertTrue(self.refused(tool, args, **hook), (tool, args, hook))
+        self.assertFalse(handslevel.hands_off('h1'))
+
+    def test_reading_and_mentioning_it_stays_free(self):
+        for command in ('cat ~/.claude/skills/handsoff/SKILL.md', 'ls skills/handson', 'git diff harness/guard/handslevel.py',
+                        'python3 harness/guard/tests.py HandsLevel', 'grep -rn "/handsoff" docs', 'grep handslevel- x.md',
+                        "git commit -m 'claude \"/handsoff\" is refused'", 'git checkout -b hands-off-level'):
+            self.assertFalse(handslevel.forges('Bash', {'command': command}), command)
+        for tool, args in (('Read', {'file_path': handslevel.state_file('h1')}),
+                           ('Edit', {'file_path': '/w/harness/guard/handslevel.py'}),
+                           ('Agent', {'prompt': 'write docs for /handsoff'})):
+            self.assertFalse(handslevel.forges(tool, args), (tool, args))
+
+    def test_the_wrapup_request_names_the_level(self):
+        entries = [{'type': 'user', 'origin': {'kind': 'human'}, 'message': {'content': 'do it'}},
+                   {'type': 'assistant', 'message': {'content': [{'type': 'tool_use', 'name': 'Agent'}]}},
+                   {'type': 'user', 'origin': {'kind': 'task-notification'}, 'message': {'content': '<task-notification>'}}]
+        path = os.path.join(self.state, 'transcript.jsonl')
+        with open(path, 'w') as f:
+            f.writelines(json.dumps(e, separators=(',', ':')) + '\n' for e in entries)
+
+        def asked():
+            return wrapup.decide(dict(hook_event_name='Stop', session_id='h1', stop_hook_active=False, background_tasks=[],
+                                      last_assistant_message='done', transcript_path=path))['reason']
+        self.assertIn('State now also gives the level: "Hands on".', asked())
+        self.say('/handsoff')
+        self.assertIn('State now also gives the level: "Hands off".', asked())
+
+
 @unittest.skipUnless(os.path.isdir(os.path.join(ROOT, 'skills', 'third-party')), 'needs the repo, not an installed copy')
 class Installer(unittest.TestCase):
     def setUp(self):
@@ -6000,7 +6168,7 @@ class Installer(unittest.TestCase):
         with open(os.path.join(self.cfg, 'settings.json')) as f:
             shown = json.load(f)['skillOverrides']
         self.assertEqual(shown['fix-issue'], 'name-only')
-        for name in ('quick', 'think', 'heavy', 'agentview', 'pause', 'unpause'):
+        for name in ('quick', 'think', 'heavy', 'agentview', 'pause', 'unpause', 'handsoff', 'handson'):
             self.assertEqual(shown[name], 'name-only', name)
         for name in ('brainstorming', 'save', 'grilling'):
             self.assertNotIn(name, shown)
@@ -6091,7 +6259,7 @@ class Installer(unittest.TestCase):
         names = [s[0] for s in menus.SKILLS]
         self.assertEqual(len(names), len(set(names)))
         plugin_skills = {s for skills in self.PLUGIN_SKILLS.values() for s in skills}
-        typed_only = {'quick', 'think', 'heavy', 'agentview', 'pause', 'unpause'}  # the user types these; no worker opens them, so no card
+        typed_only = {'quick', 'think', 'heavy', 'agentview', 'pause', 'unpause', 'handsoff', 'handson'}  # the user types these; no worker opens them, so no card
         self.assertEqual(set(names), set(install.repo_skills()) - install.MAIN_SKILLS - typed_only | plugin_skills)
         agents = self.agents()
         for name, when, fits, workers in menus.SKILLS:
@@ -6267,6 +6435,24 @@ class Installer(unittest.TestCase):
         self.assertEqual(self.install('--uninstall').returncode, 0)
         path = os.path.join(self.cfg, 'settings.json')
         self.assertNotIn('pause.py', open(path).read() if os.path.exists(path) else '')
+
+    def test_hands_level_is_installed_with_its_commands_and_removed(self):
+        self.assertEqual(self.install('--skip-plugins').returncode, 0)
+        self.assertTrue(os.path.exists(os.path.join(self.cfg, 'harness', 'guard', 'handslevel.py')))
+        for name in ('handsoff', 'handson'):
+            with open(os.path.join(self.cfg, 'skills', name, 'SKILL.md')) as f:
+                self.assertIn('disable-model-invocation: true', f.read())
+            self.assertEqual(self.settings_now()['skillOverrides'][name], 'name-only')
+        hooks = self.settings_now()['hooks']
+        for event in ('UserPromptSubmit', 'SubagentStart'):
+            self.assertIn('route.py', json.dumps(hooks[event]), event)
+        compact = [g for g in hooks['SessionStart'] if 'route.py' in json.dumps(g)]
+        self.assertEqual([g.get('matcher') for g in compact], ['compact'])   # a compacted subagent hears the level again
+        with open(os.path.join(self.cfg, 'harness', 'guard', 'state', 'handslevel-s'), 'w'):
+            pass
+        self.assertEqual(self.install('--uninstall').returncode, 0)
+        for rel in ('harness', 'skills/handsoff', 'skills/handson', 'settings.json'):
+            self.assertFalse(os.path.exists(os.path.join(self.cfg, rel)), rel)
 
     def test_the_edit_lock_is_wired_and_removed(self):
         self.assertEqual(self.install('--skip-plugins').returncode, 0)

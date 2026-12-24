@@ -20,6 +20,8 @@
 7. A prompt with /quick or "quick question" in it turns rules 2 and 5 off until the next prompt, and refuses subagents other than a save.
 8. A typed /pause or /unpause is answered here (pause.py), and while paused a main chat's Agent, Task or Workflow call
    is refused. A subagent's spawn is held by pause.py's own hook instead. Spawn logs drop no entry for age while paused.
+9. The hands on / hands off level (handslevel.py): a typed /handsoff or /handson is recorded here, typed prompts and
+   starting or compacted subagents of a hands off chat are told, and no agent may change it.
 
 Running children are tracked per session. An allowed Agent call is recorded; SubagentStart binds it to the
 child's agent_id (the oldest unbound call of that type, since no hook field names a child's parent) and
@@ -134,6 +136,16 @@ def agent_forges_pause(tool, args):
         return pause.forges(tool, args)
     except Exception:
         return False   # fails open, like the pause itself
+
+
+def hands(name, *args):
+    """handslevel.<name>(*args), or None when that code cannot load or fails: it fails open to hands on."""
+    try:
+        sys.path.insert(0, HERE)
+        import handslevel
+        return getattr(handslevel, name)(*args)
+    except Exception:
+        return None
 
 
 def typed_pause(command):
@@ -350,6 +362,7 @@ def decide(hook):
         if command:   # answered here like /agentview
             return {'decision': 'block', 'reason': typed_pause(command.group(1))}
         burst.typed(hook)
+        hands('typed', hook)
         # a queue run never starts quick mode: its prompt or the data it reads could carry the words
         quick = not guard.is_report(prompt) and not os.environ.get('CLAUDE_UNATTENDED') and QUICK.search(prompt)
         if quick:
@@ -358,16 +371,24 @@ def decide(hook):
         elif not guard.is_report(prompt) and os.path.exists(quick_mark(hook)):  # a worker's report is not a new prompt
             os.remove(quick_mark(hook))
         out = guard.prompted(hook)
+        out = guard.add_context(out, 'UserPromptSubmit', hands('main_line', hook))
         if quick and not re.match(r'/quick(?![\w/])', prompt):   # a leading /quick loads the skill, which says this itself
             out = guard.add_context(out, 'UserPromptSubmit', QUICK_NOTE)
         return out
-    if hook.get('hook_event_name') in ('SubagentStart', 'SubagentStop'):
-        child_event(hook)
-        return None
+    event = hook.get('hook_event_name')
+    if event in ('SubagentStart', 'SubagentStop', 'SessionStart'):   # none of these is a tool call to judge
+        if event != 'SessionStart':
+            child_event(hook)
+        # SessionStart is wired for compaction only, where an agent_id means a subagent's own
+        text = event != 'SubagentStop' and hook.get('agent_id') and hands('sub_text', hook)
+        return {'hookSpecificOutput': {'hookEventName': event, 'additionalContext': text}} if text else None
     tool, args = hook.get('tool_name') or '', hook.get('tool_input') or {}
     if agent_forges_pause(tool, args):
         return deny('Only the user can pause or unpause the harness, by typing /pause or /unpause themselves. Do not run '
                     'pause.py or touch its flag file. Tell the user if you think it should change.')
+    if hands('forges', tool, args):
+        return deny('Only the user can turn hands off on or off, by typing /handsoff or /handson themselves. Do not write '
+                    'the level file or type those commands for them. Tell the user if you think it should change.')
     held = not hook.get('agent_id') and tool in ('Agent', 'Task', 'Workflow') and hold_words()
     if held:
         # a subagent's spawn is not refused here: pause.py holds it like any other tool call

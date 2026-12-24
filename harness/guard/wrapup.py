@@ -54,6 +54,16 @@ def usage_line(data):
         return ''
 
 
+def level_line(data):
+    """The hands on / hands off level for State now, or '': no failure stops the request."""
+    try:
+        import handslevel
+        return handslevel.wrapup_line(data)
+    except Exception as e:
+        print(f'wrap-up level skipped: {e}', file=sys.stderr)
+        return ''
+
+
 def text_of(content):
     if isinstance(content, list):
         content = ' '.join(b.get('text', '') for b in content if isinstance(b, dict) and b.get('type') == 'text')
@@ -269,6 +279,7 @@ def decide(data):
     if is_save_turn(data['transcript_path'], data.get('last_assistant_message')):
         return None  # a save ends on its own output
     reason = ASK + ' ' + wrapup_rule() + (RUNNING.format(n=len(live) or 1) if running else '')
+    reason += level_line(data)
     line = usage_line(data)
     reason += f' {line}' if line else ''
     return {'decision': 'block', 'reason': reason}
