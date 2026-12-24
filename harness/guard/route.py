@@ -387,8 +387,9 @@ def decide(hook):
         return deny('Only the user can pause or unpause the harness, by typing /pause or /unpause themselves. Do not run '
                     'pause.py or touch its flag file. Tell the user if you think it should change.')
     if hands('forges', tool, args):
-        return deny('Only the user can turn hands off on or off, by typing /handsoff or /handson themselves. Do not write '
-                    'the level file or type those commands for them. Tell the user if you think it should change.')
+        return deny('Refused: this could set the hands on/off level, which only the user does, by typing /handsoff or '
+                    '/handson. A command that runs the harness router with piped or redirected input counts too: run it '
+                    'without the pipe or redirect, or ask the user.')
     held = not hook.get('agent_id') and tool in ('Agent', 'Task', 'Workflow') and hold_words()
     if held:
         # a subagent's spawn is not refused here: pause.py holds it like any other tool call
