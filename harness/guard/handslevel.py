@@ -29,7 +29,7 @@ LOOK_CAP = 20_000  # characters of a command that the patterns below read; some 
 BEFORE = (r"""(?:(?:\d*<+\s*[^\s;&|<]+|\w+=(?:"[^"\n]*"|'[^'\n]*'|[^\s;&|<"']){0,200}"""
           r'|(?:nice|nohup|time|command|builtin|exec|uvx|sudo|doas|env|uv\s+run|timeout|stdbuf|caffeinate|xargs))'
           # then options, numbers and durations; -u -s -k -a take the word after them, and only that way
-          r'\s+(?:(?:-[usak]\s+[A-Za-z_][\w.]*|-(?![usak]\s+[A-Za-z_][\w.]*\s)[\w-]+(?:=[\w.]+)?|\d[\d.]*[smhd]?)\s+)*){0,8}')
+          r'\s+(?:(?:-[usak]\s+[A-Za-z_][\w.]*|-(?![usak]\s+[A-Za-z_][\w.]*\s)[\w-]+(?:=[\w.]+)?|(?:\d[\d.]*|\.\d+)[smhd]?)\s+)*){0,8}')
 # A command that runs the router: under a python or uv, under a variable, or by its own path at the start of a command.
 RUNS_ROUTER = (r'\b(?:(?:python|pypy)[\d.]*|uvx|uv\s+run)\b[^;&|\n]{0,300}?(?:\broute\.py\b|\s-m\s*route\b)'
                r'|\$\{?\w+\}?["\']?\s+(?:-\w+\s+)*["\']?[^\s;&|<>]*\broute\.py\b'
@@ -37,6 +37,11 @@ RUNS_ROUTER = (r'\b(?:(?:python|pypy)[\d.]*|uvx|uv\s+run)\b[^;&|\n]{0,300}?(?:\b
 FED = r'<|(?<!\|)\|(?!\|)'  # anything redirected or piped, anywhere: a group or subshell hands its stdin on
 # A pipe or redirect right at the router, in a command that says "hands": this catches launchers not named above.
 NAMES_HANDS = r'\|\s*(?!\s)[^|;\n]*\broute\.py\b|\broute\.py\b[^|;\n]*<|<[^|;<\n]*\broute\.py\b'
+# RUNS_ROUTER's first form, and an import of the router, at any distance: follows() looks for one, then once for the other.
+INTERPRETER = re.compile(r'\b(?:(?:python|pypy)[\d.]*|uvx|uv\s+run)\b', re.I)
+ROUTER = re.compile(r'\broute\.py\b|\s-m\s*route\b', re.I)
+IMPORT = re.compile(r'\b(?:import|from)\b', re.I)
+ROUTE = re.compile(r'\broute\b', re.I)
 # Whole commands that look at the router or write about it and feed it nothing, beside burst.PLAIN: --help, a compile
 # check, and a commit whose message is a here-document on stdin. One that expands ($, a backtick) is not let through, nor
 # is one inside $(...): bash 3.2 can end the substitution inside the quoted body and run the rest.
@@ -123,6 +128,15 @@ def sub_text(hook):
     return '\n'.join(filter(None, (SUB if off else '', owners_line(hook.get('cwd')))))
 
 
+def follows(text, ends, first, then):
+    """Whether then comes anywhere after first in one of the parts that ends splits text into. Linear."""
+    for part in re.split(ends, text):
+        found = first.search(part)
+        if found and then.search(part, found.end()):
+            return True
+    return False
+
+
 def forges(tool, args):
     """Whether a tool call would set or clear the level in the user's place (route.py refuses it).
 
@@ -144,8 +158,9 @@ def forges(tool, args):
                 return False
             joined = command.replace('\\\n', '')
             if len(command) > LOOK_CAP:
-                return bool(re.search(r'route\.py|handslevel|-m\s{0,20}route\b|\b(?:import|from)\b[^\n;]{0,200}\broute\b'
-                                      r'|/hands(?:off|on)\b|UserPromptSubmit', joined, re.I))
+                joined = re.sub(r'[ \t]+', ' ', joined)  # so padding does not part -m from route
+                return bool(re.search(r'route\.py|handslevel|-m ?route\b|/hands(?:off|on)\b|UserPromptSubmit', joined, re.I)
+                            or follows(joined, r'[;\n]', IMPORT, ROUTE))
             texts = {command, joined}  # one search when there was nothing to join
             def has(pattern):   # any letter case: macOS opens HANDSLEVEL.PY as handslevel.py
                 return any(re.search(pattern, t, re.I | re.M) for t in texts)
@@ -153,7 +168,8 @@ def forges(tool, args):
                         or has(r'\b(?:import|from)\s+(?:[\w.]+\s*,\s*)*handslevel\b') or has(r'-m\s*handslevel\b')
                         or (has(r'__import__|importlib|import_module|runpy|run_path|run_module') and has(r'\bhandslevel\b'))
                         # hand made JSON fed to the router
-                        or (has(RUNS_ROUTER) and has(FED)) or (has('hands') and has(NAMES_HANDS))
+                        or ((has(RUNS_ROUTER) or any(follows(t, r'[;&|\n]', INTERPRETER, ROUTER) for t in texts))
+                            and has(FED)) or (has('hands') and has(NAMES_HANDS))
                         or (has(r'\b(?:import|from)\s+(?:[\w.]+\s*,\s*)*route\b') and has('hands|UserPromptSubmit')))
         if tool in ('Read', 'Grep', 'Glob'):
             return False

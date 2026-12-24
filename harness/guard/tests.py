@@ -5677,6 +5677,35 @@ class HandsLevel(unittest.TestCase):
         cap = handslevel.LOOK_CAP
         self.assertLess(self.timed(('uvx ' * cap)[:cap - 2] + '\\\n')[1], 0.5)
 
+    def test_long_padding_between_python_and_the_router_does_not_hide_it(self):
+        pad = './' * 200
+        for command in (f'python3 {pad}route.py < e.json', f'cat e.json | uv run {pad}route.py',
+                        f'python3 {"-X opt " * 60}route.py < e.json', f'python3 {"-X opt " * 60}-m route < e.json',
+                        f'true; PYTHON3 {pad}ROUTE.PY < e.json'):
+            self.assertTrue(handslevel.forges('Bash', {'command': command}), command)
+        for command in (f'python3 {pad}route.py', f'python3 {pad}tests.py < e.json; cat route.py',
+                        'grep -n x harness/guard/route.py | head', 'python3 harness/guard/tests.py 2>&1 | tail',
+                        'python3 route.py --help | head'):
+            self.assertFalse(handslevel.forges('Bash', {'command': command}), command)
+
+    def test_a_long_run_of_interpreters_stays_quick(self):
+        cap = handslevel.LOOK_CAP
+        for unit in ('python3 ', 'uvx '):
+            self.assertLess(self.timed((unit * cap)[:cap])[1], 0.3, unit)
+
+    def test_padding_inside_an_oversized_command_does_not_hide_the_router(self):
+        pad = '#' + 'x' * handslevel.LOOK_CAP + '\n'
+        for command in ('cat j | python3 -m' + ' ' * 40 + 'route', 'cat j | python3 -m' + ' \t' * 40 + 'route',
+                        "python3 -c 'from " + ' ' * 300 + "route import decide'",
+                        "python3 -c 'import " + 'a, ' * 100 + "route'"):
+            self.assertTrue(handslevel.forges('Bash', {'command': pad + command}), command)
+        for command in ('echo import; echo route', 'from a import b\n@app.route("/")', 'python3 -m routes'):
+            self.assertFalse(handslevel.forges('Bash', {'command': pad + command}), command)
+
+    def test_a_long_run_of_imports_stays_quick_past_the_cap(self):
+        for unit in ('import ', 'from a ', 'import;', ' \t'):
+            self.assertLess(self.timed(unit * handslevel.LOOK_CAP)[1], 0.3, unit)
+
     def test_an_option_word_that_is_also_a_launcher_stays_quick(self):
         cap = handslevel.LOOK_CAP
         for unit in ('command -a ', 'sudo -u time ', 'nice -s env ', 'exec -k xargs '):
@@ -5685,7 +5714,7 @@ class HandsLevel(unittest.TestCase):
     def test_a_launcher_with_its_own_options_does_not_hide_the_router(self):
         for launcher in ('stdbuf -i0', 'stdbuf -oL -e0', 'exec -a x', 'builtin command', 'caffeinate -i', 'doas',
                          'doas -u me', 'xargs', 'timeout -s KILL 5', 'timeout --signal=KILL 5', 'timeout -k 2 5',
-                         'timeout -k 2s 5s', 'sudo -u me', 'sudo -E -u me'):
+                         'timeout -k 2s 5s', 'sudo -u me', 'sudo -E -u me', 'timeout .9m', 'timeout .5'):
             command = f'cat e.json | {launcher} ~/g/route.py'
             self.assertTrue(handslevel.forges('Bash', {'command': command}), command)
         for command in ('cat e.json | sudo -k guard/route.py', 'cat e.json | sudo -s X=1 guard/route.py'):
