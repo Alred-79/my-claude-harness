@@ -22,6 +22,13 @@
    is refused. A subagent's spawn is held by pause.py's own hook instead. Spawn logs drop no entry for age while paused.
 9. The hands on / hands off level (handslevel.py): a typed /handsoff or /handson is recorded here, typed prompts and
    starting or compacted subagents of a hands off chat are told, and no agent may change it.
+10. An orchestrator's Bash command that reaches the network (curl, wget, nc, ssh to a remote host, an interpreter
+   one-liner that opens a socket, /dev/tcp and so on) is refused in favour of `web-researcher`. Calls to localhost,
+   127.0.0.1 and ::1 pass. Wrappers, quoting, sh -c, eval and substitutions are read through. A command the check cannot
+   read, one longer than NET_CAP, or an error inside the check refuses. This is a nudge for inline commands, not a
+   boundary: a script file the orchestrator writes and then runs is not read.
+11. The main chat and orchestrators may not start `web-fetch`: they spawn `web-researcher`, which searches and reads.
+   This holds under /quick and CLAUDE_MAIN_TOOLS=all too. Other workers keep `web-fetch` and their own web tools.
 
 Running children are tracked per session. An allowed Agent call is recorded; SubagentStart binds it to the
 child's agent_id (the oldest unbound call of that type, since no hook field names a child's parent) and
@@ -344,6 +351,949 @@ def quick_mark(hook):
     return os.path.join(STATE, 'quick-' + re.sub(r'[^\w-]', '', str(hook.get('session_id') or 'x'))[:100])
 
 
+# Rule 10: an orchestrator does not open the web from Bash. The command is split into simple commands by a small
+# tokenizer (one pass, no backtracking), and only the word in command position decides what a command is. Anything it
+# cannot read is refused: an orchestrator that needs a page sends `web-researcher`.
+NET_CAP = 200_000   # longest Bash command read; a longer one is refused for an orchestrator
+NET_DEPTH = 6       # sh -c, eval and find -exec read inside each other this deep; deeper is refused
+NET_FRAMES = 64     # $( ( ` <( nested this deep is refused
+NET_BUDGET = 2.0    # seconds one command's check may take; past it the command is refused (the hook times out at 15)
+NET_REASON = ('An orchestrator does not open the web from Bash. Spawn `web-researcher` with the question; local calls '
+              'to localhost, 127.0.0.1 or ::1 are fine.')
+NET_UNREAD = ('This orchestrator Bash command could not be checked for network use ({}), so it was refused. Write it '
+              'with a plain command name, or spawn `web-researcher` if it needs the web.')
+WEB_FETCH_REASON = ('Not started: `web-fetch` is off for the main chat and orchestrators. Spawn `web-researcher` with the '
+                    'question and what you will do with the answer; it searches, reads the pages and reports the facts.')
+LOCAL = {'localhost', '127.0.0.1', '::1'}
+VAR, GLOB = '\x00', '\x01'   # left in a word by the tokenizer: an expansion it cannot know, a glob or brace character
+PLAIN = re.compile(r'[^\s\'"\\$`;&|()<>{}*?\[#]+')   # a run of ordinary characters: one class, one quantifier
+ASSIGN = re.compile(r'[A-Za-z_]\w{0,100}(?:\[[^\]]{0,100}\])?\+?=')
+PROXY = re.compile(r'(?i)(?!no_)[a-z_]{0,30}proxy=')
+DEV_NET = re.compile(r'(?i)/dev/(?:tcp|udp)/([^/\s\'"]{0,300})')
+URL = re.compile(r'(?i)\b([a-z][a-z0-9+.-]{0,15})://[^\s\'"<>()`]{0,300}')
+PORTS = re.compile(r'[0-9][0-9,-]{0,200}')
+INTERP = re.compile(r'(?:python|pypy|perl|php|lua|tclsh)[0-9.]{0,6}|node|nodejs|deno|bun|ruby|luajit|osascript|rscript|groovy')
+NET_CODE = re.compile(
+    r'\b(?:urllib[0-9]?|requests|httpx|aiohttp|httplib[0-9]?|http\.client|socket|ftplib|smtplib|telnetlib|xmlrpc|'
+    r'websockets?|pycurl|urlopen|fetch|axios|XMLHttpRequest|net/http|open-uri|LWP|HTTP::Tiny|IO::Socket|Net::\w{1,20}|'
+    r'curl_init|fsockopen|stream_socket_client|Faraday|HTTParty|Mojo::UserAgent|curl|wget|ncat|netcat|nc|socat|telnet|'
+    r'aria2c|lynx|w3m|ssh|scp|sftp|rsync|httpie|xh|ssl|imaplib|poplib|nntplib|open_connection|create_connection|'
+    r'getaddrinfo|gethostbyname|grpc|paramiko|TCPSocket|UDPSocket|SSLSocket|RestClient|Typhoeus|Excon|EventSource|'
+    r'URI\.open|Deno\.connect\w{0,10}|Bun\.connect)\b|\b(?:from|import)\s{1,10}http\b|'
+    r'[\'"](?:node:)?(?:https?|net|dgram|tls|http2|dns|undici)[\'"]', re.I)
+SOCAT_NET = re.compile(r'(?:tcp|udp|ssl|openssl|socks|proxy|sctp|dccp|ip)')
+MODULE_NET = re.compile(r'(?i)socket|http|net|ur[il]|lwp|curl|request|fetch|ftp|smtp|telnet|undici|dns|tls|dgram|'
+                        r'nntp|xmlrpc|yt_dlp|youtube_dl|gdown|huggingface')
+# interpreter: (letters whose value is inline code, letters that take a value, of those the ones that load a module)
+INTERP_OPTS = {'python': ('c', 'XWQ', ''), 'pypy': ('c', 'XWQ', ''), 'node': ('ep', 'r', 'r'), 'nodejs': ('ep', 'r', 'r'),
+               'deno': ('e', '', ''), 'bun': ('e', 'r', 'r'), 'ruby': ('e', 'rICEF', 'r'), 'perl': ('eE', 'MmI', 'Mm'),
+               'php': ('rBRE', 'dcz', ''), 'lua': ('e', 'l', 'l'), 'luajit': ('e', 'l', 'l'), 'osascript': ('e', 'l', ''),
+               'rscript': ('e', '', ''), 'groovy': ('e', '', ''), 'tclsh': ('', '', '')}
+SSH_OPTION = re.compile(r'(?i)\s*(?:proxycommand|proxyjump|localcommand|permitlocalcommand|hostname|include|'
+                        r'knownhostscommand|remotecommand|match)\b')
+SSH_FORWARD = re.compile(r'(?i)\s*(local|remote|dynamic)forward(?:\s*=\s*|\s+)(.*)', re.S)
+
+RESERVED = {'!', '{', '}', 'if', 'then', 'else', 'elif', 'fi', 'do', 'done', 'while', 'until', 'esac'}
+SHELLS = {'sh', 'bash', 'zsh', 'dash', 'ksh', 'mksh', 'ash', 'fish', 'csh', 'tcsh', 'rbash', 'yash', 'oksh', 'pdksh'}
+# wrapper: (short options that take a value, long options that take one); the wrapped command follows them
+WRAPPERS = {
+    'env': ('uCP', {'--unset', '--chdir'}), 'command': ('', set()), 'builtin': ('', set()), 'exec': ('a', set()),
+    'sudo': ('ugpChDrtUTR', {'--user', '--group', '--prompt', '--chdir', '--host', '--role', '--type', '--other-user',
+                             '--close-from', '--command-timeout'}),
+    'doas': ('uC', set()), 'nohup': ('', set()), 'time': ('', set()), 'nice': ('n', {'--adjustment'}),
+    'timeout': ('sk', {'--signal', '--kill-after'}), 'gtimeout': ('sk', {'--signal', '--kill-after'}),
+    'xargs': ('adEILnPs', {'--arg-file', '--delimiter', '--max-lines', '--max-args', '--max-procs', '--max-chars',
+                           '--process-slot-var'}),
+    'stdbuf': ('ioe', {'--input', '--output', '--error'}), 'gstdbuf': ('ioe', {'--input', '--output', '--error'}),
+    'unbuffer': ('', set()), 'noglob': ('', set()), 'nocorrect': ('', set()), 'coproc': ('', set()),
+    'setsid': ('', set()), 'caffeinate': ('tw', set()), 'arch': ('', set()), 'busybox': ('', set()), '-': ('', set()),
+    # package runners: two-word keys are a tool and its subcommand
+    'npx': ('p', {'--package'}), 'bunx': ('p', {'--package'}), 'bun x': ('p', {'--package'}),
+    'npm exec': ('p', {'--package'}), 'pnpm dlx': ('', {'--package'}), 'pnpm exec': ('', set()),
+    'yarn dlx': ('p', {'--package'}), 'yarn exec': ('', set()), 'pipx run': ('', {'--spec', '--python', '--pip-args', '--index-url'}),
+    'poetry run': ('PC', {'--project', '--directory'}),
+    'uv run': ('pw', {'--with', '--with-editable', '--with-requirements', '--python', '--project', '--directory',
+                      '--package', '--extra', '--group', '--env-file', '--index', '--index-url', '--default-index',
+                      '--extra-index-url', '--find-links', '--config-file', '--cache-dir'}),
+    'uvx': ('pw', {'--with', '--with-editable', '--with-requirements', '--python', '--from', '--index', '--index-url',
+                   '--extra-index-url', '--find-links', '--config-file', '--cache-dir'}),
+    # tracers and runners whose next words are a command
+    'strace': ('eopsuEabIXPOS', {'--output', '--user', '--env', '--attach', '--trace', '--signal', '--status'}),
+    'ltrace': ('eopsuEanAlLxX', {'--output', '--user', '--library'}), 'dtruss': ('tpn', set()),
+    'watch': ('n', {'--interval'}), 'parallel': ('aCdEIjLNnsS', {'--jobs', '--arg-file', '--colsep', '--delimiter',
+                                                                 '--eof', '--max-args', '--max-lines', '--sshlogin'}),
+    'script': ('tTIOBEo', {'--log-in', '--log-out', '--log-io', '--log-timing', '--echo', '--output-limit'}),
+    'flock': ('wE', {'--timeout', '--conflict-exit-code'}),
+}
+# package tool: (its subcommands that run a command, mapped to the WRAPPERS key; its global options that take a value).
+# Options before the subcommand are skipped; one unknown option may have taken a value, so the word after is tried too.
+RUNNERS = {
+    'uv': ({'run': 'uv run', 'tool run': 'uvx'}, {'--directory', '--project', '--python', '-p', '--cache-dir',
+                                                  '--config-file', '--color', '--allow-insecure-host'}),
+    'poetry': ({'run': 'poetry run'}, {'-C', '--directory', '-P', '--project'}),
+    'pipx': ({'run': 'pipx run'}, set()),
+    'npm': ({'exec': 'npm exec', 'x': 'npm exec'}, {'--prefix', '-C', '--workspace', '-w', '--userconfig', '--cache'}),
+    'pnpm': ({'dlx': 'pnpm dlx', 'exec': 'pnpm exec'}, {'--dir', '-C', '--filter', '-F', '--workspace-dir'}),
+    'yarn': ({'dlx': 'yarn dlx', 'exec': 'yarn exec'}, {'--cwd'}),
+    'bun': ({'x': 'bun x'}, {'--cwd', '--config', '-c'}),
+}
+RUNNER_KEYS = {'npx', 'bunx', 'bun x', 'npm exec', 'pnpm dlx', 'pnpm exec', 'yarn dlx', 'yarn exec', 'pipx run',
+               'poetry run', 'uv run', 'uvx'}
+# a wrapper option whose value is shell text, which is read as a command
+STRING_OPTS = {'npx': {'-c', '--call'}, 'npm exec': {'-c', '--call'}, 'pnpm dlx': {'-c', '--shell-mode'},
+               'pnpm exec': {'-c', '--shell-mode'}, 'script': {'-c', '--command'}, 'flock': {'-c', '--command'}}
+JOINED = {'watch', 'parallel'}   # these join the words that follow into one shell command
+# network tool: (kind, short options that take a value, long options that take one, options refused, options whose
+# value is a host to check). kind 'url': a call with no target is refused (its URLs come from elsewhere); 'host': no
+# target is fine (help, listening); 'httpie': the first word after an optional METHOD is the URL; 'ssh': the first
+# word is the host; 'copy': only host:path or scheme:// words are remote.
+CURL = ('url', 'AbcCdDeEFHKmoPQrTtuUwxXyYz',
+        {'--data', '--data-raw', '--data-binary', '--data-urlencode', '--data-ascii', '--json', '--header', '--output',
+         '--request', '--user', '--user-agent', '--referer', '--cookie', '--cookie-jar', '--form', '--form-string',
+         '--write-out', '--upload-file', '--max-time', '--connect-timeout', '--range', '--cert', '--key', '--cacert',
+         '--capath', '--retry', '--retry-delay', '--retry-max-time', '--limit-rate', '--output-dir', '--unix-socket',
+         '--abstract-unix-socket', '--interface', '--proxy-user', '--max-filesize', '--speed-limit', '--speed-time',
+         '--continue-at', '--dump-header', '--trace', '--trace-ascii', '--stderr', '--variable', '--url-query',
+         '--oauth2-bearer', '--aws-sigv4', '--expect100-timeout', '--keepalive-time', '--local-port', '--mail-from',
+         '--mail-rcpt', '--quote', '--create-file-mode', '--etag-save', '--etag-compare', '--hsts', '--alt-svc',
+         '--ciphers', '--engine', '--pass', '--pinnedpubkey', '--proto', '--proto-redir', '--tls-max', '--netrc-file'}
+        | {'--url', '--config', '--resolve', '--connect-to', '--doh-url', '--dns-servers', '--proxy', '--preproxy',
+           '--socks4', '--socks4a', '--socks5', '--socks5-hostname', '--proxy1.0'},
+        {'-K', '--config', '--resolve', '--connect-to', '--doh-url', '--dns-servers'},
+        {'-x', '--proxy', '--preproxy', '--socks4', '--socks4a', '--socks5', '--socks5-hostname', '--proxy1.0'})
+WGET = ('url', 'OoaeiBPUtTwQlARDIX',
+        {'--output-document', '--output-file', '--append-output', '--directory-prefix', '--user-agent', '--tries',
+         '--timeout', '--wait', '--quota', '--level', '--accept', '--reject', '--domains', '--header', '--post-data',
+         '--post-file', '--body-data', '--body-file', '--method', '--user', '--password', '--http-user',
+         '--http-password', '--load-cookies', '--save-cookies', '--referer', '--limit-rate', '--bind-address',
+         '--ca-certificate', '--certificate', '--private-key', '--exclude-domains', '--include-directories',
+         '--exclude-directories', '--execute', '--input-file', '--config', '--base'},
+        {'-e', '-i', '-B', '--execute', '--input-file', '--config', '--base'}, set())
+HTTPIE = ('httpie', 'aAops', {'--auth', '--auth-type', '--output', '--print', '--style', '--session',
+                              '--session-read-only', '--pretty', '--format-options', '--verify', '--cert', '--cert-key',
+                              '--timeout', '--default-scheme', '--proxy', '--max-redirects', '--ssl', '--ciphers',
+                              '--unix-socket'}, set(), {'--proxy'})
+NC = ('host', 'IiMmOpqsTVwXxec', {'--proxy', '--proxy-type', '--proxy-auth', '--sh-exec', '--exec', '--lua-exec',
+                                  '--source', '--source-port', '--wait', '--idle-timeout', '--output', '--hex-dump',
+                                  '--allow', '--deny', '--max-conns'},
+      {'-e', '-c', '--sh-exec', '--exec', '--lua-exec'}, {'-x', '--proxy'})
+SSH = ('ssh', 'BbcDEeFIiJLlmOoPpQRSWw', set(), {'-F', '-S', '-D'}, {'-J'})   # -D opens a proxy to anywhere
+ARITH_OP = re.compile(r'[-+*/%<>=!&|^~?:,]{1,3}')
+FWD_PART = re.compile(r'\[[^\]]{0,100}\]|[^:]{1,300}')
+NET_TOOLS = {
+    'curl': CURL, 'curlie': CURL, 'wget': WGET, 'wget2': WGET,
+    'http': HTTPIE, 'https': HTTPIE, 'httpie': HTTPIE, 'xh': HTTPIE, 'xhs': HTTPIE,
+    'aria2c': ('url', 'doxsjkltTMi', set(), {'-i', '-T', '-M', '--input-file', '--torrent-file', '--metalink-file',
+                                            '--conf-path'}, set()),
+    'axel': ('url', 'nosHU', set(), set(), set()),
+    'lynx': ('url', '', set(), set(), set()), 'w3m': ('url', 'oTIO', set(), set(), set()),
+    'links': ('url', '', set(), set(), set()), 'elinks': ('url', '', set(), set(), set()),
+    'nc': NC, 'ncat': NC, 'netcat': NC,
+    'telnet': ('host', 'elnbSXk', set(), set(), set()),
+    'ftp': ('host', 'P', set(), set(), set()), 'tftp': ('host', '', set(), set(), set()),
+    'lftp': ('host', 'pucfe', set(), {'-c', '-f', '-e'}, set()), 'ncftp': ('host', 'uPp', set(), set(), set()),
+    'ping': ('host', 'cisWtwIpSlmgQM', set(), set(), set()), 'ping6': ('host', 'cisWtwIpSlmgQM', set(), set(), set()),
+    'traceroute': ('host', 'fmpqswzgiM', set(), set(), set()), 'mtr': ('host', 'cisaB', set(), set(), set()),
+    'nmap': ('host', 'p', set(), set(), set()), 'dig': ('host', 'bfkpqty', set(), set(), set()),
+    'nslookup': ('host', '', set(), set(), set()), 'host': ('host', 'cNRtW', set(), set(), set()),
+    'whois': ('host', 'hp', set(), set(), set()),
+    'ssh': SSH, 'mosh': ('ssh', 'p', {'--ssh', '--port'}, {'--ssh'}, set()),
+    'sftp': ('ssh', 'BbcDFiJloPRSs', set(), {'-F', '-S'}, {'-J'}),
+    'scp': ('copy', 'cFiJloPSD', set(), {'-F', '-S'}, {'-J'}),
+    'rsync': ('copy', 'efBTM@', {'--rsh', '--rsync-path', '--filter', '--exclude', '--include', '--exclude-from',
+                                 '--include-from', '--files-from', '--temp-dir', '--compare-dest', '--copy-dest',
+                                 '--link-dest', '--backup-dir', '--suffix', '--chmod', '--chown', '--log-file',
+                                 '--password-file', '--port', '--address', '--sockopts', '--timeout', '--contimeout',
+                                 '--bwlimit', '--partial-dir', '--max-size', '--min-size', '--block-size',
+                                 '--out-format', '--info', '--debug', '--iconv', '--usermap', '--groupmap'},
+              set(), set()),
+    'socat': ('socat', '', set(), set(), set()),
+}
+
+
+class Unsure(Exception):
+    """The command could not be read safely (unbalanced quotes, deep nesting, an odd heredoc)."""
+
+
+NET_DEADLINE = [float('inf')]   # time.monotonic() past which the check of one orchestrator command gives up
+
+
+def over_budget():
+    """Raises Unsure once the check has run past NET_BUDGET: a slow check would hit the hook timeout and fail open."""
+    if time.monotonic() > NET_DEADLINE[0]:
+        raise Unsure('took longer than the time budget')
+
+
+class Cmd(list):
+    """A simple command's words, plus what it reads on stdin: heredoc and here-string texts (`stdin`), whether a pipe
+    feeds it and from which command (`piped`, `src`), whether a file or other unknown source does (`unknown`). Also
+    its redirect targets after unquoting (`redirects`)."""
+    def __init__(self):
+        super().__init__()
+        self.stdin, self.redirects, self.piped, self.src, self.unknown = [], [], False, None, False
+        self.arith = False   # read inside (( )) or $(( ))
+
+
+def stdin_text(cmd):
+    """The text a command reads on stdin, or None when it cannot be known (a file, another command, the caller's)."""
+    if not isinstance(cmd, Cmd) or cmd.unknown:
+        return None
+    parts = list(cmd.stdin)
+    if cmd.piped:
+        src = cmd.src
+        k = 0
+        while src is not None and k < len(src) and ASSIGN.match(src[k]):
+            k += 1
+        name = src[k].rsplit('/', 1)[-1] if src is not None and k < len(src) else ''
+        if name in ('echo', 'printf') and not any(VAR in w for w in src):
+            parts.append(' '.join(src[k + 1:]).replace(GLOB, ''))
+        elif name == 'cat' and k + 1 == len(src) and not src.piped and not src.unknown and src.stdin:
+            parts.extend(src.stdin)
+        else:
+            return None
+    return '\n'.join(parts) if parts else None
+
+
+ANSI_ESC = re.compile(r'\\(x[0-9a-fA-F]{1,2}|u[0-9a-fA-F]{1,4}|U[0-9a-fA-F]{1,8}|[0-7]{1,3}|c.|.)', re.S)
+ANSI_ONE = {'a': '\a', 'b': '\b', 'e': '\x1b', 'E': '\x1b', 'f': '\f', 'n': '\n', 'r': '\r', 't': '\t', 'v': '\v'}
+
+
+def ansi_c(body):
+    """The text of a $'...' word: its escapes decoded, VAR for one that cannot be known (\\cX, a code out of range)."""
+    def one(m):
+        e = m.group(1)
+        if e[0] in 'xuU' and len(e) > 1:
+            k = int(e[1:], 16)
+        elif e[0] in '01234567':
+            k = int(e, 8)
+        elif e[0] == 'c':
+            return VAR
+        else:
+            return ANSI_ONE.get(e, e)
+        return chr(k) if 0 < k <= 0x10FFFF else VAR
+    return ANSI_ESC.sub(one, body)
+
+
+def shell_commands(text, body=False, level=0):
+    """The simple commands in `text`, each a Cmd of words with quoting removed, as a shell would split them. A word
+    holds VAR where it expands something unknowable ($x, $(...)) and GLOB before a glob or brace character.
+    Redirect targets and stdin texts are kept on the Cmd, not in its words. With `body`, the text is an unquoted heredoc
+    body, and only the commands of its substitutions are returned. Linear in len(text) per heredoc level; raises Unsure
+    when it cannot be read."""
+    if level > NET_DEPTH:
+        raise Unsure('heredocs nested too deep')
+    over_budget()
+    cmds, stack, heredocs = [], [], []
+    st = {'words': Cmd(), 'word': [], 'has': False, 'redir': None, 'closer': None, 'arith': False, 'test': False,
+          'pat': None, 'nr': None}
+    mode, i, n, steps = 'hd' if body else 'top', 0, len(text), 0
+
+    def end_word():
+        if st['word'] or st['has']:
+            w, redir = ''.join(st['word']), st['redir']
+            if isinstance(redir, tuple):
+                if VAR in w or GLOB in w:
+                    raise Unsure('heredoc delimiter')
+                heredocs.append((w, redir[1], st['words'], st['has']))   # any quoting keeps the body literal
+            elif redir == 'here':
+                if VAR in w:
+                    st['words'].unknown = True
+                else:
+                    st['words'].stdin.append(w)
+            elif redir:
+                st['words'].redirects.append(w)
+            else:
+                words = st['words']
+                words.append(w)
+                nr = st['nr']   # where the first word that is not reserved is, so each check below is O(1)
+                if w.replace(GLOB, '') == '[[' and (nr is None or nr >= len(words) - 1):
+                    st['test'] = True   # && and || up to ]] belong to the test
+                elif w == ']]':
+                    st['test'] = False
+                elif w == 'esac' and st['pat'] == len(words) - 1:
+                    st['pat'] = None
+                elif w == 'in' and len(words) >= 3 and words[-3] == 'case' and (nr is None or nr >= len(words) - 3):
+                    st['pat'] = len(words)   # case patterns start here and run to )
+                if nr is None and w not in RESERVED:
+                    st['nr'] = len(words) - 1
+            st['redir'] = None
+        st['word'], st['has'] = [], False
+
+    def end_cmd():
+        end_word()
+        if st['test']:
+            raise Unsure('a [[ test with no ]]')
+        done = st['words']
+        done.arith = st['arith']
+        if done or done.redirects:
+            cmds.append(done)
+        st['words'], st['redir'], st['test'], st['nr'] = Cmd(), None, False, None
+        if st['pat'] is not None:
+            st['pat'] = 0
+        return done if done else None
+
+    def push(closer, back, subst, arith=False, start=-1, pair=False):
+        nonlocal st, mode
+        if len(stack) >= NET_FRAMES:
+            raise Unsure('nesting')
+        stack.append((st, back, subst))
+        # start: where the frame's text begins. pair: the second ( of (( or $((, which must close as ))
+        st, mode = {'words': Cmd(), 'word': [], 'has': False, 'redir': None, 'closer': closer, 'arith': arith,
+                    'test': False, 'pat': None, 'nr': None, 'start': start, 'pair': pair}, 'top'
+
+    def pop():
+        nonlocal st, mode
+        end_cmd()
+        st, mode, subst = stack.pop()
+        if subst:
+            st['word'].append(VAR)
+            st['has'] = True
+
+    def in_backticks():
+        return st['closer'] == '`' or any(f[0]['closer'] == '`' for f in stack)
+
+    def expands(k):
+        nx = text[k + 1:k + 2]
+        return bool(nx) and (nx.isalnum() or nx in '_{@*#?$!-')
+
+    while i < n:
+        steps += 1
+        if steps & 4095 == 0:
+            over_budget()
+        c = text[i]
+        if mode in ('dq', 'hd'):   # double quotes, or an unquoted heredoc body (where " is plain text)
+            if c == '"' and mode == 'dq':
+                mode, i = 'top', i + 1
+            elif c == '\\' and i + 1 < n:
+                nx = text[i + 1]
+                if nx == '`' and in_backticks():
+                    raise Unsure('an escaped backtick inside backticks')   # bash opens a nested substitution there
+                if nx in ('$`\\' if mode == 'hd' else '$`"\\'):
+                    st['word'].append(nx)
+                elif nx != '\n':
+                    st['word'].append('\\' + nx)
+                i += 2
+            elif c == '`':
+                push('`', mode, True)
+                i += 1
+            elif c == '$' and text[i + 1:i + 2] == '(':
+                arith = text[i + 2:i + 3] == '('
+                push(')', mode, True, arith, i + 2 if arith else -1)   # $(( is arithmetic
+                i += 2
+            elif c == '$' and expands(i):
+                st['word'].append(VAR)
+                i += 1
+            else:
+                st['word'].append(c)
+                i += 1
+            continue
+        m = PLAIN.match(text, i)
+        if m:
+            st['word'].append(m.group())
+            i = m.end()
+            continue
+        if st['arith'] and (c in '\'"\n' or text.startswith(('<<<', '<(', '>(', "$'", '$"'), i)):
+            raise Unsure('arithmetic that may be a command')   # bash runs $((...) ) as a command when it is not math
+        if st['test'] and text.startswith(('&&', '||'), i):
+            end_word()
+            st['words'].append(text[i:i + 2])
+            i += 2
+            continue
+        if st['pat'] is not None and c in '|()':   # a case pattern: its words are dropped at )
+            end_word()
+            if c == ')':
+                del st['words'][st['pat']:]
+                st['pat'] = None
+                end_cmd()
+            i += 1
+            continue
+        if c == '\\':
+            if text[i + 1:i + 2] == '`' and in_backticks():
+                raise Unsure('an escaped backtick inside backticks')   # bash opens a nested substitution there
+            if i + 1 < n and text[i + 1] != '\n':
+                st['word'].append(text[i + 1])
+                st['has'] = True
+            i += 2
+        elif c == "'":
+            j = text.find("'", i + 1)
+            if j < 0:
+                raise Unsure('quote')
+            st['word'].append(text[i + 1:j])
+            st['has'], i = True, j + 1
+        elif c == '"':
+            mode, st['has'], i = 'dq', True, i + 1
+        elif c == '$':
+            nx = text[i + 1:i + 2]
+            if nx == "'":
+                k = i + 2
+                while k < n and text[k] != "'":
+                    k += 2 if text[k] == '\\' else 1
+                if k >= n:
+                    raise Unsure('quote')
+                st['word'].append(ansi_c(text[i + 2:k]))
+                st['has'], i = True, k + 1
+            elif nx == '"':
+                mode, st['has'], i = 'dq', True, i + 2
+            elif nx == '(':
+                arith = text[i + 2:i + 3] == '('
+                push(')', 'top', True, arith, i + 2 if arith else -1)   # $(( is arithmetic
+                i += 2
+            else:
+                st['word'].append(VAR if expands(i) else '$')
+                i += 1
+        elif c == '`':
+            if st['closer'] == '`':
+                pop()
+            else:
+                push('`', 'top', True)
+            i += 1
+        elif c == '#' and not st['word'] and not st['has']:
+            j = text.find('\n', i)
+            i = n if j < 0 else j
+        elif c in ' \t\r':
+            end_word()
+            i += 1
+        elif c == '\n':
+            end_cmd()
+            i += 1
+            for delim, dash, owner, quoted in heredocs:   # the bodies start on the next line
+                lines = []
+                while True:
+                    if i >= n:
+                        raise Unsure('heredoc')
+                    j = text.find('\n', i)
+                    line, i = text[i:n if j < 0 else j], n if j < 0 else j + 1
+                    if (line.lstrip('\t') if dash else line) == delim:
+                        break
+                    lines.append(line)
+                owner.stdin.append('\n'.join(lines))
+                if not quoted:   # an unquoted body expands $(...) and `...`: those are commands
+                    cmds.extend(shell_commands('\n'.join(x.lstrip('\t') if dash else x for x in lines), True,
+                                               level + 1))
+            heredocs.clear()
+        elif c == ';' or text.startswith('||', i):
+            end_cmd()
+            if text.startswith((';;', ';&'), i):   # the end of a case branch: a pattern comes next
+                st['pat'] = 0
+                i += 3 if text.startswith(';;&', i) else 2
+            else:
+                i += 1 if c == ';' else 2
+        elif c == '|':   # a pipe: the next command reads this one's output
+            src = end_cmd()
+            i += 2 if text[i + 1:i + 2] == '&' else 1
+            st['words'].piped, st['words'].src = True, src
+        elif c == '&':
+            if text[i + 1:i + 2] == '>':
+                end_word()
+                i += 3 if text[i + 2:i + 3] == '>' else 2
+                st['redir'] = 'file'
+            else:
+                end_cmd()
+                i += 1
+        elif c in '<>':
+            if st['arith']:   # a shift or comparison inside (( )), not a redirect
+                st['word'].append(c)
+                i += 1
+                continue
+            if text[i + 1:i + 2] == '(':
+                push(')', 'top', True)
+                i += 2
+                continue
+            w, fd = ''.join(st['word']), None
+            if w.isdigit() and not st['has']:   # 2>file: the digits name a file descriptor
+                st['word'], fd = [], w
+            end_word()
+            if text.startswith('<<<', i):
+                i, st['redir'] = i + 3, 'here'
+            elif text.startswith('<<', i):
+                dash = text[i + 2:i + 3] == '-'
+                i, st['redir'] = i + 2 + dash, ('heredoc', dash)
+            else:
+                if c == '<' and fd in (None, '0'):
+                    st['words'].unknown = True   # stdin from a file or descriptor
+                j = i + 1
+                while j < n and j - i < 3 and text[j] in '<>&|':
+                    j += 1
+                i, st['redir'] = j, 'file'
+        elif c == '(':
+            end_cmd()
+            opener = not st['arith'] and text[i + 1:i + 2] == '('
+            push(')', 'top', False, st['arith'] or opener, i + 1 if opener else -1,   # (( is arithmetic
+                 st.get('start') == i)
+            i += 1
+        elif c == ')':
+            if st['closer'] == ')':
+                if st['pair'] and text[i + 1:i + 2] != ')':
+                    raise Unsure('arithmetic that closes as a command')   # bash runs $(($x y) ) as a command
+                pop()
+            else:
+                end_cmd()
+            i += 1
+        elif c == '{':
+            if not st['word'] and not st['has'] and (i + 1 >= n or text[i + 1] in ' \t\n;'):
+                st['word'].append('{')   # the reserved word, not a brace expansion
+            else:
+                st['word'].append(GLOB + '{')
+            i += 1
+        elif c in '*?[':
+            st['word'].append(GLOB + c)
+            i += 1
+        else:   # } and anything PLAIN left out
+            st['word'].append(c)
+            i += 1
+    if mode == 'dq' or stack:
+        raise Unsure('unbalanced')
+    if body:
+        return cmds   # the body's own text is stdin, not a command
+    end_cmd()
+    return cmds
+
+
+def local_host(value):
+    """Whether a URL, host or host:port names only this machine (localhost, 127.0.0.1 or ::1)."""
+    v = str(value).replace(GLOB, '').strip().lower()
+    if not v or VAR in v:
+        return False
+    if '://' in v:
+        v = v.split('://', 1)[1]
+    cut = min([k for k in (v.find('/'), v.find('?'), v.find('#')) if k >= 0] or [len(v)])
+    auth = v[:cut]
+    if '\\' in auth:
+        return False
+    auth = auth.rsplit('@', 1)[-1]
+    if auth.startswith('['):
+        end = auth.find(']')
+        if end < 0 or (auth[end + 1:] and not re.fullmatch(r':[0-9]{0,5}', auth[end + 1:])):
+            return False
+        host = auth[1:end]
+    elif auth.count(':') > 1:
+        host = auth
+    else:
+        host = auth.partition(':')[0]
+    return host in LOCAL
+
+
+def remote_urls(text):
+    return any(m.group(1).lower() != 'file' and not local_host(m.group()) for m in URL.finditer(text))
+
+
+def options(tool, args, spec):
+    """(targets, refused) for a network tool's arguments: the words that name where it connects, and whether it used
+    an option that is refused or sends it through a host that is not local."""
+    _, short, long_, refuse, hosts = spec
+    whole = tool in ('lynx', 'w3m', 'links', 'elinks')   # single-dash long options
+    targets, i, extra = [], 0, False
+
+    def value_ok(opt, value):
+        if opt in refuse:
+            return False
+        if opt in hosts:
+            return all(local_host(h.split(':', 1)[1] if tool in ('http', 'https', 'httpie', 'xh', 'xhs') and ':' in h
+                                  and '//' in h.split(':', 1)[1] else h) for h in value.split(','))
+        if opt == '--url':
+            if value.startswith('@'):
+                return False
+            targets.append(value)
+        if opt == '-o' and tool in ('ssh', 'scp', 'sftp') and SSH_OPTION.match(value):
+            return False
+        fwd = SSH_FORWARD.match(value) if opt == '-o' and tool in ('ssh', 'scp', 'sftp') else None
+        if fwd:   # -o LocalForward="8080 host:80" is -L; DynamicForward is -D, a proxy to anywhere
+            if fwd.group(1).lower() == 'dynamic':
+                return False
+            opt, value = '-L', re.sub(r'\s+', ':', fwd.group(2).strip())
+        if tool in ('ssh', 'scp', 'sftp') and opt in ('-L', '-R', '-W') and (fwd or tool == 'ssh'):   # [bind:]port:host:hostport, or host:port for -W
+            parts = FWD_PART.findall(value.replace(GLOB, ''))
+            if opt == '-W':
+                return len(parts) == 2 and local_host(parts[0])
+            if len(parts) == 2 and '/' in parts[1]:
+                return True   # forwards to a local socket file
+            return len(parts) >= 3 and local_host(parts[-2])
+        return True
+
+    while i < len(args):
+        a = args[i]
+        if extra:
+            targets.append(a)
+            i += 1
+            continue
+        if a == '--':
+            extra, i = True, i + 1
+            continue
+        if a.startswith('--'):
+            name, eq, value = a.partition('=')
+            if not eq and name in long_:
+                value, i = (args[i + 1] if i + 1 < len(args) else ''), i + 1
+            elif not eq and name in refuse:
+                return targets, True
+            if (eq or name in long_) and not value_ok(name, value):
+                return targets, True
+            i += 1
+            continue
+        if a.startswith('-') and len(a) > 1 and not (tool in ('http', 'https', 'httpie', 'xh', 'xhs') and a == '-'):
+            if whole:
+                if a.split('=', 1)[0] in ('-o', '-T', '-I', '-O'):
+                    i += 1
+                i += 1
+                continue
+            for k, ch in enumerate(a[1:]):
+                if ch in short:
+                    value = a[k + 2:]
+                    if not value:
+                        value, i = (args[i + 1] if i + 1 < len(args) else ''), i + 1
+                    if not value_ok('-' + ch, value):
+                        return targets, True
+                    break
+                if '-' + ch in refuse:
+                    return targets, True
+            i += 1
+            continue
+        targets.append(a)
+        extra = spec[0] == 'ssh'   # after ssh's host, every word is the remote command
+        i += 1
+    return targets, False
+
+
+def remote_form(a):
+    """Whether a scp or rsync argument names a remote side (host:path, [v6]:path or scheme://)."""
+    if '://' in a:
+        return True
+    colon = a.find(':')
+    return colon > 0 and '/' not in a[:colon]
+
+
+def tool_net(name, args, depth, raw):
+    """Whether this network tool call reaches a host other than this machine."""
+    spec = NET_TOOLS[name]
+    kind = spec[0]
+    if kind == 'socat':
+        for a in args:
+            if a.startswith('-') and a != '-':
+                continue
+            kind_, _, rest = a.partition(':')
+            t = kind_.split(',', 1)[0].lower()
+            if t in ('exec', 'system'):
+                if net_text(rest, depth + 1, raw):
+                    return True
+            elif 'listen' in t or 'recv' in t or t.endswith('-l'):
+                continue
+            elif SOCAT_NET.match(t):
+                if rest.startswith('['):
+                    end = rest.find(']')
+                    parts = [rest[:end + 1]] if end > 0 else ['']
+                else:
+                    parts = [p for p in re.split(r'[:,]', rest) if p and not p.isdigit() and '=' not in p]
+                if not parts or not all(local_host(p) for p in parts):
+                    return True
+        return False
+    targets, refused = options(name, args, spec)
+    if refused:
+        return True
+    if kind == 'url':
+        if not targets and args and all(a in ('--version', '--help', '-h', '-V') for a in args):
+            return False   # only prints its version or help
+        return not targets or not all(local_host(t) for t in targets)
+    if kind == 'httpie':
+        if targets and re.fullmatch(r'[A-Z]{3,10}', targets[0]):
+            targets = targets[1:]
+        if not targets:
+            return True
+        url = targets[0].replace(GLOB, '')
+        return not (re.match(r':(?:[0-9/]|$)', url) or local_host(url))
+    if kind == 'ssh':   # a local host's remote command runs here, so it is read as a command
+        if not targets:
+            return False
+        return not local_host(targets[0]) or (len(targets) > 1 and net_text(' '.join(targets[1:]), depth + 1, raw))
+    if kind == 'copy':
+        remotes = [t for t in targets if remote_form(t.replace(GLOB, ''))]
+        if remotes and any(a.split('=', 1)[0] in ('-e', '--rsh', '--rsync-path') or (a.startswith('-e') and name == 'rsync')
+                           for a in args):
+            return True
+        return not all(local_host(t) for t in remotes)
+    # host
+    hosts = [t.lstrip('@') for t in targets if not t.startswith('+') and not PORTS.fullmatch(t)]
+    return not all(local_host(h) for h in hosts)
+
+
+def code_net(text):
+    return bool(remote_urls(text) or NET_CODE.search(text))
+
+
+PY_RUNNERS = {'cprofile', 'profile', 'pdb', 'trace', 'runpy', 'timeit'}   # python modules that run other code
+
+
+def py_module(a, nxt):
+    """The module a python short-option cluster runs (-m x, -Im x, -Imx), or None."""
+    if not a.startswith('-') or a.startswith('--'):
+        return None
+    for p, ch in enumerate(a[1:]):
+        if ch in 'cXWQ':   # inline code, or an option whose value is the rest
+            return None
+        if ch == 'm':
+            return a[p + 2:] or nxt
+    return None
+
+
+def net_module(mod):
+    return bool(MODULE_NET.search(mod)) or mod.split('.')[0].lower() in NET_TOOLS
+
+
+def interp_net(name, args, cmd):
+    """An interpreter: refused when its arguments carry a remote URL, it loads a network module (-r, -M, -l), its
+    inline code opens the network, or the code it reads on stdin does. Stdin it cannot see raises Unsure."""
+    joined = ' '.join(args)
+    if remote_urls(joined):
+        return True
+    base = re.sub(r'[0-9.]+$', '', name)
+    code, value, module = INTERP_OPTS.get(base, ('ce', '', ''))
+    inline, k = False, 0
+    while k < len(args):
+        a = args[k]
+        if a == '-':
+            break
+        if a.startswith('--'):
+            opt, eq, val = a.partition('=')
+            if opt in ('--eval', '--print', '--command'):
+                inline = True
+            elif opt in ('--require', '--import', '--loader', '--experimental-loader'):
+                if not eq:
+                    val, k = (args[k + 1] if k + 1 < len(args) else ''), k + 1
+                if MODULE_NET.search(val):
+                    return True
+            k += 1
+            continue
+        if a.startswith('-') and len(a) > 1:
+            ch = a[1]
+            mod = py_module(a, args[k + 1] if k + 1 < len(args) else '') if base in ('python', 'pypy') else None
+            if mod is not None:   # runs a module (-m x, -Im x); its arguments were checked for URLs above
+                if net_module(mod):
+                    return True
+                if mod.split('.')[0].lower() in PY_RUNNERS:   # cProfile -m x, timeit "code": read what they run
+                    for j in range(k + 1, len(args)):
+                        inner = py_module(args[j], args[j + 1] if j + 1 < len(args) else '')
+                        if inner is not None and net_module(inner):
+                            return True
+                    return code_net(joined)
+                return inline and code_net(joined)
+            if ch in module or ch in value:
+                val = a[2:]
+                if not val:
+                    val, k = (args[k + 1] if k + 1 < len(args) else ''), k + 1
+                if ch in module and MODULE_NET.search(val):
+                    return True
+            elif ch in code or a[-1] in code:
+                if base in ('python', 'pypy'):
+                    return code_net(joined)   # the words after -c are the code's own arguments
+                inline = True
+                if a[-1] in code:
+                    k += 1   # the next word is the code
+            k += 1
+            continue
+        if base in ('deno', 'bun') and a == 'eval':
+            return code_net(joined)
+        return inline and code_net(joined)   # a script file, or the inline code's arguments
+    if inline:
+        return code_net(joined)
+    text = stdin_text(cmd)
+    if text is None:
+        raise Unsure('an interpreter reading code from stdin it cannot see')
+    return code_net(text)
+
+
+def after_wrapper(name, words, i):
+    """Where the command a wrapper runs starts: an index, a string to read as a command (env -S), or None."""
+    short, long_ = WRAPPERS[name]
+    duration = name in ('timeout', 'gtimeout', 'flock', 'script')   # a duration or lock file comes first
+    # a package runner's unknown option may take the next word as its value, so that word and the one after are
+    # both tried as the command: a list of indexes is returned
+    runner, unknown, tries = name in RUNNER_KEYS, False, []
+    while i < len(words):
+        w = words[i]
+        if w == '--':
+            return tries + [i + 1] if tries else i + 1
+        if name in ('command', 'builtin') and w in ('-v', '-V'):
+            return None   # only looks the name up
+        if name == 'env' and (w.startswith('-S') or w.startswith('--split-string')):
+            first = w[2:] if w.startswith('-S') else w.partition('=')[2]
+            rest = words[i + 1:] if first else words[i + 2:]
+            return ' '.join(([first] if first else words[i + 1:i + 2]) + rest)
+        if w.partition('=')[0] in STRING_OPTS.get(name, ()):
+            return w.partition('=')[2] if '=' in w else ' '.join(words[i + 1:])
+        if w.startswith('--'):
+            unknown = unknown or (runner and '=' not in w and w not in long_)
+            i += 2 if ('=' not in w and w in long_) else 1
+            continue
+        if w.startswith('-') and len(w) > 1:
+            if name == 'arch':
+                i += 2 if w in ('-arch', '-e', '-d') else 1
+                continue
+            step = 1
+            for k, ch in enumerate(w[1:]):
+                if ch in short:
+                    step = 1 if k + 2 < len(w) else 2
+                    break
+            unknown = unknown or (runner and step == 1 and not any(ch in short for ch in w[1:]))
+            i += step
+            continue
+        if duration:
+            duration, i = False, i + 1
+            continue
+        if unknown:   # this word may be the option's value: try it, and go on reading options after it
+            if len(tries) >= 16:
+                raise Unsure('too many unknown package runner options')
+            tries.append(i)
+            unknown, i = False, i + 1
+            continue
+        return tries + [i] if tries else i
+    return tries or None
+
+
+def check_words(words, depth, raw, start=0):
+    """Whether one simple command opens the network, judged by its word in command position (from words[start])."""
+    if depth > NET_DEPTH:
+        raise Unsure('nested too deep')
+    over_budget()
+    i = start
+    while i < len(words):
+        w = words[i]
+        if ASSIGN.match(w) or w in RESERVED:
+            i += 1
+            continue
+        if w == 'function':   # function NAME { ... }: the body's commands follow
+            i += 2
+            continue
+        if w.replace(GLOB, '') in ('[', '[['):
+            return False   # the test command runs nothing; substitutions inside it are commands of their own
+        if VAR in w or GLOB in w:
+            if getattr(words, 'arith', False) and (ARITH_OP.fullmatch(w.replace(GLOB, '')) or   # * after a ( ) group
+                                                   all(ARITH_OP.fullmatch(x.replace(GLOB, '')) for x in words[i + 1::2])):
+                return False   # $(( $(wc -l < f) + 1 )): operands and operators, not a command
+            raise Unsure('the command word is a variable, a substitution or a glob')
+        name = w.rsplit('/', 1)[-1].lower()
+        if name.startswith('=') and len(name) > 1:
+            name = name[1:]   # zsh: =curl is the path of curl
+        if name in RUNNERS:   # uv run, pnpm dlx and the like, after any global options
+            subs, valued = RUNNERS[name]
+            j = i + 1
+            while j < len(words) and words[j].startswith('-') and words[j] != '--':
+                j += 2 if words[j] in valued else 1
+            for k in ((j, j + 1) if j > i + 1 else (j,)):   # an unknown option may have taken a value
+                two = ' '.join(words[k:k + 2])
+                if two in subs or (k < len(words) and words[k] in subs):
+                    name, i = (subs[two], k + 1) if two in subs else (subs[words[k]], k)
+                    break
+                if k < len(words) and any(s.startswith(words[k] + ' ') for s in subs):   # uv tool -q run
+                    m = k + 1
+                    while m < len(words) and words[m].startswith('-') and words[m] != '--':
+                        m += 2 if words[m] in valued else 1
+                    if m < len(words) and words[k] + ' ' + words[m] in subs:
+                        name, i = subs[words[k] + ' ' + words[m]], m
+                        break
+        if name in WRAPPERS:
+            nxt = after_wrapper(name, words, i + 1)
+            if isinstance(nxt, list):   # a package runner's unknown options: each place the command may start
+                return any(check_words(words, depth + 1, raw, j) for j in nxt)
+            if name == 'parallel' and any(a.split('=', 1)[0] in ('--sshlogin', '--slf', '--sshloginfile')
+                                          or a.startswith('-S')
+                                          for a in words[i + 1:nxt if isinstance(nxt, int) else len(words)]):
+                return True   # runs its jobs on other hosts
+            if isinstance(nxt, str):
+                return net_text(nxt, depth + 1, raw)
+            if nxt is None:
+                return False
+            if name in JOINED:
+                return net_text(' '.join(words[nxt:]), depth + 1, raw)
+            i = nxt
+            continue
+        args = words[i + 1:]
+        if name in SHELLS:
+            has_c, k, stdin = False, 0, False
+            while k < len(args):
+                a = args[k]
+                if a == '--':
+                    k += 1
+                    break
+                if a.startswith('--'):
+                    k += 2 if a in ('--rcfile', '--init-file') else 1
+                    continue
+                if a[:1] in '-+' and len(a) > 1:
+                    has_c = has_c or 'c' in a[1:]
+                    if 's' in a[1:] and not has_c:
+                        stdin = True   # the script comes from stdin
+                        break
+                    k += 2 if ('o' in a[1:] or 'O' in a[1:]) else 1
+                    continue
+                break
+            if stdin or k >= len(args) or args[k] == '-':   # no script: it is read from stdin
+                raise Unsure('a shell reading its script from stdin')
+            return net_text(args[k], depth + 1, raw) if has_c else False
+        if name == 'eval':
+            return net_text(' '.join(args), depth + 1, raw)
+        if name == 'su':
+            for k, a in enumerate(args):
+                if a in ('-c', '--command') and k + 1 < len(args):
+                    return net_text(args[k + 1], depth + 1, raw)
+                if a.startswith('--command='):
+                    return net_text(a.partition('=')[2], depth + 1, raw)
+            return False
+        if name == 'find':
+            seg = None
+            for a in args:
+                if seg is None:
+                    if a in ('-exec', '-execdir', '-ok', '-okdir'):
+                        seg = []
+                elif a in (';', '+'):
+                    if check_words(seg, depth + 1, raw):
+                        return True
+                    seg = None
+                else:
+                    seg.append(a)
+            return bool(seg) and check_words(seg, depth + 1, raw)
+        if INTERP.fullmatch(name):
+            return interp_net(name, args, words)
+        if name in NET_TOOLS:
+            return tool_net(name, args, depth, raw)
+        if name == 'openssl' and args[:1] in (['s_client'], ['s_time']):
+            hosts = [args[k + 1] for k, a in enumerate(args[:-1]) if a in ('-connect', '-proxy')]
+            return not hosts or not all(local_host(h) for h in hosts)
+        return False
+    return False
+
+
+def net_text(text, depth, raw):
+    """Whether shell text opens the network. Raises Unsure when it cannot be read."""
+    if depth > NET_DEPTH:
+        raise Unsure('nested too deep')
+    if len(text) > NET_CAP:
+        raise Unsure('longer than NET_CAP')
+    if any(not local_host(m.group(1)) for m in DEV_NET.finditer(text)):
+        return True   # bash's /dev/tcp/HOST/PORT and /dev/udp/HOST/PORT
+    for words in shell_commands(text):
+        for t in words.redirects:   # the same, written with quotes, backslashes or $'...' escapes
+            m = DEV_NET.match(t.replace(GLOB, ''))
+            if m and not local_host(m.group(1)):
+                return True
+            if t.startswith('/dev/') and VAR in t:
+                raise Unsure('a /dev redirect target built from a variable')
+        for w in words:
+            if PROXY.match(w) and w.partition('=')[2] and not local_host(w.partition('=')[2]):
+                return True   # http_proxy=... sends even a local call through another host
+        if check_words(words, depth, raw):
+            return True
+    return False
+
+
+def orchestrator_net(command):
+    """The reason to refuse an orchestrator's Bash command because it opens the network, or None."""
+    text = str(command or '')
+    NET_DEADLINE[0] = time.monotonic() + NET_BUDGET
+    try:
+        return NET_REASON if net_text(text, 0, text) else None
+    except Unsure as e:
+        return NET_UNREAD.format(e)
+    finally:
+        NET_DEADLINE[0] = float('inf')
+
+
 def decide(hook):
     if hook.get('hook_event_name') == 'UserPromptSubmit':
         sys.path.insert(0, HERE)
@@ -390,6 +1340,14 @@ def decide(hook):
         return deny('Refused: this could set the hands on/off level, which only the user does, by typing /handsoff or '
                     '/handson. A command that runs the harness router with piped or redirected input counts too: run it '
                     'without the pipe or redirect, or ask the user.')
+    orchestrator = str(hook.get('agent_type') or '').strip().lower() == 'orchestrator'
+    if tool == 'Bash' and orchestrator:   # rule 10; an error here refuses, never allows
+        try:
+            reason = orchestrator_net(args.get('command'))
+        except Exception:
+            reason = NET_UNREAD.format('the check failed')
+        if reason:
+            return deny(reason)
     held = not hook.get('agent_id') and tool in ('Agent', 'Task', 'Workflow') and hold_words()
     if held:
         # a subagent's spawn is not refused here: pause.py holds it like any other tool call
@@ -408,6 +1366,9 @@ def decide(hook):
                         'and put no private file content in its brief.')
         if tool in ('Agent', 'Task') and args.get('subagent_type') != 'web-researcher':
             return deny('This queued job is read-only. The only agent it may start is `web-researcher`.')
+    if (tool in ('Agent', 'Task') and str(args.get('subagent_type')).strip().lower() == 'web-fetch'
+            and (not hook.get('agent_id') or orchestrator)):   # rule 11, even under /quick
+        return deny(WEB_FETCH_REASON)
     if not hook.get('agent_id') and os.path.exists(quick_mark(hook)):
         if tool in ('Agent', 'Task', 'Workflow') and not str(args.get('description')).startswith('Save:'):
             return deny('The user asked for quick (/quick or "quick question"): do this yourself, without subagents. Your tool limit is off for this prompt.')
