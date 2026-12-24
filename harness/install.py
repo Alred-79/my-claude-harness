@@ -232,7 +232,7 @@ class Install:
                                {'matcher': 'Bash', 'hooks': [push]},
                                {'matcher': '*', 'hooks': [hold]}],
                 'PostToolUse': [{'matcher': '*', 'hooks': [guard, autosave]}],
-                'UserPromptSubmit': [{'hooks': [route]}],
+                'UserPromptSubmit': [{'hooks': [route, autosave]}],
                 'SessionStart': [{'hooks': [context]}, {'hooks': [project]}, {'hooks': [waiting]}],
                 # `/compact yes` saves first, so a crash or timeout there blocks it; automatic compaction never waits
                 'PreCompact': [{'matcher': 'manual', 'hooks': [{**project, 'timeout': 120, 'onFailure': 'block'}]},

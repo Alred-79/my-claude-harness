@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
-"""PostToolUse and Stop hook: have the main chat save before it is compacted.
+"""UserPromptSubmit, PostToolUse and Stop hook: have the main chat save before it is compacted.
 
-At ASK tokens it asks the main chat to run the `save` skill, and from REMIND it asks again for anything the user wrote
-since the list of the last save that went through was made. It never holds a compaction up. Below ASK nothing happens,
-so a chat compacted after a long break at a smaller size is not touched.
+From ASK tokens every prompt carries a reminder to run the `save` skill, until the chat compacts. A turn that passes
+ASK with no prompt is reminded once, at a tool call or its end, if the user wrote anything since the list of the last
+save that went through was made. It never holds a compaction up. Below ASK nothing happens, so a chat compacted after
+a long break at a smaller size is not touched.
 The size is the token usage of the last reply in the transcript; it leaves out the tool result that came after it.
 Fails open: on any error it does nothing.
 """
@@ -12,11 +13,10 @@ import json, os, re, sys
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import project, wrapup
 
-ASK, REMIND = 350_000, 390_000  # tokens; install.py sets the window so that compaction comes at about 400,000
+ASK = 350_000  # tokens; install.py sets the window so that compaction comes at about 400,000
 USAGE = ('input_tokens', 'cache_read_input_tokens', 'cache_creation_input_tokens', 'output_tokens')
-NOW = ('Run the `save` skill now for what was settled, reversed, parked or ruled out, and for work in progress, that is '
-       'not in docs/ yet. If its list is already waiting for an answer, show that one again instead; if one is being '
-       'prepared, carry on. If nothing is missing, carry on and do not mention this.')
+NOW = ('Run the `save` skill now for anything settled or in progress that is not in docs/. If its list is already waiting '
+       'for an answer, show that one again. If one is being prepared or nothing is missing, carry on without mentioning this.')
 
 
 def last_reply(path):
@@ -71,20 +71,12 @@ def decide(hook, env=os.environ):
         if os.path.exists(path):
             os.remove(path)  # compacted since: start over
         return None
-    try:
-        with open(path) as f:
-            state = json.load(f)
-    except (OSError, ValueError):
-        state = {}
-    level = REMIND if tokens >= REMIND else ASK
-    if state.get('level') == ASK == level:
-        return None  # asked already; skip reading the whole transcript at every step
-    wrote = unsaved(hook['transcript_path'], project.saved_at(hook['session_id']))
-    if wrote is None or (state.get('level') == level and state.get('about') == wrote):
-        return None
+    if event != 'UserPromptSubmit':
+        # the mark says this chat was reminded already; skip reading the whole transcript at every step
+        if os.path.exists(path) or unsaved(hook['transcript_path'], project.saved_at(hook['session_id'])) is None:
+            return None
     os.makedirs(wrapup.STATE, exist_ok=True)
-    with open(path, 'w') as f:
-        json.dump({'level': level, 'about': wrote}, f)
+    open(path, 'w').close()
     text = f'This chat is at about {tokens // 1000},000 tokens and is compacted at about 400,000. ' + NOW
     if event == 'Stop':
         return {'decision': 'block', 'reason': text}

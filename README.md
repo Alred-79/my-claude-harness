@@ -29,7 +29,7 @@ What you agreed in a chat can get lost when the chat compacts or ends. The save'
 | `2 yes, drop 6, explain 1` | You answer item by item |
 | `/compact yes` | The list you were shown is saved, then the chat compacts |
 
-Compaction is when Claude Code summarises a long chat to free space. A hook (a script Claude Code runs at set moments) asks for a save at 350,000 tokens. From 390,000 it asks again after each new message of yours. It asks only when you have written something since the last saved list was made. The reminder never holds compaction up. It only fires on a model whose context window can pass 350,000 tokens. The harness sets the main chat's `autoCompactWindow` to 433,000. On a smaller model type `/save` yourself.
+Compaction is when Claude Code summarises a long chat to free space. A hook (a script Claude Code runs at set moments) reminds the chat to save with every message you send from 350,000 tokens until it compacts. If a single turn passes that size it asks once during the turn, and only when you have written something since the last saved list was made. The reminder never holds compaction up. It only fires on a model whose context window can pass 350,000 tokens. The harness sets the main chat's `autoCompactWindow` to 433,000. On a smaller model type `/save` yourself.
 
 A save writes into the project's `docs/` folder and makes a local git commit of its own files. It never pushes. During a merge, rebase, cherry-pick or revert, or with no branch checked out, nothing is saved and you are told why. Outside git, and for files git ignores, it saves without a commit.
 

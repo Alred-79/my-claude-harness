@@ -509,28 +509,48 @@ class Autosave(unittest.TestCase):
         hook = dict(hook_event_name=event, session_id=self.sid, transcript_path=self.path, **more)
         return bool(autosave.decide(hook, env or {}))
 
-    def test_nothing_happens_below_the_first_threshold(self):
-        self.reply(349_000)
-        self.assertEqual([self.asks(), self.asks('Stop')], [False] * 2)
+    def prompt(self, env=None, **more):
+        return self.asks('UserPromptSubmit', env, **more)
 
-    def test_it_asks_once_at_each_threshold(self):
+    def test_nothing_happens_below_350k(self):
+        self.reply(349_999)
+        self.assertEqual([self.prompt(), self.asks(), self.asks('Stop')], [False] * 3)
+
+    def test_the_prompt_reminder_starts_at_350k(self):
+        self.reply(350_000)
+        out = autosave.decide(dict(hook_event_name='UserPromptSubmit', session_id=self.sid, transcript_path=self.path), {})
+        self.assertEqual(out['hookSpecificOutput']['hookEventName'], 'UserPromptSubmit')
+        self.assertIn('Run the `save` skill now', out['hookSpecificOutput']['additionalContext'])
+
+    def test_every_prompt_past_350k_is_reminded(self):
+        seen = []
+        for tokens in (351_000, 360_000, 395_000):
+            self.reply(tokens)
+            seen.append(self.prompt())
+        self.save(time.time(), done=True)
+        self.assertEqual(seen + [self.prompt()], [True] * 4)
+
+    def test_tool_calls_and_stops_do_not_repeat_it(self):
         self.reply(351_000)
         self.assertEqual([self.asks(), self.asks(), self.asks('Stop')], [True, False, False])
         self.reply(391_000)
-        self.assertEqual([self.asks('Stop'), self.asks()], [True, False])
+        self.assertEqual([self.asks(), self.asks('Stop')], [False] * 2)
 
-    def test_the_reminder_needs_something_new(self):
+    def test_after_a_prompt_reminder_the_turn_is_not_reminded_again(self):
+        self.reply(351_000)
+        self.assertEqual([self.prompt(), self.asks(), self.asks('Stop')], [True, False, False])
+
+    def test_a_long_turn_that_passes_350k_is_reminded_only_for_something_new(self):
         self.reply(391_000), self.save(1_000, done=True)
         self.add(type='user', timestamp='1970-01-01T00:10:00.000Z', message={'content': 'use SQLite'})
         self.assertFalse(self.asks())
         self.add(type='user', timestamp='1970-01-01T00:20:00.000Z', message={'content': 'drop the CSV export'})
-        self.reply(392_000)
         self.assertEqual([self.asks(), self.asks()], [True, False])
 
     def test_a_save_counts_only_once_it_was_applied(self):
         def text(tokens):
             self.reply(tokens)
-            return autosave.decide(dict(hook_event_name='Stop', session_id=self.sid, transcript_path=self.path), {})['reason']
+            return autosave.decide(dict(hook_event_name='UserPromptSubmit', session_id=self.sid, transcript_path=self.path), {})['hookSpecificOutput']['additionalContext']
         self.reply(351_000, {'type': 'tool_use', 'id': 'toolu_1', 'name': 'Agent', 'input': {'description': 'Save: SQLite'}})
         self.save(None)
         self.assertIn('Run the `save` skill now', text(351_000))  # sent, but nothing is saved by that
@@ -542,14 +562,15 @@ class Autosave(unittest.TestCase):
 
     def test_a_compaction_starts_it_over(self):
         self.reply(391_000), self.asks(), self.add(type='system', subtype='compact_boundary')
-        self.assertFalse(self.asks())
+        self.assertEqual([self.prompt(), self.asks()], [False] * 2)
         self.reply(351_000)
         self.assertTrue(self.asks())
 
     def test_it_leaves_workers_and_queued_runs_alone(self):
         self.reply(395_000)
-        self.assertFalse(self.asks(agent_id='w1'))
-        self.assertFalse(self.asks(env={'CLAUDE_UNATTENDED': '1'}))
+        for event in ('UserPromptSubmit', 'PostToolUse', 'Stop'):
+            self.assertFalse(self.asks(event, agent_id='w1'), event)
+            self.assertFalse(self.asks(event, env={'CLAUDE_UNATTENDED': '1'}), event)
 
 
 class Route(unittest.TestCase):
@@ -6133,6 +6154,7 @@ class Installer(unittest.TestCase):
         for event in ('SubagentStart', 'SubagentStop'):
             self.assertIn('route.py', json.dumps(hooks[event]), event)
         self.assertIn('route.py', json.dumps(hooks['UserPromptSubmit']))  # /quick
+        self.assertIn('autosave.py', json.dumps(hooks['UserPromptSubmit']))  # a save reminder at every prompt
         for event in ('PostToolUse', 'Stop'):
             self.assertIn('autosave.py', json.dumps(hooks[event]), event)
 
