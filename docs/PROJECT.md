@@ -6,26 +6,26 @@ What is true now; anything reversed is taken out.
 - The harness is installed in ~/.claude from main. Backups: ~/.claude/backups/pre-install-2026-12-22/ and -22b/. (2026-12-22)
 - Use the harness on real work for about a week, then cut what went unused. Not: cutting most parts now; a $100-250 comparison with stock Claude Code first. (assumed, 2026-12-20)
 - `/save` shows a numbered list first (`yes` takes the recommended options; `/compact yes` saves then compacts). Specs are numbered R1..Rn and built only when Agreed; save turns end without a wrap-up. Details: specs/save-and-specs.md. (agreed, 2026-12-20)
-- No spec-driven tool is adopted (OpenSpec, Spec Kit, BMAD, Kiro, Tessl, GSD, cc-sdd). Why: "none of them seem anything worth to take from". (you, 2026-12-20)
+- No spec-driven tool is adopted (OpenSpec, Spec Kit, BMAD, Kiro, Tessl, GSD, cc-sdd). Why: none of them seem anything worth to take from. (you, 2026-12-20)
 - `/think` stays the single-review version. Not: a looping version, which took over 40 minutes and bloated the answer. (you, 2026-12-19)
 - Notes layout: PROJECT.md, STATE.md, specs/, plans/, notes/; the old decisions/, ideas/ and HISTORY.md still work. Details: specs/save-and-specs.md. (agreed, 2026-12-20)
 - Give a rough cost and get a yes before big batches of agents, evals or test runs. (you, 2026-12-20)
 - Speed rules for workers and orchestrators: specs/checking-and-cost-rules.md. (agreed, 2026-12-20)
 - Usage hold at 95% and the subagent handoff hook: [notes](notes/queue-and-limits.md)
 - Cheap read-only checks that answer the user's question are commissioned without asking; edits, bigger spending and anything outward still ask. Details: specs/commission-lookups.md. (you, 2026-12-21)
-- README leads with save, subagent context limits, the burst guard and how memory is stored. Details: [notes](notes/harness-rules.md). (you, 2026-12-23)
 - Project renamed "My Claude Harness", GitHub repo my-claude-harness; the local folder and the installer's CLAUDE.md BEGIN marker keep the old name. (you, 2026-12-23)
-- Public history is pushed as is, two private artifact ids included. Not: a rewrite. (you, 2026-12-21)
 - Retries: the same step may be tried 3 times without asking; ask before the 4th. Auth and missing tools still stop at once. (you, 2026-12-23)
 - Save tidies up: on a yes, docs/work/removed/ entries over 30 days old are deleted and named in the save list. Details: specs/save-cleanup.md. (you, 2026-12-21)
-- Phone notifications use Claude Code's Remote Control pushes (/remote-control and the two push settings in /config); nothing built. (you, 2026-12-21)
 - Not doing a separate repo copy per chat: too much data. (you, 2026-12-21)
 - Not doing a README vs code drift test, spec progress lines in /agentview, phone pings as a harness feature, or spend per spec. (you, 2026-12-21)
-- Wrap-ups appear only while work runs or just finished, show only what changed, have no empty sections and follow the writing rules; the `Usage:` line stays as written. (you, 2026-12-22)
-- Approvals: a yes stands until that exact step succeeds; installs and pushes stay out of save lists. Why: the user had to approve the same things repeatedly. Details: [notes](notes/harness-rules.md). (you, 2026-12-22)
-- Harness rules for checking, workers, skills and cleanup: [notes](notes/harness-rules.md)
+- Harness rules for checking, workers, skills, cleanup, README, history, wrap-ups, phone and approvals: [notes](notes/harness-rules.md)
 - AgentView, /pause and /quick: [AgentView spec](specs/agentview.md), [pause spec](specs/pause.md), [notes](notes/harness-rules.md)
 - Web research, queue jobs and the 90% wake-up: [notes](notes/queue-and-limits.md)
+- Live memory is live tracking plus a curator, with `/save` as the review queue. Unanswered items hold as `assumed`. Not: live tracking only or the full memory system. [Spec](specs/live-memory.md). (you, 2026-12-23)
+- Changing once live memory is built, clear decisions are written by a curator without a yes and two chats' notes merge by decision id. Until then /save works as before. Before this, nothing was settled without a list and a yes and notes were never merged, after a merge took about 1,000 lines and still half merged. (you, 2026-12-24)
+- Save reminders come at every prompt from 350,000 tokens until compaction. Was: at 350,000 and 390,000. (you, 2026-12-24)
+- Not doing Rattle: Linux only, so it cannot host the hooks or speed agents up. (assumed, 2026-12-24)
+- Not doing a changelog or README published from decisions: a separate feature, not memory. (2026-12-24)
 - No graph memory for now: Graphiti, Cognee, Mem0 and an ontology skill rejected. Why: thin evidence; they would add a second source of truth. Use Obsidian as an optional viewer of docs/ and the memory folders, plus the save's note checks. Report kept outside the repo (research/knowledge-graph-harness-2026-12-21/REPORT.md). (agreed, 2026-12-21)
 
 ## Features
@@ -41,6 +41,6 @@ Not agreed work. Do not build or design for these.
 - /pause leftovers: zero-width space before /unpause; pipes via env, xargs or a quoted claude; pause.py --unpause in unattended runs. Parked 2026-12-22. Revisit if one bites.
 - Cold-start check: a fresh agent reads only PROJECT.md and STATE.md and says where things stand, what is next and what is open. Parked 2026-12-20: try once in the trial week; icm-architect not adopted (unproven, second notes layout). Revisit after the trial week.
 - Search inside one worker (qmd), only after a folder passes about 100 files. Parked 2026-12-21: not needed yet. Revisit if graph memory is wanted and this is not enough, or stronger evidence appears.
-- Rattle (github.com/anthropics/rattle): skipped 2026-12-21. Linux-only proof-carrying code language; can't host the hooks or speed agents up. Revisit if it gains macOS support and a scripting use.
 - Wrap-up edges: timer wake-ups aren't seen as turn starts; a resumed agent's "delivered" notice would be skipped; live Stop payload unseen. Parked 2026-12-22. Revisit if a wrap-up misfires.
 - Save edges: /save waiting on a running orchestrator gives no notice; one starting between list and yes forces a new list. Parked 2026-12-22. Revisit if either bites.
+- Six gaps to a software factory, which are issue intake, an unattended queue to PR loop, sandboxed runs, CI with hidden tests, ship and monitor, metrics. Parked 2026-12-24. Revisit if the harness should run unattended end to end.
