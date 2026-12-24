@@ -2,23 +2,24 @@
 
 What is true now; anything reversed is taken out.
 
+Always ask me about:
+
 ## Decisions
+- Hands on is every chat's default. `/handsoff` lets real forks go ahead on the recommendation, marked assumed, and `/handson` returns. An always surface list still asks at every level, plus the project's own line. Details are in docs/HARNESS.md. (you, 2026-12-24)
 - The harness is installed in ~/.claude from main. Backups: ~/.claude/backups/pre-install-2026-12-22/ and -22b/. (2026-12-22)
 - Use the harness on real work for about a week, then cut what went unused. Not: cutting most parts now; a $100-250 comparison with stock Claude Code first. (assumed, 2026-12-20)
 - `/save` shows a numbered list first (`yes` takes the recommended options; `/compact yes` saves then compacts). Specs are numbered R1..Rn and built only when Agreed; save turns end without a wrap-up. Details: specs/save-and-specs.md. (agreed, 2026-12-20)
 - No spec-driven tool is adopted (OpenSpec, Spec Kit, BMAD, Kiro, Tessl, GSD, cc-sdd). Why: none of them seem anything worth to take from. (you, 2026-12-20)
-- `/think` stays the single-review version. Not: a looping version, which took over 40 minutes and bloated the answer. (you, 2026-12-19)
 - Notes layout: PROJECT.md, STATE.md, specs/, plans/, notes/; the old decisions/, ideas/ and HISTORY.md still work. Details: specs/save-and-specs.md. (agreed, 2026-12-20)
 - Give a rough cost and get a yes before big batches of agents, evals or test runs. (you, 2026-12-20)
 - Speed rules for workers and orchestrators: specs/checking-and-cost-rules.md. (agreed, 2026-12-20)
 - Usage hold at 95% and the subagent handoff hook: [notes](notes/queue-and-limits.md)
 - Cheap read-only checks that answer the user's question are commissioned without asking; edits, bigger spending and anything outward still ask. Details: specs/commission-lookups.md. (you, 2026-12-21)
-- Project renamed "My Claude Harness", GitHub repo my-claude-harness; the local folder and the installer's CLAUDE.md BEGIN marker keep the old name. (you, 2026-12-23)
 - Retries: the same step may be tried 3 times without asking; ask before the 4th. Auth and missing tools still stop at once. (you, 2026-12-23)
 - Save tidies up: on a yes, docs/work/removed/ entries over 30 days old are deleted and named in the save list. Details: specs/save-cleanup.md. (you, 2026-12-21)
 - Not doing a separate repo copy per chat: too much data. (you, 2026-12-21)
 - Not doing a README vs code drift test, spec progress lines in /agentview, phone pings as a harness feature, or spend per spec. (you, 2026-12-21)
-- Harness rules for checking, workers, skills, cleanup, README, history, wrap-ups, phone and approvals: [notes](notes/harness-rules.md)
+- Harness rules for checking, workers, skills, cleanup, README, history, wrap-ups, phone, approvals, /think and the rename: [notes](notes/harness-rules.md)
 - AgentView, /pause and /quick: [AgentView spec](specs/agentview.md), [pause spec](specs/pause.md), [notes](notes/harness-rules.md)
 - Web research, queue jobs and the 90% wake-up: [notes](notes/queue-and-limits.md)
 - Live memory is live tracking plus a curator, with `/save` as the review queue. Unanswered items hold as `assumed`. Not: live tracking only or the full memory system. [Spec](specs/live-memory.md). (you, 2026-12-23)

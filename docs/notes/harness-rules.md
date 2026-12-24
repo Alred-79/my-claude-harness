@@ -29,3 +29,7 @@ Decision lines moved out of PROJECT.md.
 - Wrap-ups appear only while work runs or just finished, show only what changed, have no empty sections and follow the writing rules; the `Usage:` line stays as written. (you, 2026-12-22)
 - Phone notifications use Claude Code's Remote Control pushes (/remote-control and the two push settings in /config); nothing built. (you, 2026-12-21)
 - Approvals: a yes stands until that exact step succeeds; installs and pushes stay out of save lists. Why: the user had to approve the same things repeatedly. Details: [notes](../notes/harness-rules.md). (you, 2026-12-22)
+- `/think` stays the single-review version. Not: a looping version, which took over 40 minutes and bloated the answer. (you, 2026-12-19)
+- Project renamed "My Claude Harness", GitHub repo my-claude-harness; the local folder and the installer's CLAUDE.md BEGIN marker keep the old name. (you, 2026-12-23)
+- The hands level reaches subagents by a hook line at start and after compaction, so only new agents get it and running ones get a SendMessage. Agents cannot set the level. (assumed, 2026-12-24)
+- The project's always ask line is passed on only for trusted projects. Assumed choices go to the save worker for review at `/save`. (assumed, 2026-12-24)

@@ -3,7 +3,7 @@
 Where the work stands; finished work is taken out.
 
 ## Progress
-- specs/save-and-specs.md: R2 reopened (save cleanup), R1 R3-R6 checked (2026-12-21 23:07)
+- specs/save-and-specs.md: R5 reopened (live memory changes reminders), R2 reopened (save cleanup), R1 R3 R4 R6 checked (2026-12-24 03:46)
 - specs/save-cleanup.md: R1-R5 built, fixing review findings (2026-12-21 23:07)
 - specs/commission-lookups.md: R1-R3 built and checked (2026-12-21 22:15)
 - specs/handoff-hook.md: R1-R6 built and checked (2026-12-21 22:15)
