@@ -1,11 +1,13 @@
 #!/usr/bin/env python3
-"""/agentview: one small screen of every running agent in every chat. A script: it makes no model call and changes nothing.
+"""/agentview: one small screen of every running agent in every chat, the last day's orchestrator tasks and where running
+ones overlap. A script: it makes no model call and changes nothing.
 
 It reads the router's spawn logs (state/spawns-*.json) and the agents' own transcripts (projects/*/<chat>/subagents/),
 prints the usage line, a warning only for what looks wrong (idle, blocked, going in circles, no real work), one row per
-agent with its estimated finish, and at most three suggestions on what to cut or run on a cheaper model.
+agent with its estimated finish, and at most three suggestions on what to cut or run on a cheaper model. Then Tasks (one
+row per orchestrator of the last 24 hours) and Overlaps (from their plans, docs/STATE.md and git status).
 Rules and accepted gaps: docs/specs/agentview.md."""
-import collections, glob, hashlib, json, os, re, shlex, statistics, sys, time
+import collections, fnmatch, glob, hashlib, json, os, re, shlex, statistics, subprocess, sys, time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
@@ -33,6 +35,9 @@ READ_ONLY = {'ls', 'cat', 'grep', 'rg', 'find', 'head', 'tail', 'wc', 'file', 's
 READ_GIT = {'log', 'diff', 'status', 'show', 'ls-files', 'blame'}
 TEST_ARGS_SKIPPED = {'discover', 'test', 'run', '.', './...'}
 WIDTH = 28
+DAY = 86400           # Tasks: orchestrators whose transcript moved this recently
+GIT_WAIT = 2          # seconds for each git call
+SHOWN = 5             # paths named on one Overlaps line
 
 
 # --- reading the logs
@@ -80,6 +85,7 @@ def parse(path):
     """What one transcript shows: model, tokens, tool calls in order (with their results), times, a closing report."""
     seen, actions, by_id, tokens, model, cwd, last, text_turn = set(), [], {}, 0, '', '', None, False
     first = context = None
+    said, broke = '', False   # the last text it wrote; it ended on an interrupt or an API error
     try:
         f = open(path, 'rb')
     except OSError:
@@ -115,17 +121,22 @@ def parse(path):
                               'result': None, 'error': False, 'at': at}
                     actions.append(action)
                     by_id[b.get('id')] = action
+                texts = [str(b['text']) for b in blocks if isinstance(b, dict) and b.get('type') == 'text' and b.get('text')]
+                said = '\n'.join(texts) or said
+                broke = bool(entry.get('isApiErrorMessage'))
                 if uses:
                     text_turn = False
                 elif any(isinstance(b, dict) and b.get('type') == 'text' and b.get('text') for b in blocks):
                     text_turn = True
             elif isinstance(content, list):
+                if any(isinstance(b, dict) and str(b.get('text', '')).startswith('[Request interrupted') for b in content):
+                    broke = True
                 for b in content:
                     if isinstance(b, dict) and b.get('type') == 'tool_result' and b.get('tool_use_id') in by_id:
                         action = by_id[b['tool_use_id']]
                         action['result'], action['error'] = text_of(b.get('content')), bool(b.get('is_error'))
     return {'model': model, 'tokens': tokens, 'context': context, 'actions': actions, 'cwd': cwd, 'first': first,
-            'last': last, 'closing': text_turn}
+            'last': last, 'closing': text_turn, 'said': said, 'broke': broke}
 
 
 def plain_read(command):
@@ -287,6 +298,313 @@ def plan_steps(info):
     return None
 
 
+# --- Tasks: one row per orchestrator of the last day
+
+def notices(path):
+    """{agent id: (status, epoch)}: the newest thing the parent transcript was told about each background agent."""
+    found = {}
+    try:
+        with open(path, 'rb') as f:
+            for line in f:
+                if b'<task-notification>' not in line or b'<status>' not in line:
+                    continue
+                try:
+                    at = timestamp(json.loads(line).get('timestamp')) or 0
+                except (ValueError, AttributeError):
+                    continue
+                for block in line.decode('utf-8', 'replace').split('<task-notification>')[1:]:
+                    ids, _, rest = block.partition('<status>')
+                    for aid in re.findall(r'<task-id>(\w+)</task-id>', ids):
+                        found[aid] = (rest.partition('</status>')[0], at)
+    except OSError:
+        pass
+    return found
+
+
+def last_active(log, aid):
+    """When this agent or any agent under it last wrote its transcript."""
+    folder, children = os.path.dirname(log), collections.defaultdict(list)
+    for path in glob.glob(os.path.join(glob.escape(folder), 'agent-*.meta.json')):
+        meta = load(path)
+        if isinstance(meta, dict) and meta.get('parentAgentId'):
+            children[str(meta['parentAgentId'])].append(os.path.basename(path)[len('agent-'):-len('.meta.json')])
+    newest, todo, seen = 0, [aid], set()
+    while todo:
+        one = todo.pop()
+        if one in seen:
+            continue
+        seen.add(one)
+        todo += children[one]
+        try:
+            newest = max(newest, os.path.getmtime(os.path.join(folder, f'agent-{one}.jsonl')))
+        except OSError:
+            pass
+    return newest
+
+
+def report_of(info):
+    """The final report: what it handed back, else the text it closed on."""
+    for action in reversed(info['actions']):
+        if action['name'] == 'SubagentHandback':
+            return str(action['input'].get('message') or '')
+    return info['said'] if info['closing'] else ''
+
+
+ASKS_YOU = re.compile(r'(?i)\b(needs?|waits?|waiting)\b.*\byour (yes|call|decision)\b')
+
+
+def verdict(report):
+    """(handed back, needs you) from a final report: needs you when it hands back, or its last lines ask a question or
+    say it needs or waits for the user's yes, call or decision."""
+    handed = bool(re.search(r'^[\s#*>_-]*(HANDED BACK:|HANDOFF\b)', report, re.M))
+    lines = [x.strip().rstrip('*_)"\'` ') for x in re.sub(r'```.*?```', '', report, flags=re.S).splitlines() if x.strip()]
+    return handed, handed or any(x.endswith('?') or ASKS_YOU.search(x) for x in lines[-12:])
+
+
+def tasks(now, paused):
+    """One dict per orchestrator of the last day, running ones first."""
+    found, told = [], {}
+    for log in glob.glob(os.path.join(PROJECTS_NOW[0], '*', '*', 'subagents', 'agent-*.jsonl')):
+        try:
+            mtime = os.path.getmtime(log)
+            if now - mtime > DAY:
+                continue
+            meta = load(log[:-len('.jsonl')] + '.meta.json')
+            if not isinstance(meta, dict) or meta.get('agentType') != 'orchestrator':
+                continue
+            info = parse(log)
+            if not info:
+                continue
+            aid = os.path.basename(log)[len('agent-'):-len('.jsonl')]
+            folder = os.path.dirname(os.path.dirname(log))   # projects/<project>/<chat>
+            parent = (os.path.join(folder, 'subagents', f'agent-{meta["parentAgentId"]}.jsonl') if meta.get('parentAgentId')
+                      else folder + '.jsonl')
+            if parent not in told:
+                told[parent] = notices(parent)
+            status, at = told[parent].get(aid, ('', 0))
+            start = info['first'] or mtime
+            end = info['last'] or mtime
+            handed_back = bool(info['actions']) and info['actions'][-1]['name'] == 'SubagentHandback'
+            needs = False
+            if (status in ('failed', 'killed', 'stopped') and at >= end - 60) or info['broke'] or meta.get('stoppedByUser'):
+                state = 'failed'
+            elif handed_back or meta.get('finished'):
+                handed, needs = verdict(report_of(info))
+                state = 'handed back' if handed else 'done'
+            elif paused or now - last_active(log, aid) < route.RUN_TTL:
+                state, end = 'running', now
+            else:
+                state = 'failed'   # it stopped writing over an hour ago without a report
+            found.append({'sid': os.path.basename(folder), 'task': meta.get('description') or aid, 'state': state,
+                          'start': start, 'minutes': int(max(0, end - start) // 60), 'needs': needs, 'info': info,
+                          'mtime': mtime, 'end': end})
+        except Exception:
+            continue
+    for t in found:   # a hand-back the chat followed with a new orchestrator is in hand
+        if t['state'] == 'handed back' and any(o is not t and o['sid'] == t['sid'] and o['start'] > t['end'] for o in found):
+            t['needs'] = False
+    return sorted(found, key=lambda t: (t['state'] != 'running', -t['mtime']))
+
+
+# --- the plans those tasks wrote
+
+def read_text(path):
+    try:
+        with open(path, errors='replace') as f:
+            return f.read(500_000)
+    except (OSError, ValueError):
+        return None
+
+
+def braces(token):
+    """`a/{b,c}` as a/b and a/c."""
+    found = re.search(r'\{([^{}]*,[^{}]*)\}', token)
+    if not found or token.count('{') > 3:
+        return [token]
+    return [x for part in found.group(1).split(',') for x in braces(token[:found.start()] + part.strip() + token[found.end():])]
+
+
+def owned(text):
+    """The backticked paths a plan lists as owned: in a table column headed Owns, under a heading about owned files, or on
+    an `Owns:` line."""
+    cells, column, header, under = [], None, None, False
+    for line in text.splitlines():
+        line = line.strip()
+        if line.startswith('|'):
+            row = [c.strip() for c in line.strip('|').split('|')]
+            if re.match(r'^\|[\s:|-]+\|$', line):
+                column = next((i for i, c in enumerate(header or []) if c.lower().startswith('own')), None)
+            elif column is not None and column < len(row):
+                cells.append(row[column])
+            header = row
+            continue
+        column = header = None
+        if line.startswith('#'):
+            under = bool(re.match(r'#+\s*(owns\b|owned\b|files owned)', line, re.I))
+        elif under or re.match(r'[-*\s]*(owns|owned files)\s*:', line, re.I):
+            cells.append(line)
+    paths = set()
+    for cell in cells:
+        for token in re.findall(r'`([^`]+)`', cell):
+            for path in braces(token):
+                if re.match(r'^[^\s\x00-]\S*$', path) and ('/' in path or '.' in path):
+                    paths.add(path)
+    return paths
+
+
+def plans(info):
+    """{plan path: (project root, text)} for every plan this orchestrator wrote or edited that can still be read."""
+    found = {}
+    for action in info['actions']:
+        path = str(action['input'].get('file_path') or '')
+        if action['name'] not in CHANGES or action['error'] or not path.endswith('.md'):
+            continue
+        path = os.path.normpath(os.path.join(info['cwd'] or '/', os.path.expanduser(path)))
+        at = re.search(r'/docs/(plans/.*|work/(.*/)?plan[^/]*)\.md$', path)
+        if not at:
+            continue
+        text = read_text(path)
+        if text is not None:
+            found[os.path.realpath(path)] = (os.path.realpath(path[:at.start()] or '/'), text)
+    return found
+
+
+def specs(path, text):
+    """The specs a plan cites, the one with the plan's own name first."""
+    names = []
+    for line in text.splitlines():
+        if 'off limits' not in line.lower():
+            names += [n for n in re.findall(r'\bspecs/([\w.-]+?)\.md\b', line) if n not in names]
+    return sorted(names, key=lambda n: n != os.path.basename(path)[:-len('.md')])
+
+
+def progress(found):
+    """The STATE.md progress line of the first spec a task's plans cite that has one, else '-'."""
+    for path, (root, text) in found.items():
+        state = read_text(os.path.join(root, 'docs', 'STATE.md')) or ''
+        for name in specs(path, text):
+            line = re.search(rf'^- specs/{re.escape(name)}\.md: (.+?)(?: \(\d{{4}}-\d\d-\d\d \d\d:\d\d\))?\s*$', state, re.M)
+            if line:
+                return line.group(1)
+    return '-'
+
+
+TASK_ROWS = 10   # the most recent tasks shown, running ones first
+
+
+def task_lines(rows):
+    out = ['', 'Tasks', f'{"chat":<16} {"task":<{WIDTH}} {"state":<11} {"min":>5}  {"":<9}  progress']
+    for t in rows[:TASK_ROWS]:
+        try:
+            line = progress(plans(t['info']))
+        except Exception:
+            line = '-'
+        chat = f'{short(os.path.basename(t["info"]["cwd"]) or "?", 11)}#{t["sid"][:4]}'
+        out.append(f'{chat:<16} {short(t["task"]):<{WIDTH}} {t["state"]:<11} {t["minutes"]:>4}m  '
+                   f'{"needs you" if t["needs"] else "":<9}  {short(line, 48)}')
+    if len(rows) > TASK_ROWS:
+        out.append(f'+{len(rows) - TASK_ROWS} more')
+    return out if rows else []
+
+
+# --- Overlaps: among running orchestrators only
+
+def git(folder, *args):
+    """What git prints in this folder, or None: no git, no repo, no folder, or too slow. It takes no lock."""
+    try:
+        done = subprocess.run(['git', '-C', folder, *args], capture_output=True, timeout=GIT_WAIT,
+                              env=dict(os.environ, GIT_OPTIONAL_LOCKS='0'))
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return None
+    return done.stdout.decode('utf-8', 'replace') if done.returncode == 0 else None
+
+
+def changed(root):
+    """Every changed or untracked file of a repo, as absolute paths."""
+    entries = iter((git(root, 'status', '--porcelain', '-z', '-uall') or '').split('\0'))
+    found = []
+    for entry in entries:
+        if len(entry) > 3:
+            found.append(os.path.join(root, entry[3:]))
+            if set(entry[:2]) & set('RC'):
+                next(entries, None)   # the old name of a rename or copy, in either column
+    return found
+
+
+def covers(entry, path):
+    """Whether an owned entry (a file, a folder or a pattern) takes in this path."""
+    return path == entry or path.startswith(entry.rstrip('/') + '/') or fnmatch.fnmatchcase(path, entry)
+
+
+def named(paths, root):
+    shown = [p[len(root) + 1:] if p.startswith(root + '/') else p for p in sorted(paths)]
+    return ', '.join(shown[:SHOWN]) + (f' (+{len(shown) - SHOWN} more)' if len(shown) > SHOWN else '')
+
+
+def overlaps(rows):
+    live = {}       # plan path -> (root, owned entries as absolute paths, specs)
+    owner = {}      # plan path -> the task that wrote it, so one task's two plans are no overlap
+    tops, started = {}, []   # folder -> repo top; (task, its repos or folders)
+
+    def top(folder):
+        if folder not in tops:
+            found = git(folder, 'rev-parse', '--show-toplevel')
+            tops[folder] = found.strip() if found else None
+        return tops[folder]
+
+    for t in rows:
+        if t['state'] != 'running':
+            continue
+        roots = set()
+        try:
+            for path, (root, text) in plans(t['info']).items():
+                roots.add(root)
+                try:
+                    entries = {os.path.normpath(os.path.join(root, os.path.expanduser(p))) for p in owned(text)}
+                    live[path] = (root, entries, specs(path, text))
+                    owner[path] = id(t)
+                except Exception:
+                    continue
+        except Exception:
+            pass
+        if t['info']['cwd']:
+            roots.add(os.path.realpath(t['info']['cwd']))
+        started.append((t, {top(r) or r for r in roots}))
+
+    out = []
+    plan_names = sorted(live)
+    for i, a in enumerate(plan_names):
+        for b in plan_names[i + 1:]:
+            if owner[a] == owner[b]:
+                continue
+            pairs = [(x, y) for x in live[a][1] for y in live[b][1] if covers(x, y) or covers(y, x)]
+            both = {y if covers(x, y) else x for x, y in pairs}
+            who = f'({os.path.basename(a)}, {os.path.basename(b)})'
+            if both:
+                out.append(f'owned twice  {named(both, live[a][0])}  {who}')
+            if live[a][0] == live[b][0]:
+                for name in sorted(set(live[a][2]) & set(live[b][2])):
+                    out.append(f'same spec  docs/specs/{name}.md  {who}')
+    entries = [e for _, owns, _ in live.values() for e in owns]
+    for repo in sorted({r for _, roots in started for r in roots if top(r) == r}):
+        loose = [p for p in changed(repo) if p not in live and p != os.path.join(repo, 'docs', 'STATE.md')
+                 and not any(covers(e, p) for e in entries)]
+        if loose:
+            out.append(f'no owner  {os.path.basename(repo)}: {named(loose, repo)}')
+    for t, roots in started:
+        for root in sorted(roots):
+            late = []
+            for path in [os.path.join(root, 'docs', 'PROJECT.md')] + glob.glob(os.path.join(glob.escape(root), 'docs', 'decisions', '*')):
+                try:
+                    if os.path.getmtime(path) > t['start']:
+                        late.append(path)
+                except OSError:
+                    pass
+            if late:
+                out.append(f'changed since "{short(t["task"])}" started  {named(late, root)}')
+    return ['', 'Overlaps'] + out if out else []
+
+
 # --- the screen
 
 def clock(epoch):
@@ -431,6 +749,16 @@ def screen(now=None, state=None, projects=None):
     else:
         out += ['', 'No agents running.']
     out += [line for _, line in sorted(cuts + cheaper)[:3]]
+    day = []
+    try:
+        day = tasks(now, paused)
+        out += task_lines(day)
+    except Exception:
+        pass   # a section that cannot be read is left out
+    try:
+        out += overlaps(day)
+    except Exception:
+        pass
     return '\n'.join(out[:1] + out[1:])
 
 

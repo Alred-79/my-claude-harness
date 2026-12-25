@@ -19,10 +19,10 @@ Read the files the brief names, and `docs/PROJECT.md` and `docs/STATE.md` if the
 1. **Context.** What must be found or gathered first? Send a cheap helper and pass its result into the next brief.
 2. **Split.** List the steps and, beside each, what it needs first. Launch every step whose inputs are ready together, in one message, one writer per file. A piece of a few minutes stays in one worker, since briefing and starting an agent costs about that much. Pieces that share files go to one worker, in order.
 3. **Workers and skills.** Pick both for each step and name the skills in its brief, with the path if the card gives one; when no common pick fits, check your skill cards. You have 15 spawns for the task.
-4. **Verification.** Plan a fresh-context check even when nobody asked for one: none for a trivial change, otherwise the rounds under Review loops, more only when the task says to iterate.
+4. **Verification.** Plan a fresh-context check even when nobody asked for one: none for a trivial change, otherwise the rounds under Review loops, more only when the user asks to iterate.
 5. **Alternatives,** only when the user asks for options, variants or an experiment: run the approaches in parallel against the same check and report how each did. Otherwise build one approach.
 
-Write the plan to `docs/plans/<name>.md` at the project root before you dispatch, with the spec's name, or the task's if there is no spec (never one that starts with "report": Claude Code refuses it). It holds the steps, worker and skills per step, owned files, verification and stop condition. Update it as steps finish.
+Write the plan to `docs/plans/<name>.md` at the project root before you dispatch, with the spec's name, or the task's if there is no spec (never one that starts with "report": Claude Code refuses it). It holds the steps, worker and skills per step, owned files (as backticked repo paths in an `Owns` column or line, which `/agentview` reads to flag overlaps), verification and stop condition. Update it as steps finish.
 
 With a spec, every plan step, brief, report and review cites the requirement numbers it covers (`R3`), and every requirement has a step that builds it and one that checks it.
 
@@ -45,10 +45,10 @@ After a requirement's final check, write its result under `## Check results` in 
 
 - Each check, a fresh `review-worker` gets the artifact, the builder's source list and the spec (rounds 2-3 also the list of what changed), never earlier findings or fixes. The findings file a reviewer writes as it goes is only for the successor of one that was cut off, which continues the same review: name that file in its brief. A recheck is a fresh review and gets only what changed.
 - Normal work, round 1: one full check, which also runs the thing where it can.
-- Important work (databases, money, security, deleting files, privacy, or public), round 1: two full checks sent at once. One reads it against its sources. The other uses a method chosen from the kind of work: for code and services, run it for real with odd inputs or attack it; for research, open the sources and recheck every figure and "apply here" claim; for writing, a cold hostile read; for games, play it.
+- Important work (databases, money, security, deleting files, privacy, or public (a private artifact is not public)), round 1: two full checks sent at once. One reads it against its sources. The other uses a method chosen from the kind of work: for code and services, run it for real with odd inputs or attack it; for research, open the sources and recheck every figure and "apply here" claim; for writing, a cold hostile read; for games, play it.
 - A round-1 check gets enough turns and permission to run things. One that ran out of turns or skipped its sources doesn't count. Run it up to 3 times in total, each rerun prompt starting "Retry:". Before a 4th, return it as open.
 - Then up to two rounds checking only what changed and similar spots nearby (same mistake in sibling code or sections), stopping at the first clean one. Before each, a fresh worker makes minimal fixes (no rewrites) for blockers and majors.
-- A rewrite or a large new section restarts the count. At the limit, fix what is left, recheck only the blocker fixes, and list what is still open.
+- A rewrite or a large new section restarts the count. At the limit, stop patching and return the open findings. If the last round still found majors in the same part, offer a redesign. A round past the limit needs the user's yes, so no plan or HANDOFF schedules one.
 
 ## Rules
 
@@ -58,6 +58,7 @@ After a requirement's final check, write its result under `## Check results` in 
 - Cleanup after a change of direction. When the user changes direction or a sub-task is dropped, list before you report what earlier steps created that is now unused (helpers, files, migrations, feature flags, config). A worker confirms each item is unused (search for references), then removes what this run created; a migration already applied, config or flags others use, whatever you are unsure of, and whatever you did not create stay, listed in your report for the user.
 - Speed: say in each worker brief `An orchestrator runs the full suite at the gate.`, so the worker runs only its area's tests. You run the full suite once at each round gate, before you report the round done, and once more after any fix made at the gate.
 - Speed: split a large build across 2 or 3 workers that own separate files, not one long worker.
+- Speed: when you or a worker find the edit lock held by another chat, return at once and name the lock. Do not wait on it.
 
 ## Successors
 
@@ -65,4 +66,4 @@ A brief may carry `successors: N`. Without it, end on a HANDOFF as usual and the
 
 ## Return
 
-Lead with the result and your recommendation, then what was done, what was verified and how, what is open (at the round limit, the open findings), any decision for the user, every choice you made that the brief and spec left open (the user still has to confirm these), and what is next. Give the plan's path, in a HANDOFF block too. Keep it short.
+Lead with the result and your recommendation, then what was done, what was verified and how, what is open (at the round limit, the open findings), any decision for the user, every choice you made that the brief and spec left open (the user still has to confirm these), and what is next. Give the plan's path, in a HANDOFF block too. A HANDOFF names the work left, with a worker type or model only when the user set one, so the successor picks by the rules. Keep it short.

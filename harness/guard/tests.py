@@ -1030,6 +1030,99 @@ class Spawns(unittest.TestCase):
             self.assertIsNone(route.decide(dict(hook_event_name='PreToolUse', tool_name='Agent',
                                                 tool_input={'subagent_type': 'worker-haiku', 'prompt': 'p'})))
 
+    def orchestrator(self, sid=None, prompt=None):
+        return self.spawn('orchestrator', prompt=prompt, sid=sid)
+
+    def test_four_orchestrators_at_once_across_all_chats(self):
+        cap = route.ORCHESTRATORS_AT_ONCE
+        for i in range(cap):
+            self.assertFalse(self.denied(self.orchestrator(sid=self.sid + 'ab'[i % 2])), i)  # split across two chats
+        for sid in (self.sid + 'a', self.sid + 'c'):
+            out = self.orchestrator(sid=sid)
+            self.assertTrue(self.denied(out), sid)
+            self.assertIn(f'{cap} orchestrators are already running across all chats', self.reason(out))
+            self.assertIn('some may run in other chats', self.reason(out))
+            self.assertIn('send it again later', self.reason(out))
+        retry = self.orchestrator(sid=self.sid + 'c', prompt='Retry: build the form')
+        self.assertTrue(self.denied(retry))  # "Retry:" lifts only the duplicate check
+        self.assertFalse(self.denied(self.spawn('worker-sonnet', sid=self.sid + 'c')))  # other agents still start
+        save = {'subagent_type': 'worker-haiku', 'description': 'Save: typed entry', 'prompt': 'save it'}
+        self.assertFalse(self.denied(route.decide(pre('Agent', self.sid + 'a', tool_input=save))))
+
+    def test_a_finished_or_stale_orchestrator_frees_a_slot_and_a_refused_one_takes_none(self):
+        for i in range(route.ORCHESTRATORS_AT_ONCE):
+            self.orchestrator(sid=self.sid + 'ab'[i % 2])
+        for _ in range(3):
+            self.assertTrue(self.denied(self.orchestrator(sid=self.sid + 'c')))  # refused, so not recorded
+        self.event('SubagentStart', 'o1', 'orchestrator', sid=self.sid + 'b')
+        self.event('SubagentStop', 'o1', 'orchestrator', sid=self.sid + 'b')
+        self.assertFalse(self.denied(self.orchestrator(sid=self.sid + 'c')))
+        self.assertTrue(self.denied(self.orchestrator(sid=self.sid + 'c')))
+        with unittest.mock.patch('time.time', return_value=time.time() + route.START_GRACE + 1):
+            self.assertFalse(self.denied(self.orchestrator(sid=self.sid + 'c')))  # none of them ever started
+
+    def test_a_broken_or_unreadable_log_of_another_chat_is_skipped(self):
+        """Like the at-once count in burst.py, an odd spawn log fails open: it counts no orchestrator."""
+        state = own_state(self)
+        for name, text in (('broken', '{"spawns": ['), ('list', '[1, 2]'), ('odd', json.dumps({'spawns': [
+                {'type': 'orchestrator'}, 'x', {'type': 'orchestrator', 't': 'soon', 'parent': 'main'}]}))):
+            with open(os.path.join(state, f'spawns-{name}.json'), 'w') as f:
+                f.write(text)
+        locked = os.path.join(state, 'spawns-locked.json')
+        with open(locked, 'w') as f:
+            json.dump({'spawns': [{'parent': 'main', 'type': 'orchestrator', 't': time.time()}] * 4, 'counts': {}}, f)
+        os.chmod(locked, 0)
+        self.addCleanup(os.chmod, locked, 0o600)
+        unreadable = not os.access(locked, os.R_OK)
+        for i in range(route.ORCHESTRATORS_AT_ONCE):
+            self.assertFalse(self.denied(self.orchestrator(sid=self.sid + 'ab'[i % 2])), (i, unreadable))
+        self.assertTrue(self.denied(self.orchestrator(sid=self.sid + 'c')))
+
+    def started(self, child, sid, kind='orchestrator', parent=None):
+        """SubagentStart for `child` with its own transcript written now. Returns that transcript's path."""
+        chat = os.path.join(TMP, 'chats-' + self.sid, sid + '.jsonl')
+        path = os.path.join(os.path.dirname(chat), sid, 'subagents', f'agent-{child}.jsonl')
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        open(path, 'a').close()
+        hook = dict(hook_event_name='SubagentStart', session_id=sid, agent_id=child, agent_type=kind,
+                    transcript_path=chat)
+        self.assertIsNone(route.decide(hook))
+        return path
+
+    def test_a_long_orchestrator_holds_its_slot_while_it_or_a_child_still_writes(self):
+        """Seen live: orchestrators run 75 to 175 minutes, so the cap must outlast RUN_TTL while they work."""
+        logs = []
+        for i in range(route.ORCHESTRATORS_AT_ONCE):
+            sid = self.sid + 'ab'[i % 2]
+            self.assertFalse(self.denied(self.orchestrator(sid=sid)))
+            logs.append(self.started(f'o{i}', sid))
+        self.assertFalse(self.denied(self.spawn('worker-sonnet', parent='o0', parent_type='orchestrator',
+                                                sid=self.sid + 'a')))
+        worker = self.started('w0', self.sid + 'a', kind='worker-sonnet')
+        for minutes in (61, 175):
+            later = time.time() + minutes * 60
+            for path in logs[1:] + [worker]:  # o0 itself is quiet, waiting on its worker
+                os.utime(path, (later, later))
+            for name in os.listdir(route.STATE):  # no spawn event in any chat for a long time
+                if name.endswith('.json'):
+                    os.utime(os.path.join(route.STATE, name), (later - 7000, later - 7000))
+            with unittest.mock.patch('time.time', return_value=later):
+                out = self.orchestrator(sid=self.sid + 'c')
+                self.assertTrue(self.denied(out), minutes)
+                self.assertFalse(self.denied(self.spawn('worker-sonnet', sid=self.sid + 'a')))  # a write in chat a
+                self.assertTrue(self.denied(self.orchestrator(sid=self.sid + 'c')), minutes)  # kept past KEEP
+        later = time.time() + 175 * 60 + route.RUN_TTL  # all quiet for RUN_TTL: dead, so the slots free
+        with unittest.mock.patch('time.time', return_value=later):
+            self.assertFalse(self.denied(self.orchestrator(sid=self.sid + 'c')))
+
+    def test_a_started_orchestrator_with_no_transcript_still_ages_out(self):
+        for i in range(route.ORCHESTRATORS_AT_ONCE):
+            self.orchestrator(sid=self.sid + 'a')
+            self.event('SubagentStart', f'o{i}', 'orchestrator', sid=self.sid + 'a')  # no transcript_path
+        self.assertTrue(self.denied(self.orchestrator(sid=self.sid + 'c')))
+        with unittest.mock.patch('time.time', return_value=time.time() + route.RUN_TTL + 1):
+            self.assertFalse(self.denied(self.orchestrator(sid=self.sid + 'c')))
+
 class Successors(unittest.TestCase):
     """An orchestrator whose own brief says `successors: N` may start up to N foreground successor orchestrators."""
     setUp, spawn, event, denied, reason = Spawns.setUp, Spawns.spawn, Spawns.event, Spawns.denied, Spawns.reason
@@ -1183,6 +1276,16 @@ class Successors(unittest.TestCase):
         for extra in ({'agent_id': 'w1', 'agent_type': 'engineering-worker'}, {}):
             out = route.decide(pre('Agent', self.sid, tool_input=args, **extra))
             self.assertFalse(self.denied(out), extra)
+
+    def test_a_successor_starts_while_four_orchestrators_run(self):
+        for i in range(route.ORCHESTRATORS_AT_ONCE - 1):
+            self.assertFalse(self.denied(self.spawn('orchestrator', sid=self.sid + 'b')))
+        self.head(2, via='log')  # the fourth, in this chat, may start one successor
+        self.assertTrue(self.denied(self.spawn('orchestrator', sid=self.sid + 'c')))
+        self.assertFalse(self.denied(self.next()))
+        self.assertTrue(self.denied(self.spawn('orchestrator', sid=self.sid + 'c')))  # a successor takes no slot either
+        self.finish()
+        self.assertTrue(self.denied(self.spawn('orchestrator', sid=self.sid + 'c')))  # its head still runs
 
 
 class OrchestratorWeb(unittest.TestCase):
@@ -5039,6 +5142,104 @@ class Wrapup(unittest.TestCase):
         for command in ('python train.py --start-epoch 3', 'python eval.py --split dev', 'vite build', 'pytest test_server.py', 'python sync.py --server-url http://x', './run_benchmark.sh --no-watch', 'python preview_report.py', 'pytest tests/server.py', 'node scripts/migrate-server.js'):
             self.assertTrue(busy(command), command)
 
+    @staticmethod
+    def said(text):
+        return {'type': 'assistant', 'message': {'content': [{'type': 'text', 'text': text}]}}
+
+    @staticmethod
+    def reported(agent, report):
+        """A subagent's final report with its text, in the shape Claude Code logs it."""
+        body = '\n'.join('  ' + line for line in report.split('\n'))
+        return {'type': 'user', 'isMeta': True, 'isSidechain': False,
+                'origin': {'kind': 'peer', 'from': agent, 'senderTaskId': agent, 'handback': True, 'body': body,
+                           'handbackReportText': report, 'name': 'worker-haiku'},
+                'message': {'role': 'user', 'content': 'Another Claude session sent a message:\n'
+                            f'<agent-message from="{agent}">\n[Subagent hand-back] The report follows:\n{body}'}}
+
+    @staticmethod
+    def launched(what, agent, status='async_launched'):
+        return {'type': 'user', 'toolUseResult': {'agentId': agent, 'description': what, 'isAsync': status != 'completed',
+                                                  'status': status},
+                'message': {'content': [{'type': 'tool_result', 'tool_use_id': 't-' + agent, 'content': 'ok'}]}}
+
+    @staticmethod
+    def notified(what, task, result=''):
+        return {'type': 'user', 'origin': {'kind': 'task-notification'}, 'message': {'content': (
+            f'<task-notification>\n<task-id>{task}</task-id>\n<status>completed</status>\n'
+            f'<summary>Agent "{what}" finished</summary>\n<result>{result}</result>\n</task-notification>')}}
+
+    LIST = '```\nDecided\n1. Postgres for the store. Why: the reports join tables.\n2. One login page.\n```'
+    SHOWN = 'The list is long because two notes changed.\n\n' + LIST + '\n\nAnswer `yes`, or by number.'
+
+    def built(self, session):
+        """A round whose build reported while a worker fetching the save list text still ran."""
+        log = [dict(self.PROMPT, uuid='a'), self.agent('Build the form', 'orchestrator', run_in_background=True),
+               self.launched('Build the form', 'b1')]
+        self.assertIsNone(self.stop(log, session_id=session, background_tasks=self.RUNNING))
+        log += [self.reported('b1', 'Built the form and its tests pass.'),
+                self.agent('Return the save list text', 'worker-haiku', run_in_background=True),
+                self.launched('Return the save list text', 'h1'), self.said('Built. The save list comes next.')]
+        self.assertIsNone(self.stop(log, session_id=session, background_tasks=self.RUNNING))
+        return log
+
+    def test_a_save_list_a_helper_returned_is_a_saves_turn(self):
+        """Seen live: main sent a worker that is no `Save:` worker to return the save list word for word, then
+        relayed it. That turn ends on the list, so it gets no wrap-up."""
+        log = self.built('sl1') + [self.reported('h1', self.LIST), self.said(self.SHOWN)]
+        self.assertIsNone(self.stop(log, session_id='sl1', last_assistant_message=self.SHOWN))
+        note = self.built('sl2') + [self.notified('Return the save list text', 'h1', self.LIST), self.said(self.SHOWN)]
+        self.assertIsNone(self.stop(note, session_id='sl2', last_assistant_message=self.SHOWN))
+
+    def test_a_save_list_from_a_foreground_or_background_save_is_a_saves_turn(self):
+        fore = [self.PROMPT, self.agent('Build it'), self.REPORT, self.said('Built.'),
+                dict(self.PROMPT, message={'content': 'save'}), self.calls('Skill'),
+                self.agent('Save: prepare', 'worker-haiku', run_in_background=False),
+                self.launched('Save: prepare', 's1', 'completed'), self.said(self.SHOWN)]
+        self.assertIsNone(self.stop(fore, last_assistant_message=self.SHOWN))
+        back = self.built('sl3')[:-3] + [self.agent('Save: prepare', 'worker-haiku', run_in_background=True),
+                                         self.launched('Save: prepare', 's1'), self.said('Built. Saving next.')]
+        out = self.stop(back, session_id='sl3', background_tasks=self.RUNNING)
+        self.assertEqual(out['decision'], 'block')  # only the save is in flight, so the build's round ended
+        back += [self.WRAPPED]
+        for came in (self.reported('s1', self.LIST), self.notified('Save: prepare', 's1', self.LIST)):
+            self.assertIsNone(self.stop(back + [came, self.said(self.SHOWN)], session_id='sl3',
+                                        last_assistant_message=self.SHOWN), came['origin']['kind'])
+
+    def test_a_save_list_in_the_turn_a_real_worker_reported_still_gets_its_wrapup(self):
+        """The list is shown in the turn a build reported, or in a report that holds a list after its summary."""
+        log = self.built('sl4')[:-3] + [self.reported('b2', 'Built the login page.'), self.calls('Skill'),
+                                        self.agent('Save: prepare', 'worker-haiku', run_in_background=False),
+                                        self.launched('Save: prepare', 's1', 'completed'), self.said(self.SHOWN)]
+        self.assertEqual(self.stop(log, session_id='sl4', last_assistant_message=self.SHOWN)['decision'], 'block')
+        mixed = 'Built the login page and its tests pass.\n\n' + self.LIST
+        for came in (self.reported('h1', mixed), self.notified('Return the save list text', 'h1', mixed)):
+            log = self.built('sl5') + [came, self.said(self.SHOWN)]
+            out = self.stop(log, session_id='sl5', last_assistant_message=self.SHOWN)
+            self.assertEqual((out or {}).get('decision'), 'block', came['origin']['kind'])
+
+    def test_a_real_report_that_opens_on_a_list_group_still_gets_its_wrapup(self):
+        """Reviewer: a build orchestrator's report may open on `## Decided` and main may repeat it. Only a worker whose
+        call says "save" returns a save list, so this round is asked."""
+        body = '\n1. Added the retry to sync.py and 14 tests pass.\n2. Migration 004 applied locally.\n'
+        for i, group in enumerate(('Decided', '## Decided', '**Decided:**', 'Specs', '## Specs', 'Dropped',
+                                   'For later', '**Needs your call**')):
+            report = group + body
+            for came in (self.reported('b1', report), self.notified('Build the form', 'b1', report)):
+                log = [dict(self.PROMPT, uuid='a'), self.agent('Build the form', 'orchestrator', run_in_background=True),
+                       self.launched('Build the form', 'b1'), came, self.said(report)]
+                out = self.stop(log, session_id=f'rl{i}', last_assistant_message=report)
+                self.assertEqual((out or {}).get('decision'), 'block', (group, came['origin']['kind']))
+        mixed = 'Decided\n1. Postgres.\n\n## Build results\nShipped 4 files, 40 tests pass.'
+        log = [dict(self.PROMPT, uuid='a'), self.agent('Build it', 'orchestrator', run_in_background=True),
+               self.launched('Build it', 'b1'), self.reported('b1', mixed), self.said(mixed)]
+        self.assertEqual(self.stop(log, session_id='rlm', last_assistant_message=mixed)['decision'], 'block')
+
+    def test_a_long_run_of_newlines_in_a_report_is_fast(self):
+        for text in ('Decided' + '\n' * 20000 + 'x', '#' * 100000, '\n' * 20000 + 'Decided\n1. x'):
+            began = time.time()
+            wrapup.LIST_REPORT.search(text)
+            self.assertLess(time.time() - began, 0.2, text[:10])
+
 
 class EditLock(unittest.TestCase):
     """The cross-chat edit lock (docs/specs/cross-chat-lock.md): one chat at a time edits a repo or the config dir."""
@@ -7856,6 +8057,245 @@ class AgentView(unittest.TestCase):
         self.assertNotIn('Fix the lock', self.view())   # not paused, it is past the router's hour
         pause.pause(now=self.now - 2 * 3600 - 60, state=self.state)   # paused 59 min after it started
         self.assertIn('Fix the lock', self.view())
+
+
+class AgentViewTasks(unittest.TestCase):
+    """/agentview's Tasks and Overlaps sections, on made-up orchestrator runs in a throwaway repo."""
+    iso, log, main_chat, transcript, view = (AgentView.iso, AgentView.log, AgentView.main_chat, AgentView.transcript,
+                                             AgentView.view)
+
+    def setUp(self):
+        AgentView.setUp(self)
+        self.root = os.path.realpath(tempfile.mkdtemp(dir=TMP))
+        subprocess.run(['git', 'init', '-q', self.root], check=True)
+
+    def put(self, path, text='x\n', ago=None):
+        full = os.path.join(self.root, path)
+        os.makedirs(os.path.dirname(full), exist_ok=True)
+        with open(full, 'w') as f:
+            f.write(text)
+        if ago is not None:
+            os.utime(full, (self.now - ago, self.now - ago))
+        return full
+
+    def plan(self, path, owns=(), spec=None):
+        cells = ' '.join(f'`{p}`' for p in owns) or 'none'
+        head = f'Spec: docs/specs/{spec}.md\n' if spec else 'No spec.\n'
+        return self.put(path, f'# Plan\n\n{head}\n| Step | Owns | State |\n|---|---|---|\n| 1 | {cells} | todo |\n')
+
+    def orch(self, aid, desc, plan=None, report=None, age=600, quiet=0, finished=False, sid='s1aaaaaa', cwd=None):
+        steps = [('Write', {'file_path': plan, 'content': 'x'}, 'ok')] if plan else [('Read', {'file_path': 'x'}, 'ok')]
+        if report is not None:
+            steps.append(('SubagentHandback', {'message': report}, 'ok'))
+        self.transcript(sid, aid, steps, age=age, quiet=quiet, kind='orchestrator', desc=desc, finished=finished)
+        path = os.path.join(self.proj, sid, 'subagents', f'agent-{aid}.jsonl')
+        with open(path) as f:
+            text = f.read().replace('"/work/app"', json.dumps(cwd or self.root))
+        with open(path, 'w') as f:
+            f.write(text)
+        os.utime(path, (self.now - quiet, self.now - quiet))
+        return path
+
+    def section(self, title, out=None):
+        lines = (self.view() if out is None else out).splitlines()
+        if title not in lines:
+            return []
+        rest = lines[lines.index(title) + 1:]
+        return rest[:rest.index('')] if '' in rest else rest
+
+    def task(self, desc):
+        return next(l for l in self.section('Tasks') if desc in l)
+
+    def overlaps(self):
+        return '\n'.join(self.section('Overlaps'))
+
+    # Tasks
+    def test_a_running_orchestrator_shows_minutes_and_its_specs_progress_line(self):
+        self.put('docs/STATE.md', '## Progress\n- specs/menu.md: R1 built, R2 building (2026-12-25 10:00)\n')
+        self.orch('o1', 'Build menu', plan=self.plan('docs/plans/menu.md', spec='menu'), age=1500)
+        row = self.task('Build menu')
+        for text in ('running', '25m', 'R1 built, R2 building'):
+            self.assertIn(text, row)
+        self.assertNotIn('needs you', row)
+
+    def test_no_state_file_shows_a_dash(self):
+        self.orch('o1', 'Build menu', plan=self.plan('docs/plans/menu.md', spec='menu'))
+        self.assertTrue(self.task('Build menu').rstrip().endswith(' -'))
+
+    def test_a_finished_run_is_done(self):
+        self.orch('o1', 'Ship it', report='Done and committed.\n**Open:** nothing.', finished=True, age=3600, quiet=1800)
+        row = self.task('Ship it')
+        self.assertIn('done', row)
+        self.assertIn('24m', row)   # the fixture's last message is 24 min after its first
+        self.assertNotIn('needs you', row)
+
+    def test_a_report_ending_on_a_question_needs_you(self):
+        self.orch('o1', 'Ship it', report='Done.\n1. Should it push?\n\nPlan: docs/plans/x.md', finished=True)
+        self.orch('o2', 'Audit it', report='Could it be cheaper? Yes.\n' + 'line\n' * 20, finished=True)
+        self.assertIn('needs you', self.task('Ship it'))
+        self.assertNotIn('needs you', self.task('Audit it'))
+
+    def test_handed_back_and_handoff_reports_are_handed_back_and_need_you(self):
+        self.orch('o1', 'Half job', report='Did part.\nHANDED BACK:\n- a migration', finished=True)
+        self.orch('o2', 'Long job', report='## HANDOFF\n- goal: x', finished=True)
+        for desc in ('Half job', 'Long job'):
+            self.assertIn('handed back', self.task(desc))
+            self.assertIn('needs you', self.task(desc))
+
+    def notify(self, sid, aid, status, ago=0):
+        self.main_chat(sid)
+        with open(os.path.join(self.proj, f'{sid}.jsonl'), 'a') as f:
+            f.write(json.dumps({'type': 'user', 'timestamp': self.iso(ago), 'message': {'role': 'user', 'content':
+                    f'<task-notification>\n<task-id>{aid}</task-id>\n<status>{status}</status>\n</task-notification>'}}) + '\n')
+
+    def test_a_run_the_chat_was_told_failed_is_failed(self):
+        self.orch('o1', 'Broke job', finished=True, quiet=60)
+        self.notify('s1aaaaaa', 'o1', 'failed', ago=30)
+        self.assertIn('failed', self.task('Broke job'))
+
+    def test_an_unfinished_run_quiet_for_over_an_hour_or_interrupted_is_failed(self):
+        self.orch('o1', 'Stale job', age=3 * 3600, quiet=2 * 3600)
+        path = self.orch('o2', 'Cut job')
+        with open(path, 'a') as f:
+            f.write(json.dumps({'type': 'user', 'timestamp': self.iso(0), 'message': {'role': 'user', 'content':
+                    [{'type': 'text', 'text': '[Request interrupted by user]'}]}}) + '\n')
+        self.assertIn('failed', self.task('Stale job'))
+        self.assertIn('failed', self.task('Cut job'))
+
+    def test_waiting_over_an_hour_on_an_active_child_is_still_running(self):
+        self.orch('o1', 'Big job', age=3 * 3600, quiet=2 * 3600)
+        self.transcript('s1aaaaaa', 'kid', age=600, quiet=0)
+        meta = os.path.join(self.proj, 's1aaaaaa', 'subagents', 'agent-kid.meta.json')
+        with open(meta, 'w') as f:
+            json.dump({'agentType': 'engineering-worker', 'parentAgentId': 'o1'}, f)
+        self.assertIn('running', self.task('Big job'))
+
+    def test_only_orchestrators_of_the_last_day_are_tasks(self):
+        self.orch('o1', 'Old job', age=30 * 3600, quiet=25 * 3600, finished=True)
+        self.transcript('s1aaaaaa', 'w1', desc='A worker', finished=True)
+        out = self.view()
+        self.assertNotIn('Tasks', out.splitlines())
+        self.assertNotIn('Overlaps', out.splitlines())
+
+    # Overlaps
+    def test_a_file_owned_by_two_running_plans(self):
+        self.orch('o1', 'One', plan=self.plan('docs/plans/one.md', ['src/{a.py,b.py}']))
+        self.orch('o2', 'Two', plan=self.plan('docs/work/two/plan.md', ['src/b.py', 'src/c.py']))
+        out = self.overlaps()
+        self.assertIn('src/b.py', out)
+        self.assertIn('owned twice', out)
+        self.assertNotIn('src/a.py', out.split('owned twice')[1].splitlines()[0])
+
+    def test_a_finished_plan_overlaps_nothing(self):
+        self.orch('o1', 'One', plan=self.plan('docs/plans/one.md', ['src/a.py'], spec='menu'))
+        self.orch('o2', 'Two', plan=self.plan('docs/plans/two.md', ['src/a.py'], spec='menu'), report='Done.', finished=True)
+        self.put('docs/PROJECT.md', ago=0)
+        out = self.overlaps()
+        self.assertNotIn('owned twice', out)
+        self.assertNotIn('same spec', out)
+
+    def test_changed_files_no_running_plan_owns_untracked_too(self):
+        self.put('src/a.py')
+        self.put('lib/tracked.py')
+        subprocess.run(['git', '-C', self.root, 'add', 'src/a.py', 'lib/tracked.py'], check=True)
+        subprocess.run(['git', '-C', self.root, '-c', 'user.email=a@b', '-c', 'user.name=t', 'commit', '-qm', 'i'], check=True)
+        self.put('src/a.py', 'owned change\n')
+        self.put('lib/tracked.py', 'changed\n')
+        self.put('lib/new.py')
+        self.put('pkg/mine.py')
+        self.put('docs/STATE.md', 'progress\n')
+        self.orch('o1', 'One', plan=self.plan('docs/plans/one.md', ['src/a.py', 'pkg/']))
+        line = next(l for l in self.section('Overlaps') if 'no owner' in l)
+        for path in ('lib/tracked.py', 'lib/new.py'):
+            self.assertIn(path, line)
+        for path in ('src/a.py', 'pkg/mine.py', 'one.md', 'STATE.md'):
+            self.assertNotIn(path, line)
+
+    def test_two_running_plans_on_one_spec(self):
+        self.orch('o1', 'One', plan=self.plan('docs/plans/one.md', spec='menu'))
+        self.orch('o2', 'Two', plan=self.plan('docs/plans/two.md', spec='menu'))
+        out = self.overlaps()
+        self.assertIn('same spec', out)
+        self.assertIn('menu.md', out)
+
+    def test_one_orchestrator_with_two_plans_overlaps_nothing(self):
+        one = self.plan('docs/plans/menu.md', ['src/a.py'], spec='menu')
+        two = self.plan('docs/work/menu/plan.md', ['src/a.py'], spec='menu')
+        self.transcript('s1aaaaaa', 'o1', [('Write', {'file_path': one, 'content': 'x'}, 'ok'),
+                                           ('Write', {'file_path': two, 'content': 'x'}, 'ok')],
+                        kind='orchestrator', desc='Menu')
+        path = os.path.join(self.proj, 's1aaaaaa', 'subagents', 'agent-o1.jsonl')
+        with open(path) as f:
+            text = f.read().replace('"/work/app"', json.dumps(self.root))
+        with open(path, 'w') as f:
+            f.write(text)
+        self.assertIn('running', self.task('Menu'))
+        out = self.overlaps()
+        self.assertNotIn('owned twice', out)
+        self.assertNotIn('same spec', out)
+
+    def test_a_rename_or_copy_in_porcelain_gives_the_new_path_only(self):
+        out = ' R new.py\0old.py\0C  copy.py\0orig.py\0 M plain.py\0'
+        with unittest.mock.patch.object(agentview, 'git', return_value=out):
+            self.assertEqual(agentview.changed('/r'), ['/r/new.py', '/r/copy.py', '/r/plain.py'])
+
+    def test_tasks_show_the_ten_most_recent_then_a_count(self):
+        for i in range(13):
+            self.orch(f'o{i}', f'Job {i:02}', report='Done.', finished=True, quiet=60 * i)
+        rows = self.section('Tasks')
+        self.assertEqual(len(rows), 1 + 10 + 1, rows)   # header, ten rows, the count
+        self.assertIn('+3 more', rows[-1])
+        self.assertTrue(any('Job 00' in r for r in rows))
+        self.assertFalse(any('Job 12' in r for r in rows))
+
+    def test_a_report_that_waits_on_your_yes_needs_you(self):
+        for i, end in enumerate(('The push waits for your yes.', 'Needs your yes.', 'This waits on your call.',
+                                 'It needs your decision on the schema.')):
+            self.orch(f'o{i}', f'Job {i}', report=f'Built it. 40 tests pass.\n{end}', finished=True)
+            self.assertIn('needs you', self.task(f'Job {i}'), end)
+        self.orch('o9', 'Plain', report='Built it. Your yes on the push came in and it is pushed.', finished=True)
+        self.assertNotIn('needs you', self.task('Plain'))
+
+    def test_a_handoff_followed_by_a_later_orchestrator_in_its_chat_needs_you_no_more(self):
+        self.orch('o1', 'Long job', report='## HANDOFF\n- goal: x', finished=True, age=3600, quiet=1800)
+        self.orch('o2', 'Long job, part 2', age=600)
+        self.orch('o3', 'Other job', report='## HANDOFF\n- goal: y', finished=True, age=3600, quiet=1800,
+                  sid='s2bbbbbb')
+        row = self.task('Long job ')
+        self.assertIn('handed back', row)
+        self.assertNotIn('needs you', row)
+        self.assertIn('needs you', self.task('Other job'))   # nothing followed it in its chat
+
+    def test_decisions_and_project_changed_since_a_running_task_started(self):
+        self.put('docs/decisions/0001-old.md', ago=3600)
+        self.put('docs/decisions/0002-new.md', ago=60)
+        self.put('docs/PROJECT.md', ago=60)
+        self.orch('o1', 'One', age=600)
+        out = '\n'.join(l for l in self.section('Overlaps') if 'changed since' in l)
+        self.assertIn('docs/decisions/0002-new.md', out)
+        self.assertIn('docs/PROJECT.md', out)
+        self.assertNotIn('0001-old', out)
+
+    def test_a_malformed_plan_and_a_non_repo_folder_are_skipped(self):
+        bad = self.put('docs/plans/bad.md')
+        with open(bad, 'wb') as f:
+            f.write(b'\xff\xfe| Owns |\n|---|\n| `{{{` `\x00` `a/' + b'{x,' * 50 + b'` |\n||||\n')
+        self.orch('o1', 'Bad plan', plan=bad)
+        self.orch('o2', 'Gone plan', plan=os.path.join(self.root, 'docs/plans/none.md'))
+        self.orch('o3', 'No repo', cwd=os.path.join(TMP, 'nowhere'))
+        out = self.view()
+        for desc in ('Bad plan', 'Gone plan', 'No repo'):
+            self.assertIn(desc, '\n'.join(self.section('Tasks', out)))
+        with unittest.mock.patch.dict(os.environ, PATH=''):   # no git
+            self.assertIn('Bad plan', self.view())
+
+    def test_owned_files_are_read_from_a_real_plans_table(self):
+        text = ('| Step | Covers | Worker, skills | Owns | Needs | State |\n|---|---|---|---|---|---|\n'
+                '| 1 Rules | d | worker-sonnet; writing-for-agents | `agents/orchestrator.md` `README.md` | none | todo |\n'
+                '| 2 Hooks | x | opus (`guard`); fix-issue | `harness/guard/{guard.py,cq}` | `not/owned.py` | todo |\n\n'
+                '## Owned files\n- `skills/save/*`\n\n## Notes\nRead `docs/elsewhere.md`.\n')
+        self.assertEqual(agentview.owned(text), {'agents/orchestrator.md', 'README.md', 'harness/guard/guard.py',
+                                                 'harness/guard/cq', 'skills/save/*'})
 
 
 class Pause(unittest.TestCase):

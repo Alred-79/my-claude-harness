@@ -10,6 +10,9 @@
    verdict on a changed one and the agent does not start.
 4. Agent calls are capped: subagents running at once per parent (RUNNING), spawns per orchestrator task
    (ORCHESTRATOR_SPAWNS), no orchestrator inside an orchestrator, and no second copy of a brief whose agent is running.
+   At most ORCHESTRATORS_AT_ONCE (4) `orchestrator` subagents run at once across all chats, "Retry:" included. A
+   successor and a save take no slot. A started one keeps its slot past RUN_TTL while its transcript or a child's
+   still changes within RUN_TTL.
    The one exception is a successor chain: an orchestrator whose own brief has a line `successors: N` (N of 1 or more)
    may start up to N `orchestrator` successors, one at a time and each in the foreground: the call must pass
    `run_in_background: false`, since an unset flag can launch it in the background (seen on Claude Code 2.1.354). Every `successors:` line in the
@@ -45,6 +48,7 @@ below the main conversation by default (CLAUDE_CODE_MAX_SUBAGENT_SPAWN_DEPTH cha
 import json, os, re, sys, time
 
 RUNNING = {'main': 4, 'orchestrator': 4, 'other': 2}  # subagents running at once per parent (Anthropic: 3-5 in parallel)
+ORCHESTRATORS_AT_ONCE = 4  # orchestrators running at once across all chats; successors and saves take no slot
 ORCHESTRATOR_SPAWNS = 15  # spawns per orchestrator task: helpers, builders, up to 4 review rounds and their fixes
 DUPLICATE_WINDOW = 600  # seconds a running identical spawn counts as a duplicate (bounds a missed SubagentStop)
 START_GRACE = 300  # seconds an allowed spawn counts as running before its SubagentStart arrives
@@ -113,7 +117,8 @@ class SpawnLog:
 
     def __exit__(self, *exc):
         now = paused_since() or time.time()   # while paused, a held agent does not age out
-        self.data['spawns'] = [s for s in self.data['spawns'] if not s.get('stopped') and now - s['t'] < KEEP]
+        spawns = self.data['spawns']
+        self.data['spawns'] = [s for s in spawns if not s.get('stopped') and (now - s['t'] < KEEP or busy_on(s, spawns, now))]
         with open(self.path + '.tmp', 'w') as f:
             json.dump(self.data, f)
         os.replace(self.path + '.tmp', self.path)
@@ -178,6 +183,30 @@ def running(s, now):
     return not s.get('stopped') and now - s['t'] < (RUN_TTL if s.get('child') else START_GRACE)
 
 
+def busy_on(s, spawns, now):
+    """Whether a started, unstopped child or any child under it wrote its transcript within RUN_TTL. A stat per
+    transcript, never a read. A record with no transcript path, or any error, says no (fails open)."""
+    try:
+        todo, seen = [s], set()
+        while todo:
+            one = todo.pop()
+            child = one.get('child') if isinstance(one, dict) else None
+            if not child or one.get('stopped') or child in seen:
+                continue
+            seen.add(child)
+            log = one.get('log')
+            if isinstance(log, str) and log:
+                try:
+                    if now - os.path.getmtime(log) < RUN_TTL:
+                        return True
+                except OSError:
+                    pass
+            todo += [c for c in spawns if isinstance(c, dict) and c.get('parent') == child]
+    except Exception:
+        return False
+    return False
+
+
 SUCCESSORS = re.compile(r'(?mi)^[ \t>*_`(-]*successors:[ \t]*(\d+)[ \t*_`.,;:)\r]*$')  # a line of its own in a brief
 SUCCESSORS_ANY = re.compile(r'(?mi)^[ \t>*_`(-]*successors:(.*)$')  # every such line, whatever it says
 
@@ -231,6 +260,44 @@ def agent_type(name):
     return str(name or '').strip().lower()
 
 
+ORCHESTRATORS_FULL = ('Not started: {n} orchestrators are already running across all chats, the most at once, and '
+                      'some may run in other chats. Tell the user and send it again later.')
+IDLE_LOG = 86400  # seconds after which another chat's unwritten spawn log is skipped unread
+
+
+def is_head(s, now, spawns=()):
+    """Whether a spawn record is a running orchestrator that takes a slot (not a successor, not a save). A started one
+    keeps it past RUN_TTL while it or a child under it (in `spawns`, its chat's log) still writes its transcript."""
+    return (isinstance(s, dict) and s.get('type') == 'orchestrator' and not s.get('successor') and not s.get('save')
+            and isinstance(s.get('t'), (int, float)) and (running(s, now) or busy_on(s, spawns, now)))
+
+
+def orchestrators_running(log, now):
+    """Orchestrators running in this chat's log and in every other chat's. Called under start_spawn's lock for all
+    chats. Another chat's log that cannot be read or parsed counts none (fails open, like SpawnLog's own read), and one
+    not written within IDLE_LOG is skipped unread. A long orchestrator can run past RUN_TTL with no spawn event, so the
+    log's age alone does not end it."""
+    count = sum(is_head(s, now, log.data['spawns']) for s in log.data['spawns'])
+    try:
+        names = os.listdir(STATE)
+    except OSError:
+        return count
+    for name in names:
+        path = os.path.join(STATE, name)
+        if not (name.startswith('spawns-') and name.endswith('.json')) or path == log.path:
+            continue
+        try:
+            if now - os.path.getmtime(path) >= IDLE_LOG:
+                continue
+            with open(path) as f:
+                spawns = json.load(f).get('spawns')
+            if isinstance(spawns, list):
+                count += sum(is_head(s, now, spawns) for s in spawns)
+        except Exception:
+            continue
+    return count
+
+
 def check_spawn(hook, kind, prompt, description='', full=None, background=None):
     """The reason to deny this Agent call, or None after recording it as running. `full` is burst.py's reason, given when
     nothing about this call itself rules it out."""
@@ -279,6 +346,10 @@ def check_spawn(hook, kind, prompt, description='', full=None, background=None):
         if busy >= RUNNING[tier] and not save:
             return (f'You already have {busy} subagents running, the most a {tier} parent may run at once. Wait until one reports back, then spawn this one, or add it to the brief '
                     'of a later worker.')
+        if kind == 'orchestrator' and not successor and not save:
+            heads = orchestrators_running(log, now)
+            if heads >= ORCHESTRATORS_AT_ONCE:
+                return ORCHESTRATORS_FULL.format(n=heads)
         if full:
             return full
         record = {'parent': parent, 'type': kind, 'prompt': text, 't': now, 'save': save}
@@ -346,7 +417,13 @@ def child_event(hook):
                        if not s.get('child') and agent_type(s['type']) == agent_type(hook.get('agent_type'))
                        and running(s, now)]
             if waiting:
-                min(waiting, key=lambda s: s['t'])['child'] = child
+                bound = min(waiting, key=lambda s: s['t'])
+                bound['child'] = child
+                try:
+                    import handoff
+                    bound['log'] = handoff.own_transcript(hook)  # its stat keeps a long orchestrator's slot
+                except Exception:
+                    pass
         else:
             for s in log.data['spawns']:
                 if s.get('child') == child:

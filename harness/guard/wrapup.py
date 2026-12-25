@@ -104,6 +104,11 @@ def is_lookup(block):
 
 # A list the save worker returned: a group of the list, then its first numbered item.
 SAVE_LIST = re.compile(r'(?m)^[\s#*_>]*(Needs your call|Decided|Specs|Dropped|For later)[*_:]*\s*\n[\s*_>]*\d+[.)] ')
+# A report that is itself a save list, such as from a worker sent to return the list word for word: it opens on a group.
+# Every newline is matched in one way only, so a long run of them stays linear.
+LIST_REPORT = re.compile(r'\A[\s`#*_>]*(Needs your call|Decided|Specs|Dropped|For later)[*_:]*[ \t]*\r?\n'
+                         r'(?:[ \t>]*\r?\n)*[ \t*_>]*\d+[.)] ')
+SAVE_WORD = re.compile(r'(?i)\bsave\b')
 ANSWER = re.compile(r'(?i)^\W*(yes|no|ok|okay|sure|approve|deny|drop|explain)\b|\b\d{1,2}\b')
 
 
@@ -140,14 +145,41 @@ def entries(lines):
 DELIVERED = 'report was delivered to you as a message'
 
 
-def news(entry, saves, handed):
+def report_text(entry):
+    """The text of the report a hand-back or task-notification delivers, '' when none is found."""
+    o = origin(entry)
+    if o.get('handbackReportText'):
+        return str(o['handbackReportText'])
+    content = (entry.get('message') or {}).get('content')
+    if isinstance(content, list):
+        content = '\n'.join(b.get('text', '') for b in content if isinstance(b, dict) and b.get('type') == 'text')
+    content = str(content or '')
+    result = re.search('<result>(.*?)(</result>|\\Z)', content, re.S)
+    return result[1] if result else content.split('The report follows:', 1)[1] if 'The report follows:' in content else ''
+
+
+def called(lines):
+    """The description of the Agent call that started each subagent, by its id, from the calls' tool results."""
+    found = {}
+    for entry in lines:
+        r = entry.get('toolUseResult')
+        if isinstance(r, dict) and r.get('agentId'):
+            found[str(r['agentId'])] = str(r.get('description') or '')
+    return found
+
+
+def news(entry, saves, handed, described=None):
     """Whether this entry is the report of a worker that is no save: a hand-back, or a task-notification that names
-    its agent and does not only repeat a hand-back."""
+    its agent and does not only repeat a hand-back. A report of a worker whose call says "save" (such as "Return the
+    save list text") is a save's when it opens on a save list. `described` maps a worker's id to its call's description."""
     sender = handback(entry)
-    if sender is not None:
-        return sender not in saves
     note = text_of((entry.get('message') or {}).get('content'))
     named = re.search(r'Agent "([^"]*)"', note) if note.startswith('<task-notification') else None
+    what = (described or {}).get(sender, '') if sender is not None else named[1] if named else ''
+    if SAVE_WORD.search(what) and LIST_REPORT.search(report_text(entry)):
+        return False
+    if sender is not None:
+        return sender not in saves
     told = re.search('<task-id>([^<]*)</task-id>', note)
     return bool(named) and not named[1].startswith('Save:') and not (told and told[1].strip() in handed and DELIVERED in note)
 
@@ -246,7 +278,7 @@ def is_save_turn(transcript, last_message):
             start = entry
             if not is_prompt(entry) or not ANSWER.search(text_of(content)):
                 break
-    if start is None or news(start, saves, handed):
+    if start is None or news(start, saves, handed, called(lines)):
         return False
     said = text_of(start['message'].get('content'))
     command = ' '.join(re.sub('<[^>]*>', ' ', said).split())  # `<command-name>/save</command-name>` and the like
