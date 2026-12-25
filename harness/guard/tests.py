@@ -3635,11 +3635,11 @@ class Save(ProjectCase):
         self.edit(at, 'docs/PROJECT.md', lambda t: t.replace('## Later', '- Add a login. Why: asked.\n\n## Later'))
         self.edit(at, 'docs/specs/login.md', SPEC)
         self.assertIn('docs/specs/login.md becomes Agreed and no list item names specs/login.md', self.not_ready('1. Add a login. Why: asked.'))
-        items = '1. Add a login. Why: asked. Agreed: specs/login.md'
+        items = '1. Add a login. Why: asked.\n2. specs/login.md: Draft to Agreed'  # writing.md's shapes: an item with more words is shown whole
         shown, warned = self.ready(items, 'Add a login').split('\n\nNote warnings', 1)  # nothing links the new spec
         self.assertIn('docs/specs/login.md is linked from no other note', warned)
         self.assertEqual(shown, '\n'.join([items, '', project.RECORDED] + [f'{n}. docs/specs/login.md: new in this save: {line}' for n, line in
-                                           enumerate(re.findall(r'(?m)^- (R\d\. .*)', SPEC), 2)]))  # the rest is in the log (D2)
+                                           enumerate(re.findall(r'(?m)^- (R\d\. .*)', SPEC), 3)]))  # the rest is in the log (D2)
         log = self.read(f'docs/work/save-log/{os.path.basename(at)[len("save-"):]}.md')
         for line in ['+- Add a login. Why: asked.', '+++ b/docs/specs/login.md'] + [f'+{l}' for l in SPEC.split('\n') if l]:
             self.assertIn(f'\n{line}\n', log)
@@ -6549,6 +6549,13 @@ class Installer(unittest.TestCase):
         self.settings_now(autoCompactWindow=300000)
         self.assertEqual(self.install('--uninstall').returncode, 0)
         self.assertEqual(self.settings_now(), {'autoCompactWindow': 300000, 'statusLine': mine})
+
+    def test_the_installed_installer_has_every_file_it_reads_and_installs_again(self):
+        self.assertEqual(self.install('--skip-plugins').returncode, 0)
+        self.assertIn(os.path.join('harness', 'cheap-agent.md'), self.files())
+        again = subprocess.run([sys.executable, os.path.join(self.cfg, 'harness', 'install.py'), '--config-dir',
+                                os.path.join(self.base, 'second'), '--skip-plugins'], env=self.env, capture_output=True, text=True, timeout=120)
+        self.assertEqual(again.returncode, 0, again.stderr)
 
     def test_an_older_install_moves_to_the_new_window(self):
         self.put('settings.json', '{"model": "x"}\n')
@@ -9727,6 +9734,61 @@ class SaveShrink(ProjectCase):
         self.assertFalse(project.replaced(f'Needs your call\n- Already approved: Reports next.\n{clash}', old))
         self.assertFalse(project.replaced(f'Needs your call\n**Already approved:** Reports next.\n{clash}', old))
         self.assertTrue(project.replaced(needs + '\nAlready approved: Use Postgres. Replaces: Use SQLite for storage', old))
+
+    def test_z6_only_a_canonical_tag_is_left_out_of_the_whole_line(self):
+        item = 'Decided\n1. Use Redis for the cache.'
+        for tag in ('(you, 2026-12-24)', '(agreed 2026-12-20)', '(assumed)', '(2026-12-24)', '(agreed 2026-12-20, tests changed 2026-12-24)',
+                    '(agreed, 2026-12-20; list changed you, 2026-12-24)'):
+            self.assertEqual(project.stated(item, f'Use Redis for the cache {tag}'), 'whole', tag)
+        for tag in ('(you, only in production, 2026-12-24)', '(agreed; never in dev)', '(you, 2026-12-24; commit 43fbd4d)'):
+            line = f'Use Redis for the cache {tag}'
+            self.assertEqual(project.stated(item, line), 'opening', tag)
+            self.assertEqual(project.opening(line, None).split()[:5], 'use redis for the cache'.split())
+            self.assertGreater(len(project.opening(line, None).split()), 5, tag)
+
+    def test_z7_an_item_says_whole_only_with_the_lines_own_words(self):
+        line = 'Use Redis for the cache (you, 2026-12-24)'
+        for own in ('Decided\n1. Use Redis for the cache only in production, not yet in dev.',
+                    'Decided\n1. Use Redis for the cache? Not decided, asked again next week.',
+                    'Decided\n1. Use Redis for the cache. Not: Memcached.'):
+            self.assertEqual(project.stated(own, line), 'opening', own)
+        for own in ('Decided\n1. Use Redis for the cache.', 'Decided\n1. Use Redis for the cache. Replaces: Use Memcached for the cache',
+                    'Decided\n1. Use Redis for the cache. Why: speed.', 'Decided\n1. Use Redis for the cache. Why: speed. Replaces: Use Memcached'):
+            self.assertEqual(project.stated(own, line), 'whole', own)
+        why = 'Use Redis for the cache. Why: speed. (you, 2026-12-24)'
+        self.assertEqual(project.stated('Decided\n1. Use Redis for the cache. Why: speed and cost.', why), 'opening')
+        self.assertEqual(project.stated('Decided\n1. Use Redis for the cache. Why: speed. Replaces: Use Memcached', why), 'whole')
+        self.save_of({}, {'docs/PROJECT.md': self.add(line)})
+        item = '1. Use Redis for the cache only in production, not yet in dev.'
+        self.assertEqual(self.shown_list(item), '\n'.join([item, '', self.HEADING, f'2. docs/PROJECT.md: new in this save: {line}']))
+
+    def test_z8_only_a_whole_check_result_or_progress_line_is_skipped(self):
+        spec = ('# Login\n\n## Check results\n- R2: passed 2026-12-02, suite\n'
+                '- R3: failed 2026-12-03\n- R1-R4: passed 2026-12-21, review\n- Use Redis too (you, 2026-12-24)\n- R5 passed soon\n')
+        self.assertEqual([s for _, s, _ in project.lines_in(spec, 'docs/specs/login.md')],
+                         ['Use Redis too (you, 2026-12-24)', 'R5 passed soon'])
+        state = ('# State\n\n## Progress\n- specs/login.md: R1 built (2026-12-24 10:00)\n'
+                 '- specs/login.md: Use Redis for the cache (you, 2026-12-24) (2026-12-24 10:00)\n'
+                 '\n## Now\n- specs/login.md: R2 built (2026-12-24 10:00)\n')
+        self.assertEqual([s for _, s, _ in project.lines_in(state, 'docs/STATE.md')],
+                         ['specs/login.md: Use Redis for the cache (you, 2026-12-24) (2026-12-24 10:00)',
+                          'specs/login.md: R2 built (2026-12-24 10:00)'])
+
+    def test_z9_a_check_result_of_any_status_is_not_a_recorded_line(self):
+        for result in ('R1: partial 2026-12-24, fake tests pass', 'R1: not checked, needs the owner', 'R1: instructed (writing.md step 3).',
+                       'R1: Passed 2026-12-24, suite', 'R1: passed (2026-12-24)', 'R1: passed on 2026-12-24', 'R1 and R2: passed 2026-12-24',
+                       'R1, R2 & R3: open', '**R1-R3**: passed soon', 'R1: passed 2026-12-24 (agreed, 2026-12-24)'):
+            self.assertEqual(project.lines_in(f'## Check results\n- {result}\n', 'docs/specs/login.md'), [], result)
+        spec = ('# Login\n\nStatus: Agreed 2026-12-01\n\nWhy: x.\n\n## Requirements\n- R1. WHEN a, THEN b.\n- R2. WHEN c, THEN d.\n\n'
+                '## Check results\n- R2: partial 2026-12-20, unit tests only\n')
+        self.repo()
+        self.notes(spec=spec)
+        at = self.draft('docs/PROJECT.md', 'docs/specs/login.md')
+        item = '1. Use Redis. Why: a.'
+        self.edit(at, 'docs/PROJECT.md', self.add('Use Redis. Why: a.'))
+        self.edit(at, 'docs/specs/login.md', lambda t: t.replace('partial 2026-12-20, unit tests only', 'passed 2026-12-24, suite')
+                  + '- R1: not checked, needs the owner\n')
+        self.assertEqual(self.ready(item).split('\n\nNote warnings')[0], item)
 
     def test_z5_words_in_a_link_that_ends_the_line_must_be_stated_too(self):
         line = 'Use Redis for the cache [unless we drop backups](STATE.md) (you, 2026-12-24)'

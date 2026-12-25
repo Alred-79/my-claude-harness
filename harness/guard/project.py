@@ -66,8 +66,13 @@ POINTER = re.compile(r'(?:[^\[\]():\n]{0,80}:\s*)?(?:\[[^\]\n]*\]\([^)\s]*\)[\s,
 SHOWN_PROBLEMS = 10  # refusals for recorded lines, then a count
 ITEM = re.compile(r'\s*(?:[-*+]|\d+[.)])\s+')
 JOIN = re.compile(r'\n[ \t]+(?!\s|[-*+] |\d+[.)] )')  # a wrapped line goes on the one before
-CHECK_RESULT = re.compile(r'[-*+]\s+(?:\*\*|__)?R\d+(?:\s*[-,]\s*R?\d+)*(?:\*\*|__)?:\s')  # - R3: passed <date>, ...
-PROGRESS = re.compile(r'- specs/[^\s/]+\.md: .+ \(\d{4}-\d\d-\d\d \d\d:\d\d\)')  # as --progress writes it
+DATE = r'\d{4}-\d\d-\d\d'
+# A tag of the shapes writing.md and the notes use: (you), (agreed, <date>), (<date>), (agreed <date>, tests changed <date>),
+# (agreed, <date>; list changed you, <date>). Only these are left out of a line's whole text; any other words in it count.
+CANON = re.compile(rf'\((?:(?:you|agreed|assumed)(?:,?\s+{DATE})?(?:[,;]\s+(?:\w+\s+){{0,2}}changed(?:\s+(?:you|agreed|assumed))?,?\s+{DATE})*'
+                   rf'|{DATE})\)')
+CHECK_RESULT = re.compile(r'[-*+]\s+(?:\*\*|__)?R\d+(?:(?:\s*(?:[-,&]|and\b))+\s*R?\d+)*(?:\*\*|__)?:\s')  # - R3: <any status>, ...
+PROGRESS = re.compile(rf'- specs/[^\s/]+\.md: .+ \({DATE} \d\d:\d\d\)')  # as --progress writes it
 REQUIREMENT = re.compile(r'(?:\*\*|__)?(R\d+)(?=\*\*|__|[.:)]|\s+WHEN\b)')
 BUSY = ('MERGE_HEAD', 'CHERRY_PICK_HEAD', 'REVERT_HEAD', 'rebase-merge', 'rebase-apply', 'sequencer')
 COMPACT = ("Add two headings to the summary, each only if it has something under it. 'Agreed but not saved': what the "
@@ -586,7 +591,7 @@ def lines_in(text, name=''):
             open_ = False
             continue
         if (name.startswith('docs/specs/') and re.match(r'checks?\b', section) and CHECK_RESULT.match(s)
-                or name == 'docs/STATE.md' and PROGRESS.fullmatch(s)):
+                or name == 'docs/STATE.md' and section == 'progress' and PROGRESS.fullmatch(s) and tag(s) not in ('you', 'agreed')):
             open_ = False
             continue
         item = bool(ITEM.match(line))
@@ -672,9 +677,10 @@ def cut(line, at=CUT):
 def opening(line, n=8):
     """The words a list item must give to name a line: the first 8 of its bare() text, less links that end it, such as
     "[more](decisions/x.md)", and less the target of any other link. A line that is only links opens with their text.
-    n=None gives all its words, the text of every link kept and only link targets dropped."""
+    n=None gives all its words, the text of every link kept and only link targets dropped, and its tag left out only if
+    CANON (a tag with other words in it keeps them)."""
     m = last_tag(line)
-    line = f'{line[:m.start()]} {line[m.end():]}' if m else line
+    line = f'{line[:m.start()]} {line[m.end():]}' if m and (n is not None or CANON.fullmatch(m[0])) else line
     first = lambda s: ' '.join(words(re.sub(r'\[([^\]\n]*)\]\([^)\s]*\)', r'\1', s)).split()[:n])
     if n is None:
         return first(line)
@@ -744,13 +750,20 @@ def statements(own):
 
 
 def stated(own, line):
-    """'whole' if an item of statements() starts with all the words of this line (as opening() counts them), 'opening'
-    if one starts only with its opening(), else ''. An empty opening is held by none."""
+    """'whole' if an item of statements() has the words of this line (as opening() counts them) and no others, once a
+    Replaces: clause that ends it is left out, and a Why: clause too if the line has none; 'opening' if an item starts
+    with its opening(), else ''. An empty opening is held by none."""
     key, whole = opening(line), opening(line, None)
     if not key:
         return ''
     held = statements(own)
-    return 'whole' if any(s.startswith(f'{whole} ') for s in held) else 'opening' if any(s.startswith(f'{key} ') for s in held) else ''
+
+    def said(s):
+        if s.strip() == whole:
+            return True
+        s = re.sub(r'(?:^| )replaces .*', '', s).strip()
+        return s == whole or ' why ' not in f' {whole} ' and re.sub(r'(?:^| )why .*', '', s).strip() == whole
+    return 'whole' if any(said(s) for s in held) else 'opening' if any(s.startswith(f'{key} ') for s in held) else ''
 
 
 def recorded_changes(files, was, own=''):

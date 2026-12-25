@@ -142,7 +142,7 @@ def repo_skills():
     out = {}
     own = os.path.join(REPO, 'skills')
     for root in (own, os.path.join(own, 'third-party')):
-        for d in sorted(os.listdir(root)):
+        for d in sorted(os.listdir(root)) if os.path.isdir(root) else []:  # an installed copy has no third-party/
             if os.path.isfile(os.path.join(root, d, 'SKILL.md')):
                 out.setdefault(d, os.path.join(root, d))
     return out
@@ -250,8 +250,9 @@ class Install:
             dst = os.path.join(self.h, 'guard', f)
             shutil.copy2(os.path.join(REPO, 'harness', 'guard', f), dst)
             os.chmod(dst, 0o755)
-        for f in ('menus.py', 'install.py', 'plugins.json'):
-            shutil.copy2(os.path.join(REPO, 'harness', f), os.path.join(self.h, f))
+        os.makedirs(os.path.join(self.h, 'launchd'), exist_ok=True)
+        for f in ('menus.py', 'install.py', 'plugins.json', 'cheap-agent.md', 'launchd/local.claude-queue.plist.template'):
+            shutil.copy2(os.path.join(REPO, 'harness', f), os.path.join(self.h, f))  # the installed install.py reads them too
         os.makedirs(os.path.join(self.h, 'rules'), exist_ok=True)
         for f in RULE_FILES:
             with open(os.path.join(REPO, 'harness', 'rules', f)) as src:
@@ -273,7 +274,6 @@ class Install:
                  .replace('{{CONFIG_ENV}}', '' if is_default(self.cfg) else
                           f'\n    <key>CLAUDE_CONFIG_DIR</key><string>{self.cfg}</string>')
                  .replace('{{LOG}}', os.path.join(self.h, 'guard', 'state', 'scheduler.log')))
-        os.makedirs(os.path.join(self.h, 'launchd'), exist_ok=True)
         with open(os.path.join(self.h, 'launchd', 'local.claude-queue.plist'), 'w') as f:
             f.write(plist)
 
