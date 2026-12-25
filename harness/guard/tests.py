@@ -8684,6 +8684,61 @@ class HandoffHook(unittest.TestCase):
                 contextlib.redirect_stderr(io.StringIO()):
             self.assertIsNone(guard.handoff_note(None, self.hook()))
 
+    def turns(self, n, start=0):
+        """n small assistant replies, each followed by its tool result."""
+        return ''.join(self.turn(10, mid=f'm{i}') + self.result(f'm{i}') for i in range(start, start + n))
+
+    def test_r7_told_at_85_percent_of_max_turns_and_not_below(self):
+        self.agent_file('capped', 'maxTurns: 40\n')
+        self.write(self.turns(33))
+        self.assertEqual(handoff.note(self.hook(kind='capped')), '')
+        self.write(self.turns(34))
+        note = handoff.note(self.hook(kind='capped'))
+        self.assertIn('34 of your 40 turns', note)
+        for word in ('Save your work', 'HANDOFF', 'goal', 'done', 'remaining', 'key file paths', 'decisions made', 'next step'):
+            self.assertIn(word, note)
+        self.write(self.turns(36))
+        self.assertEqual(handoff.note(self.hook(kind='capped')), '')   # once
+
+    def test_r7_one_reply_with_several_tool_calls_is_one_turn(self):
+        self.agent_file('capped', 'maxTurns: 4\n')
+        self.write(*[self.turn(10, mid='a') + self.result('a')] * 9, self.turns(2))
+        self.assertEqual(handoff.note(self.hook(kind='capped')), '')   # 3 turns
+
+    def test_r7_counts_as_the_transcript_grows(self):
+        self.agent_file('capped', 'maxTurns: 10\n')
+        path = self.write(self.turns(5))
+        self.assertEqual(handoff.note(self.hook(kind='capped')), '')
+        half = self.turn(10, mid='m8')
+        with open(path, 'a') as f:
+            f.write(self.turn(10, mid='m4') + self.turns(3, 5) + half[:30])   # more of m4, then a line still being written
+        self.assertEqual(handoff.note(self.hook(kind='capped')), '')   # 8 turns
+        with open(path, 'a') as f:
+            f.write(half[30:])
+        self.assertIn('9 of your 10 turns', handoff.note(self.hook(kind='capped')))
+
+    def test_r7_count_is_per_agent(self):
+        self.agent_file('capped', 'maxTurns: 10\n')
+        self.write(self.turns(8))
+        self.write(self.turns(2), aid='a2')
+        self.assertEqual(handoff.note(self.hook(kind='capped')), '')
+        self.assertEqual(handoff.note(self.hook('a2', kind='capped')), '')   # not 10 together
+        self.write(self.turns(9))
+        self.assertIn('9 of your 10', handoff.note(self.hook(kind='capped')))
+        self.assertEqual(handoff.note(self.hook('a2', kind='capped')), '')
+
+    def test_r7_no_max_turns_no_warning(self):
+        self.write(self.turns(500))
+        self.assertEqual(handoff.note(self.hook()), '')   # a window, no maxTurns
+        self.assertEqual(os.listdir(self.state), [])
+
+    def test_r2_r7_context_and_turns_share_the_one_note(self):
+        self.agent_file('both', 'maxTurns: 10\nautoCompactWindow: 150000\n')
+        self.write(self.turn(100000))
+        self.assertIn('tokens', handoff.note(self.hook(kind='both')))
+        self.write(self.turns(10))
+        self.assertEqual(handoff.note(self.hook(kind='both')), '')
+
     def test_r5_reads_only_the_tail(self):
         path = self.write(self.turn(90000, mid='a'), *[self.result('a', 1000)] * (handoff.CAP // 1000 + 50))
         self.assertIsNone(handoff.last_context(path))                        # the usage line lies past the cap

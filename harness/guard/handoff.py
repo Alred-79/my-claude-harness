@@ -1,10 +1,14 @@
 #!/usr/bin/env python3
-"""A subagent near the end of its window is told once to finish its step and end with a HANDOFF block
+"""A subagent near the end of its window or of its turns is told once to finish its step and end with a HANDOFF block
 (docs/specs/handoff-hook.md). guard.py calls note() on PostToolUse, so no second Python start is added.
 
 The window is `autoCompactWindow` in the agent's own file, and the note is measured against OFFSET below it, where it compacts. The current context is the input, cache read, cache creation
 and output tokens of the transcript's latest assistant reply, read from the tail of the file only (R5). agentview.py uses
-the same reader (R6). Any error adds nothing (R4)."""
+the same reader (R6).
+
+The turn limit is `maxTurns` in the same file. A turn is one assistant message id in the agent's transcript, so parallel tool
+calls count once. Each call reads only what was appended since the last one, and keeps the count in the state folder (R7).
+Any error adds nothing (R4)."""
 import json, os, re
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -18,9 +22,14 @@ CONTEXT = ('input_tokens', 'cache_read_input_tokens', 'cache_creation_input_toke
 SPENT = ('input_tokens', 'cache_creation_input_tokens', 'output_tokens')   # what agentview counts as used up
 NAME = re.compile(r'[\w.-]+')
 FIELD = re.compile(r'^autoCompactWindow:\s*(\d+)\s*$', re.M)
+TURNS = re.compile(r'^maxTurns:\s*(\d+)\s*$', re.M)
 NOTE = ('Your context is past 85% of the point where you compact ({used:,} of {window:,} tokens). Finish your current step, then stop and '
         'end your reply with a HANDOFF block that gives the goal, what is done, what is remaining, the key file paths, the '
         'decisions made and the next step, as your worker rules say. A fresh worker finishes from it. Start no new work.')
+TURN_NOTE = ('You are at {turns} of your {cap} turns. Claude Code stops you at the limit with no warning, and an agent stopped there '
+             'returns nothing. Save your work to files now, finish your current step, then stop and end your reply with a HANDOFF '
+             'block that gives the goal, what is done, what is remaining, the key file paths, the decisions made and the next '
+             'step, as your worker rules say. A fresh worker finishes from it. Start no new work.')
 
 
 def count(usage, keys=CONTEXT):
@@ -61,8 +70,34 @@ def last_context(path, cap=CAP, chunk=CHUNK):
     return None
 
 
-def window(kind, agents=None):
-    """`autoCompactWindow` from the frontmatter of the agent file for `kind`, or None."""
+def turns_so_far(path, seen):
+    """The turns in a transcript: one for each new assistant message id. `seen` is a state file with the bytes already
+    counted, so each call reads only the lines added since. A line still being written waits for the next call."""
+    try:
+        with open(seen, encoding='utf-8') as f:
+            pos, n, last = json.load(f)
+    except (OSError, ValueError, TypeError):
+        pos, n, last = 0, 0, None
+    with open(path, 'rb') as f:
+        f.seek(pos)
+        for line in f:
+            if not line.endswith(b'\n'):
+                break
+            pos += len(line)
+            if not context_of(line):
+                continue
+            mid = json.loads(line)['message'].get('id')
+            if mid != last:
+                n, last = n + 1, mid
+    tmp = f'{seen}.{os.getpid()}'
+    with open(tmp, 'w', encoding='utf-8') as f:
+        json.dump([pos, n, last], f)
+    os.replace(tmp, seen)
+    return n
+
+
+def window(kind, agents=None, field=FIELD):
+    """`autoCompactWindow`, or another `field`, from the frontmatter of the agent file for `kind`, or None."""
     if not isinstance(kind, str) or not NAME.fullmatch(kind) or kind.startswith('.'):
         return None
     try:
@@ -73,7 +108,7 @@ def window(kind, agents=None):
     if not text.startswith('---'):
         return None
     head = text[3:].split('\n---', 1)[0]
-    found = FIELD.search(head)
+    found = field.search(head)
     return int(found.group(1)) or None if found else None
 
 
@@ -91,21 +126,33 @@ def own_transcript(hook):
 
 
 def note(hook, state=None):
-    """The note for this tool call, or ''. Said once per agent, marked by a file made with O_EXCL."""
+    """The note for this tool call, or ''. Said once per agent for either limit, marked by a file made with O_EXCL."""
     try:
         if not hook.get('agent_id'):   # R3: a main chat
             return ''
-        size = window(hook.get('agent_type'))
-        path = size and own_transcript(hook)
-        point = size - OFFSET   # where it really compacts
-        used = path and point > 0 and last_context(path)
-        if not used or used < SHARE * point:
+        kind = hook.get('agent_type')
+        size, cap = window(kind), window(kind, field=TURNS)
+        path = (size or cap) and own_transcript(hook)
+        if not path:
             return ''
         if not state:
             import usage
             state = usage.STATE
         safe = re.sub(r'[^\w.-]', '_', f"{hook.get('session_id')}-{hook['agent_id']}")
-        os.close(os.open(os.path.join(state, f'handoff-{safe}'), os.O_CREAT | os.O_EXCL | os.O_WRONLY))
+        marker, text = os.path.join(state, f'handoff-{safe}'), ''
+        if os.path.exists(marker):
+            return ''
+        if cap:
+            turns = turns_so_far(path, os.path.join(state, f'turns-{safe}'))
+            if turns >= SHARE * cap:
+                text = TURN_NOTE.format(turns=turns, cap=cap)
+        point = size - OFFSET if size else 0   # where it really compacts
+        if not text and point > 0:
+            used = last_context(path)
+            if used and used >= SHARE * point:
+                text = NOTE.format(used=used, window=point)
+        if text:
+            os.close(os.open(marker, os.O_CREAT | os.O_EXCL | os.O_WRONLY))
     except Exception:   # R4, and FileExistsError for R2
         return ''
-    return NOTE.format(used=used, window=point)
+    return text
