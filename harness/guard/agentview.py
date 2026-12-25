@@ -38,6 +38,7 @@ WIDTH = 28
 DAY = 86400           # Tasks: orchestrators whose transcript moved this recently
 GIT_WAIT = 2          # seconds for each git call
 SHOWN = 5             # paths named on one Overlaps line
+NAME_CAP = 60         # characters of one path on an Overlaps line, so five fit a wide terminal line
 
 
 # --- reading the logs
@@ -509,19 +510,37 @@ def task_lines(rows):
 
 # --- Overlaps: among running orchestrators only
 
-def git(folder, *args):
-    """What git prints in this folder, or None: no git, no repo, no folder, or too slow. It takes no lock."""
+# Every git call runs in repos whose config may not be the user's, so nothing in it may run a command.
+SAFE_GIT = ('-c', 'core.fsmonitor=false', '-c', 'core.hooksPath=/dev/null')
+
+
+def run_git(folder, *args):
+    """git's finished run in this folder, or None: no git, no folder, or too slow. It takes no lock."""
     try:
-        done = subprocess.run(['git', '-C', folder, *args], capture_output=True, timeout=GIT_WAIT,
+        return subprocess.run(['git', *SAFE_GIT, '-C', folder, *args], capture_output=True, timeout=GIT_WAIT,
                               env=dict(os.environ, GIT_OPTIONAL_LOCKS='0'))
     except (OSError, ValueError, subprocess.SubprocessError):
         return None
-    return done.stdout.decode('utf-8', 'replace') if done.returncode == 0 else None
+
+
+def git(folder, *args):
+    """What git prints in this folder, or None: no git, no repo, no folder, or too slow."""
+    done = run_git(folder, *args)
+    return done.stdout.decode('utf-8', 'replace') if done and done.returncode == 0 else None
+
+
+def has_filter(root):
+    """Whether the repo's own config sets a filter, whose clean or process command status would run. A check that
+    fails counts as yes. Only exit 1, git's "no match", means no."""
+    done = run_git(root, 'config', '--local', '--name-only', '--get-regexp', r'^filter\.')
+    return done is None or done.returncode != 1 or bool(done.stdout.strip())
 
 
 def changed(root):
-    """Every changed or untracked file of a repo, as absolute paths."""
-    entries = iter((git(root, 'status', '--porcelain', '-z', '-uall') or '').split('\0'))
+    """Every changed or untracked file of a repo, as absolute paths. A repo that sets its own filter is skipped."""
+    if has_filter(root):
+        return []
+    entries = iter((git(root, 'status', '--porcelain', '-z', '-uall', '--ignore-submodules=all') or '').split('\0'))
     found = []
     for entry in entries:
         if len(entry) > 3:
@@ -537,7 +556,7 @@ def covers(entry, path):
 
 
 def named(paths, root):
-    shown = [p[len(root) + 1:] if p.startswith(root + '/') else p for p in sorted(paths)]
+    shown = [short(p[len(root) + 1:] if p.startswith(root + '/') else p, NAME_CAP) for p in sorted(paths)]
     return ', '.join(shown[:SHOWN]) + (f' (+{len(shown) - SHOWN} more)' if len(shown) > SHOWN else '')
 
 
@@ -579,7 +598,7 @@ def overlaps(rows):
                 continue
             pairs = [(x, y) for x in live[a][1] for y in live[b][1] if covers(x, y) or covers(y, x)]
             both = {y if covers(x, y) else x for x, y in pairs}
-            who = f'({os.path.basename(a)}, {os.path.basename(b)})'
+            who = f'({short(os.path.basename(a))}, {short(os.path.basename(b))})'
             if both:
                 out.append(f'owned twice  {named(both, live[a][0])}  {who}')
             if live[a][0] == live[b][0]:
@@ -590,7 +609,7 @@ def overlaps(rows):
         loose = [p for p in changed(repo) if p not in live and p != os.path.join(repo, 'docs', 'STATE.md')
                  and not any(covers(e, p) for e in entries)]
         if loose:
-            out.append(f'no owner  {os.path.basename(repo)}: {named(loose, repo)}')
+            out.append(f'no owner  {short(os.path.basename(repo))}: {named(loose, repo)}')
     for t, roots in started:
         for root in sorted(roots):
             late = []
@@ -611,8 +630,14 @@ def clock(epoch):
     return time.strftime('%H:%M', time.localtime(epoch))
 
 
+def clean(text):
+    """Text from a log, a file name or git, safe to print: each control or format character (newline, tab, ESC,
+    C0, C1, DEL, bidi marks such as U+202E) becomes ?, so no name moves the cursor, colours or reorders the screen."""
+    return ''.join(c if c == ' ' or c.isprintable() else '?' for c in str(text))
+
+
 def short(text, n=WIDTH):
-    text = ' '.join(str(text).split())
+    text = ' '.join(clean(text).split())
     return text if len(text) <= n else text[:n - 1] + '~'
 
 
@@ -698,12 +723,12 @@ def screen(now=None, state=None, projects=None):
         elif a.get('unbound') and a['start'] and now - a['start'] >= BLOCKED:
             blocked = f'! blocked {int((now - a["start"]) // 60)} min  {name}  has waited to start (slot or approval)'
         elif pending and pending['name'] not in WAITS and a['quiet'] >= BLOCKED:
-            blocked = f'! blocked {int(a["quiet"] // 60)} min  {name}  waiting on {pending["name"]} (approval or a long run)'
+            blocked = f'! blocked {int(a["quiet"] // 60)} min  {name}  waiting on {short(pending["name"])} (approval or a long run)'
         if blocked:
             warnings.append(blocked)
         elif not paused and a['quiet'] >= IDLE and not a.get('unbound') and not (pending and pending['name'] in WAITS and waiting_on_child(a, by_id)):
             last = a['actions'][-1]['name'] if a['actions'] else 'nothing yet'
-            warnings.append(f'! idle {int(a["quiet"] // 60)} min  {name}  last: {last}')
+            warnings.append(f'! idle {int(a["quiet"] // 60)} min  {name}  last: {short(last)}')
         loop = circles(a['actions'])
         if loop:
             warnings.append(f'! circles  {name}  {short(loop[0], 40)} x{loop[1]}, nothing changing')

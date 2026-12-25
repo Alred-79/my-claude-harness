@@ -108,7 +108,7 @@ SAVE_LIST = re.compile(r'(?m)^[\s#*_>]*(Needs your call|Decided|Specs|Dropped|Fo
 # Every newline is matched in one way only, so a long run of them stays linear.
 LIST_REPORT = re.compile(r'\A[\s`#*_>]*(Needs your call|Decided|Specs|Dropped|For later)[*_:]*[ \t]*\r?\n'
                          r'(?:[ \t>]*\r?\n)*[ \t*_>]*\d+[.)] ')
-SAVE_WORD = re.compile(r'(?i)\bsave\b')
+SAVE_WORD = re.compile(r'(?i)\bsave\s+list\b')   # a call such as "Return the save list text", not "Finish the save shrink"
 ANSWER = re.compile(r'(?i)^\W*(yes|no|ok|okay|sure|approve|deny|drop|explain)\b|\b\d{1,2}\b')
 
 
@@ -170,8 +170,8 @@ def called(lines):
 
 def news(entry, saves, handed, described=None):
     """Whether this entry is the report of a worker that is no save: a hand-back, or a task-notification that names
-    its agent and does not only repeat a hand-back. A report of a worker whose call says "save" (such as "Return the
-    save list text") is a save's when it opens on a save list. `described` maps a worker's id to its call's description."""
+    its agent and does not only repeat a hand-back. A report of a worker whose call says "save list" (such as "Return
+    the save list text") is a save's when it opens on a save list. `described` maps a worker's id to its call's description."""
     sender = handback(entry)
     note = text_of((entry.get('message') or {}).get('content'))
     named = re.search(r'Agent "([^"]*)"', note) if note.startswith('<task-notification') else None

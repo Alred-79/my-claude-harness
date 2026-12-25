@@ -5219,7 +5219,7 @@ class Wrapup(unittest.TestCase):
 
     def test_a_real_report_that_opens_on_a_list_group_still_gets_its_wrapup(self):
         """Reviewer: a build orchestrator's report may open on `## Decided` and main may repeat it. Only a worker whose
-        call says "save" returns a save list, so this round is asked."""
+        call says "save list" returns a save list, so this round is asked."""
         body = '\n1. Added the retry to sync.py and 14 tests pass.\n2. Migration 004 applied locally.\n'
         for i, group in enumerate(('Decided', '## Decided', '**Decided:**', 'Specs', '## Specs', 'Dropped',
                                    'For later', '**Needs your call**')):
@@ -5233,6 +5233,21 @@ class Wrapup(unittest.TestCase):
         log = [dict(self.PROMPT, uuid='a'), self.agent('Build it', 'orchestrator', run_in_background=True),
                self.launched('Build it', 'b1'), self.reported('b1', mixed), self.said(mixed)]
         self.assertEqual(self.stop(log, session_id='rlm', last_assistant_message=mixed)['decision'], 'block')
+
+    def test_only_a_call_that_says_save_list_returns_a_save_list(self):
+        """A worker whose call says "save" but not "save list" (such as "Finish the save shrink") reports work, even
+        when its report opens on `Decided` then `1.`. The live call that did return the list said "save list"."""
+        report = 'Decided\n1. Cut the old notes.\n2. Shrank STATE.md to 40 lines.\n'
+        for desc in ('Finish the save shrink', 'Save shrink round 2', 'Fix the saved file'):
+            for came in (self.reported('b1', report), self.notified(desc, 'b1', report)):
+                log = [dict(self.PROMPT, uuid='a'), self.agent(desc, 'orchestrator', run_in_background=True),
+                       self.launched(desc, 'b1'), came, self.said(report)]
+                out = self.stop(log, session_id='ss1', last_assistant_message=report)
+                self.assertEqual((out or {}).get('decision'), 'block', (desc, came['origin']['kind']))
+        for desc in ('Return reversal save list text', 'Return the SAVE LIST text'):   # the first is the live call
+            log = [dict(self.PROMPT, uuid='a'), self.agent(desc, 'worker-haiku', run_in_background=True),
+                   self.launched(desc, 'h1'), self.reported('h1', self.LIST), self.said(self.SHOWN)]
+            self.assertIsNone(self.stop(log, session_id='ss2', last_assistant_message=self.SHOWN), desc)
 
     def test_a_long_run_of_newlines_in_a_report_is_fast(self):
         for text in ('Decided' + '\n' * 20000 + 'x', '#' * 100000, '\n' * 20000 + 'Decided\n1. x'):
@@ -8211,6 +8226,109 @@ class AgentViewTasks(unittest.TestCase):
         for path in ('src/a.py', 'pkg/mine.py', 'one.md', 'STATE.md'):
             self.assertNotIn(path, line)
 
+    def committed(self, *paths):
+        subprocess.run(['git', '-C', self.root, 'add', *paths], check=True)
+        subprocess.run(['git', '-C', self.root, '-c', 'user.email=a@b', '-c', 'user.name=t', 'commit', '-qm', 'i'],
+                       check=True)
+
+    def trap(self, name):
+        """A script that leaves a marker file when anything runs it."""
+        marker = os.path.join(TMP, f'ran-{name}-{os.getpid()}')
+        if os.path.exists(marker):
+            os.remove(marker)
+        script = self.put(f'.git/{name}.sh', f'#!/bin/sh\ntouch "{marker}"\ncat\n')
+        os.chmod(script, 0o755)
+        return script, marker
+
+    def test_git_status_never_runs_the_repos_fsmonitor_or_hooks(self):
+        self.put('src/a.py')
+        self.committed('src/a.py')
+        script, marker = self.trap('fsmonitor')
+        subprocess.run(['git', '-C', self.root, 'config', 'core.fsmonitor', script], check=True)
+        os.makedirs(os.path.join(self.root, '.git', 'hooks'), exist_ok=True)
+        os.link(script, os.path.join(self.root, '.git', 'hooks', 'post-index-change'))
+        self.put('src/a.py', 'changed\n')
+        self.put('lib/new.py')
+        self.orch('o1', 'One', plan=self.plan('docs/plans/one.md', ['pkg/']))
+        real, calls = subprocess.run, []
+        with unittest.mock.patch.object(agentview.subprocess, 'run', lambda argv, **kw: calls.append(argv) or real(argv, **kw)):
+            line = next(l for l in self.section('Overlaps') if 'no owner' in l)
+        self.assertIn('src/a.py', line)
+        self.assertFalse(os.path.exists(marker))
+        gits = [a for a in calls if a[0] == 'git']
+        self.assertTrue(any('status' in a for a in gits))
+        for argv in gits:
+            for setting in ('core.fsmonitor=false', 'core.hooksPath=/dev/null'):
+                self.assertIn(setting, argv)
+            if 'status' in argv:
+                self.assertIn('--ignore-submodules=all', argv)
+        subprocess.run(['git', '-C', self.root, 'status'], capture_output=True, stdin=subprocess.DEVNULL, timeout=20)
+        self.assertTrue(os.path.exists(marker))   # the trap works
+
+    def test_a_repo_with_a_local_filter_is_skipped(self):
+        script, marker = self.trap('clean')
+        subprocess.run(['git', '-C', self.root, 'config', 'filter.x.clean', script], check=True)
+        self.put('.gitattributes', '*.txt filter=x\n')
+        self.put('notes.txt', 'one\n')
+        self.committed('.gitattributes', 'notes.txt')
+        os.remove(marker)
+        self.put('notes.txt', 'two\n', ago=-5)   # same size, newer: status must run the filter to compare
+        self.put('lib/new.py')
+        self.orch('o1', 'One', plan=self.plan('docs/plans/one.md', ['pkg/']))
+        self.assertNotIn('no owner', self.overlaps())
+        self.assertFalse(os.path.exists(marker))
+        subprocess.run(['git', '-C', self.root, 'status'], capture_output=True, stdin=subprocess.DEVNULL, timeout=20)
+        self.assertTrue(os.path.exists(marker))   # the trap works
+
+    def test_a_filter_check_that_fails_skips_the_repo(self):
+        self.put('lib/new.py')
+        self.assertEqual(agentview.changed(self.root), [os.path.join(self.root, 'lib/new.py')])
+        real = subprocess.run
+        def broken(argv, **kw):
+            if 'config' in argv:
+                return subprocess.CompletedProcess(argv, 128, b'', b'fatal')
+            return real(argv, **kw)
+        with unittest.mock.patch.object(agentview.subprocess, 'run', broken):
+            self.assertEqual(agentview.changed(self.root), [])
+        def slow(argv, **kw):
+            if 'config' in argv:
+                raise subprocess.TimeoutExpired(argv, 2)
+            return real(argv, **kw)
+        with unittest.mock.patch.object(agentview.subprocess, 'run', slow):
+            self.assertEqual(agentview.changed(self.root), [])
+
+    BAD_NAMES = ('red\x1b[31mtext', 'csi\x9bthing', 'two\nlines', 'cr\rtab\there', 'flip\u202ecod.exe',
+                 'iso\u2066x\u2069y\u200ez\u200f', 'del\x7fc1\x85', 'n' * 5000)
+
+    def assertClean(self, text):
+        for line in text.split('\n'):
+            bad = [c for c in line if not c.isprintable()]
+            self.assertEqual(bad, [], repr(line[:80]))
+            self.assertLessEqual(len(line), 600, line[:80])
+
+    def test_names_that_reach_the_screen_are_cleaned_and_capped(self):
+        for name in self.BAD_NAMES:
+            for shown in (agentview.short(name), agentview.short(name, 48), agentview.named(['/r/' + name], '/r')):
+                self.assertClean(shown)
+                self.assertNotIn('\n', shown)
+            self.assertTrue(agentview.clean(name).isprintable())
+        self.assertEqual(agentview.short('red\x1b[31mtext', 40), 'red?[31mtext')
+        self.assertEqual(agentview.named(['/r/a\u202eb'], '/r'), 'a?b')
+        self.assertLessEqual(len(agentview.named(['/r/' + 'n' * 5000], '/r')), agentview.NAME_CAP)
+        self.assertEqual(agentview.short('plain words  here'), 'plain words here')
+
+    def test_bad_names_in_tasks_files_and_plans_are_cleaned_on_screen(self):
+        for i, name in enumerate(self.BAD_NAMES):
+            if len(name) < 255:
+                self.put(f'lib/{name}.py')
+            self.orch(f'o{i}', name, plan=self.plan(f'docs/plans/{name[:200]}.md' if '\n' not in name and len(name) < 255
+                                                      else f'docs/plans/p{i}.md', ['src/shared.py']))
+        out = self.view()
+        self.assertIn('no owner', out)
+        self.assertIn('owned twice', out)
+        self.assertNotIn('\x1b', out)
+        self.assertClean(out)
+
     def test_two_running_plans_on_one_spec(self):
         self.orch('o1', 'One', plan=self.plan('docs/plans/one.md', spec='menu'))
         self.orch('o2', 'Two', plan=self.plan('docs/plans/two.md', spec='menu'))
@@ -8236,7 +8354,8 @@ class AgentViewTasks(unittest.TestCase):
 
     def test_a_rename_or_copy_in_porcelain_gives_the_new_path_only(self):
         out = ' R new.py\0old.py\0C  copy.py\0orig.py\0 M plain.py\0'
-        with unittest.mock.patch.object(agentview, 'git', return_value=out):
+        with unittest.mock.patch.object(agentview, 'git', return_value=out), \
+                unittest.mock.patch.object(agentview, 'has_filter', return_value=False):
             self.assertEqual(agentview.changed('/r'), ['/r/new.py', '/r/copy.py', '/r/plain.py'])
 
     def test_tasks_show_the_ten_most_recent_then_a_count(self):
