@@ -4320,11 +4320,13 @@ class Save(ProjectCase):
         at = self.draft('docs/notes/data.md')
         self.edit(at, 'docs/notes/data.md', '# Data\n')
         self.assertEqual(self.ready('1. Tidy. Replaces: Keep a year of logs. Why: audits.\n2. Replaces: Back up nightly to the second disk.'
-                                    '\n3. Replaces: Cards only. Why: fees.\n4. Replaces: Show a total.').split('Recorded decisions this save takes out, rewords or retags (answer keep <n> to keep one):')[1],
-                         '\n5. docs/notes/data.md: Keep a year of logs. Why: audits. (you, 2026-12-01)'
-                         '\n6. docs/notes/data.md: Back up nightly to the second disk. (agreed, 2026-12-01)'
-                         '\n7. docs/notes/data.md: **Cards only.** Why: fees.'
-                         '\n8. docs/notes/data.md: Show a total.')  # the assumed line goes silently, a plain one in notes/ does not
+                                    '\n3. Replaces: Cards only. Why: fees.\n4. Replaces: Show a total.\n5. Replaces: R9: passed').split('Recorded decisions this save takes out, rewords or retags (answer keep <n> to keep one):')[1],
+                         '\n6. docs/notes/data.md: Keep a year of logs. Why: audits. (you, 2026-12-01)'
+                         '\n7. docs/notes/data.md: Back up nightly to the second disk. (agreed, 2026-12-01)'
+                         '\n8. docs/notes/data.md: **Cards only.** Why: fees.'
+                         '\n9. docs/notes/data.md: Show a total.'
+                         '\n10. docs/notes/data.md: R9: passed')  # the assumed line goes silently, a plain one in notes/ does not,
+        # and a check result is skipped only in a spec (security review of a31e2a0)
 
     def test_a_changed_requirement_loses_its_old_result(self):
         self.repo()
@@ -9288,7 +9290,7 @@ class SaveShrink(ProjectCase):
 
     def states(self, name, line):
         return (f'{name}: "{line}" would be recorded as a decision no list item states: {project.opening(line)}. State it in '
-                'an item, or take it out of the copies')
+                'a Decided or Already approved item, or, only if the user has not approved it, take it out of the copies')
 
     def test_r1_a_new_tagged_line_no_item_states_is_refused_and_one_an_item_states_is_not(self):
         self.save_of({}, {'docs/PROJECT.md': self.add('Drop the free tier (you, 2026-12-24)')})
@@ -9394,7 +9396,7 @@ class SaveShrink(ProjectCase):
         old = 'Keep logs for a year in the archive. Why: audits. (you, 2026-12-01)'
         new = 'Keep logs for a year in the archive. Why: audits and tax. (you, 2026-12-01)'
         self.save_of({'docs/PROJECT.md': self.add(old)}, {'docs/PROJECT.md': lambda t: t.replace(old, new)})
-        items = '1. Logs kept for tax too. Replaces: Keep logs for a year in the archive'
+        items = '1. Keep logs for a year in the archive. Why: audits and tax. Replaces: Keep logs for a year in the archive'
         self.assertEqual(self.shown_list(items), '\n'.join([items, '', self.HEADING, f'2. docs/PROJECT.md: was {old} / now {new}']))
 
     def test_m3_writing_mds_own_shapes_pass_ready(self):
@@ -9642,6 +9644,98 @@ class SaveShrink(ProjectCase):
                     f'## Needs your call\n1. a\n{rep}', f' Needs your call\n1. a\n{rep}'):
             self.assertEqual([d for d in project.decided(own) if d.strip()], [], own)
         self.assertEqual([d for d in project.decided('Needs your call\n1. a\n\n# Decided\n2. b\nSpecs\n3. c') if d.strip()], ['2. b', '3. c'])
+
+    # ---- security review of --ready (a31e2a0)
+    def test_z1_only_a_decided_or_specs_item_that_opens_with_the_line_states_it(self):
+        line = 'Use Postgres for storage. (you, 2026-12-24)'
+        for own in ('Needs your call\n1. Clash: Use Postgres for storage against SQLite. Recommended: Use Postgres for storage.',
+                    'Decided\n1. x\n\nDropped\n2. Use Postgres for storage.',
+                    'Decided\n1. Not doing Use Postgres for storage.', 'Decided\n1. Asked: use postgres for storage? Later.',
+                    '1. Clash: Use Postgres for storage against SQLite.', '1. Assumed: Use Postgres for storage. Recommended: keep.',
+                    'Decided\n1. x\n   Use Postgres for storage, wrapped.'):
+            self.assertFalse(project.stated(own, line), own)
+        for own in ('Decided\n1. Use Postgres for storage. Why: scale.', '1. **Use Postgres for storage.**',
+                    'Needs your call\n1. a\n\nSpecs\n2. Use Postgres for storage', '- Use Postgres for storage'):
+            self.assertTrue(project.stated(own, line), own)
+        self.save_of({}, {'docs/PROJECT.md': self.add(line)})
+        self.refused('Needs your call\n1. Clash: Use Postgres for storage against SQLite. Recommended: Use Postgres for storage.',
+                     self.states('docs/PROJECT.md', line))
+
+    def test_z2_a_tagged_line_under_a_check_or_progress_heading_is_recorded(self):
+        lines = {'docs/PROJECT.md': ('## Checks\n- Build readiness checked 2026-12-22 in docs/reviews/r.md (you, 2026-12-22)\n'
+                                     '\n## Progress notes\n- Ship the beta first (agreed, 2026-12-20)\n'),
+                 'docs/notes/build.md': '# Build\n\n## Check\n- Build readiness checked 2026-12-22 in docs/reviews/r.md\n'}
+        self.save_of({'docs/PROJECT.md': lambda t: t + '\n' + lines['docs/PROJECT.md'], 'docs/notes/build.md': lines['docs/notes/build.md']},
+                     {'docs/PROJECT.md': lambda t: t.split('## Checks')[0], 'docs/notes/build.md': '# Build\n'})
+        self.refused('1. x', self.takes_out('docs/PROJECT.md', 'Build readiness checked 2026-12-22 in docs/reviews/r.md (you, 2026-12-22)',
+                                            'build readiness checked 2026 12 22 in docs'),
+                     self.takes_out('docs/PROJECT.md', 'Ship the beta first (agreed, 2026-12-20)', 'ship the beta first'),
+                     self.takes_out('docs/notes/build.md', 'Build readiness checked 2026-12-22 in docs/reviews/r.md',
+                                    'build readiness checked 2026 12 22 in docs'))
+
+    def test_z2_check_results_in_a_spec_and_progress_lines_in_state_stay_skipped(self):
+        self.save_of({'docs/specs/login.md': SPEC, 'docs/STATE.md': lambda t: t + '\n## Progress\n- specs/login.md: R1 built (2026-12-20 10:00)\n'},
+                     {'docs/specs/login.md': lambda t: t.replace('- R1: passed 2026-12-02\n', ''),
+                      'docs/STATE.md': lambda t: t.replace('R1 built (2026-12-20 10:00)', 'R1-R2 built (2026-12-24 10:00)')})
+        self.assertEqual(self.shown_list('1. x'), '1. x')
+
+    def test_z3_a_line_stated_only_in_its_opening_is_shown_whole(self):
+        line = 'Keep logs for a year in the archive. Why: audits, and delete them after. (you, 2026-12-24)'
+        self.save_of({}, {'docs/PROJECT.md': self.add(line)})
+        item = '1. Keep logs for a year in the archive. Why: audits.'
+        self.assertEqual(self.shown_list(item), '\n'.join([item, '', self.HEADING, f'2. docs/PROJECT.md: new in this save: {line}']))
+        self.root = os.path.realpath(tempfile.mkdtemp(dir=TMP))
+        self.save_of({}, {'docs/PROJECT.md': self.add(line)})
+        self.assertEqual(self.shown_list('1. Keep logs for a year in the archive. Why: audits, and delete them after.'),
+                         '1. Keep logs for a year in the archive. Why: audits, and delete them after.')
+
+    def test_z3_a_long_reword_shows_was_and_now_whole(self):
+        head = 'Keep logs for a year in the archive. Why: audits by the regulator, the bank and the auditors each spring and fall'
+        old, new = f'{head}, then purge. (you, 2026-12-01)', f'{head}, then keep. (you, 2026-12-01)'
+        self.save_of({'docs/PROJECT.md': self.add(old)}, {'docs/PROJECT.md': lambda t: t.replace(old, new)})
+        items = f'1. {new[:-len(" (you, 2026-12-01)")]} Replaces: Keep logs for a year in the archive'
+        self.assertEqual(self.shown_list(items), '\n'.join([items, '', self.HEADING, f'2. docs/PROJECT.md: was {old} / now {new}']))
+
+    def test_z4_an_already_approved_line_of_a_revise_states_and_replaces(self):
+        line, asked = 'Use Redis for the cache. Why: speed. (you, 2026-12-24)', 'Needs your call\n1. Assumed: monorepo layout. Recommended: keep.\n\n'
+        for own in (asked + 'Already approved: Use Redis for the cache. Why: speed.', asked + 'Already approved:\n2. Use Redis for the cache. Why: speed.',
+                    asked + '**Already approved:**\n- Use Redis for the cache. Why: speed.'):
+            self.assertEqual(project.stated(own, line), 'whole', own)
+        self.assertEqual(project.stated(asked + 'Already approved: x\n\nNeeds your call\n2. Use Redis for the cache. Why: speed.', line), '')
+        self.save_of({}, {'docs/PROJECT.md': self.add(line)})
+        own = asked + 'Already approved: Use Redis for the cache. Why: speed.'
+        self.assertEqual(self.shown_list(own), own)
+        old, new = 'Use SQLite for storage. Why: one user. (you, 2026-12-01)', 'Use Postgres for storage. Why: scale. (you, 2026-12-24)'
+        self.root = os.path.realpath(tempfile.mkdtemp(dir=TMP))
+        self.save_of({'docs/PROJECT.md': self.add(old)}, {'docs/PROJECT.md': lambda t: t.replace(old, new)})
+        own = asked + 'Already approved: Use Postgres for storage. Why: scale. Replaces: Use SQLite for storage. Why: one user.'
+        self.assertEqual(self.shown_list(own), '\n'.join([own, '', self.HEADING, f'2. docs/PROJECT.md: tag you to none: {old}']))
+
+    def test_z4b_an_inline_already_approved_line_states_only_its_own_text(self):
+        line, needs = 'Use Redis for the cache. Why: speed. (you, 2026-12-24)', 'Needs your call\n1. Assumed: monorepo layout. Recommended: keep.\n'
+        item = 'Use Redis for the cache. Why: speed.'
+        for own in (needs + f'- Already approved: {item}', f'Needs your call\n1. Redis? The old note said\nalready approved: {item}\nRecommended: ask.',
+                    f'Needs your call\n- Already approved: Reports next.\n1. {item} Recommended: yes.',
+                    f'Needs your call\n**Already approved:** Reports next.\n1. {item} Recommended: yes.',
+                    needs + f'\nAlready approved: Reports next.\n2. {item} Recommended: yes.'):
+            self.assertEqual(project.stated(own, line), '', own)
+        for own in (needs + f'\nAlready approved: {item}', needs + f'\n## Already approved\n- {item}', needs + f'\n**Already approved**\n- {item}',
+                    needs + f'\nAlready approved:\n2. {item}', f'Decided\n- Already approved: {item}'):
+            self.assertEqual(project.stated(own, line), 'whole', own)
+        clash = '1. Clash: drop SQLite? Recommended: keep SQLite. Replaces: Use SQLite for storage'
+        old = 'Use SQLite for storage. (you, 2026-12-01)'
+        self.assertFalse(project.replaced(f'Needs your call\n- Already approved: Reports next.\n{clash}', old))
+        self.assertFalse(project.replaced(f'Needs your call\n**Already approved:** Reports next.\n{clash}', old))
+        self.assertTrue(project.replaced(needs + '\nAlready approved: Use Postgres. Replaces: Use SQLite for storage', old))
+
+    def test_z5_words_in_a_link_that_ends_the_line_must_be_stated_too(self):
+        line = 'Use Redis for the cache [unless we drop backups](STATE.md) (you, 2026-12-24)'
+        for each in (line, 'Use Redis for the cache (you, 2026-12-24) [but only on Fridays](STATE.md)'):
+            self.assertEqual(project.stated('Decided\n1. Use Redis for the cache.', each), 'opening', each)
+        self.assertEqual(project.stated('Decided\n1. Use Redis for the cache unless we drop backups.', line), 'whole')
+        self.save_of({}, {'docs/PROJECT.md': self.add(line)})
+        item = 'Decided\n1. Use Redis for the cache.'
+        self.assertEqual(self.shown_list(item), '\n'.join([item, '', self.HEADING, f'2. docs/PROJECT.md: new in this save: {line}']))
 
 if __name__ == '__main__':
     unittest.main()

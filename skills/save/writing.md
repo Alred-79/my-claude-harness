@@ -6,7 +6,7 @@ To **apply** or **discard**, run `project.py --apply <project>` or `--discard <p
 
 1. **Draft.** Run `project.py --draft <project> docs/PROJECT.md docs/STATE.md <every other file you will change>` and edit the copies, `<draft>/new/docs/...`. `foreign`: leave it and return it (`--trust <project>` first only if the brief says the user confirmed those notes are theirs). If it says a file changed, run `--discard <project>`, draft again and redo the items of the old draft's `list.md`.
 2. **Compare** each entry with the copies and the specs it touches; skip what is already there. One contradicting the Vision, a recorded decision or an Agreed spec, unless the brief marks it the user's change, goes under "Needs your call" with both versions in short, the old one's date and a recommendation.
-3. **Write** the copies as they should stand after a plain yes: open calls as recommended, anything undecided under Open in STATE.md.
+3. **Write** the copies as they should stand once applied. Draft each `Assumed:` call as recommended. Leave what a `Clash:` call is about as it stands, since a yes takes its recommendation through a revise. Put anything undecided under Open in STATE.md.
    - A recorded decision is a line tagged `you` or `agreed` (text may follow) or ending in a bare `(YYYY-MM-DD)`, an untagged item under a Decisions heading, or in `docs/notes/` or `docs/decisions/` but not under Later or in `docs/notes/later.md`, or an Agreed spec's requirement; `assumed` never is. It changes only where the brief marks the user's change. A stale one stays, asked under "Needs your call" with `Recommended: keep`; a stale `assumed` line gets `Recommended: drop`.
    - Changed choice: replace it everywhere in `docs/`. If its old line linked an ADR in `decisions/`, put `Superseded <date> by <new choice>.` under that ADR's title. Return any plan that still holds the old one.
    - Dropped: a `Not doing` line under Decisions, and out of Later. Delete the copy of a dropped spec. Parked: a Later line.
@@ -18,9 +18,9 @@ To **apply** or **discard**, run `project.py --apply <project>` or `--discard <p
    - each recorded line taken out or reworded has an item outside "Needs your call" with `Replaces: <the old line's first 8 words>` (`Replaces: docs/specs/x.md` for a whole dropped spec or an Agreed one back to Draft); a reversal is one Decided item, the new line's words plus that
    - each spec going Draft to Agreed has an item naming `specs/<name>.md`
 
-   Run `project.py --ready <project> "<headline>"` (no credits) and fix what it reports until it prints the final list. Below yours it numbers on each recorded decision taken out, reworded or retagged (`keep <n>` keeps the old line) and the requirements a newly Agreed spec adds or changes: write no such section. Then it may print `Note warnings`: fix the ones this save caused, run it again, leave the rest. Return the list word for word, then anything else the steps say to return.
+   Run `project.py --ready <project> "<headline>"` (no credits) and fix what it reports until it prints the final list. Below yours it numbers on each recorded decision taken out, reworded or retagged (`keep <n>` keeps the old line) and the requirements a newly Agreed spec adds or changes, and as `new in this save:` the whole of each new line an item states only in part: write no such section. Then it may print `Note warnings`: fix the ones this save caused, run it again, leave the rest. Return the list word for word, then anything else the steps say to return.
 
-To revise, take denied items out of the copies, put kept lines back, number only what is open and end the list with `Already approved: ...`. If nothing is open, number the approved ones instead and run `--apply` after `--ready`.
+To revise, take denied items out of the copies, put kept lines back, apply the answered calls, number only what is open and, after a blank line, end the list with `Already approved: ...`, worded as Decided items. If nothing is open, number the approved ones instead and run `--apply` after `--ready`, unless the brief says to show the list first.
 
 ## Shapes
 

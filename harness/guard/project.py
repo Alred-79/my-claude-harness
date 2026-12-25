@@ -66,6 +66,7 @@ POINTER = re.compile(r'(?:[^\[\]():\n]{0,80}:\s*)?(?:\[[^\]\n]*\]\([^)\s]*\)[\s,
 SHOWN_PROBLEMS = 10  # refusals for recorded lines, then a count
 ITEM = re.compile(r'\s*(?:[-*+]|\d+[.)])\s+')
 JOIN = re.compile(r'\n[ \t]+(?!\s|[-*+] |\d+[.)] )')  # a wrapped line goes on the one before
+CHECK_RESULT = re.compile(r'[-*+]\s+(?:\*\*|__)?R\d+(?:\s*[-,]\s*R?\d+)*(?:\*\*|__)?:\s')  # - R3: passed <date>, ...
 PROGRESS = re.compile(r'- specs/[^\s/]+\.md: .+ \(\d{4}-\d\d-\d\d \d\d:\d\d\)')  # as --progress writes it
 REQUIREMENT = re.compile(r'(?:\*\*|__)?(R\d+)(?=\*\*|__|[.:)]|\s+WHEN\b)')
 BUSY = ('MERGE_HEAD', 'CHERRY_PICK_HEAD', 'REVERT_HEAD', 'rebase-merge', 'rebase-apply', 'sequencer')
@@ -570,10 +571,12 @@ def tag(line):
     return m[1] if m and m[1] else 'none'
 
 
-def lines_in(text):
+def lines_in(text, name=''):
     """[(the ## heading it is under, casefolded, the line, whether it is a list item or requirement)] for every line that
-    is not blank, a heading, a check result or progress: items, paragraphs and table rows. A wrapped line, indented or
-    not, goes on the one before; a list marker is dropped."""
+    is not blank, a heading, a check result or progress: items, paragraphs and table rows. A check result is only a
+    `- R3: ...` line under a Check heading of a spec, and progress only a line of the --progress form in docs/STATE.md;
+    any other line counts, whatever its heading. A wrapped line, indented or not, goes on the one before; a list marker
+    is dropped."""
     found, section, open_ = [], '', False
     for line in JOIN.sub(' ', text or '').split('\n'):
         s = line.strip()
@@ -582,7 +585,9 @@ def lines_in(text):
                 section = line[3:].strip().casefold()
             open_ = False
             continue
-        if re.match(r'(checks?|progress)\b', section):
+        if (name.startswith('docs/specs/') and re.match(r'checks?\b', section) and CHECK_RESULT.match(s)
+                or name == 'docs/STATE.md' and PROGRESS.fullmatch(s)):
+            open_ = False
             continue
         item = bool(ITEM.match(line))
         if open_ and not item and not s.startswith('|') and not line[0].isspace() and not REQUIREMENT.match(s):
@@ -664,23 +669,47 @@ def cut(line, at=CUT):
     return line if len(line) <= at else line[:at].rstrip() + '...'
 
 
-def opening(line):
+def opening(line, n=8):
     """The words a list item must give to name a line: the first 8 of its bare() text, less links that end it, such as
-    "[more](decisions/x.md)", and less the target of any other link. A line that is only links opens with their text."""
+    "[more](decisions/x.md)", and less the target of any other link. A line that is only links opens with their text.
+    n=None gives all its words, the text of every link kept and only link targets dropped."""
     m = last_tag(line)
     line = f'{line[:m.start()]} {line[m.end():]}' if m else line
-    first = lambda s: ' '.join(words(re.sub(r'\[([^\]\n]*)\]\([^)\s]*\)', r'\1', s)).split()[:8])
+    first = lambda s: ' '.join(words(re.sub(r'\[([^\]\n]*)\]\([^)\s]*\)', r'\1', s)).split()[:n])
+    if n is None:
+        return first(line)
     return first(re.sub(r'(?:\s*\[[^\]\n]*\]\([^)\s]*\))+[\s.,;]*$', '', line)) or first(line)
 
 
+APPROVED = re.compile(r'\W*already approved\W*:(.*)', re.I)  # a revise's "Already approved: ...", inline or heading
+
+
+def approved(line, before, held):
+    """'heading' if this line is an Already approved heading: those words alone, # or ** marks or a colon or not, no item
+    bullet. 'inline' if it is "Already approved: ..." with text after the colon and counts where it stands: in a group
+    that holds items (held), or else only unbulleted after a blank line, as writing.md ends a revise's list (assumed:
+    a bullet, bold line or wrapped line inside an item stays part of that group). Else ''."""
+    bullet = ITEM.match(line)
+    if words(line) == 'already approved' and not bullet:
+        return 'heading'
+    m = APPROVED.match(ITEM.sub('', line, count=1))
+    return 'inline' if m and words(m[1]) and (held or not bullet and not before.strip()) else ''
+
+
 def decided(own):
-    """The lines of list.md outside its Needs your call group, whose items the user has not been asked about yet."""
-    found, asked = [], False
+    """The lines of list.md outside its Needs your call group, whose items the user has not been asked about yet. Only an
+    Already approved heading starts a group of its own; an inline Already approved line counts alone (see approved())."""
+    found, asked, before = [], False, ''
     for item in own.split('\n'):
         if words(item) in ('needs your call', 'decided', 'specs'):  # only a group heading of writing.md, # marks or not,
             asked = words(item) == 'needs your call'  # switches group: a wrap, a bullet or any other line stays in its group
-        elif not asked:
-            found.append(item)
+        else:
+            kind = approved(item, before, not asked)
+            if kind == 'heading':
+                asked = False
+            if not asked or kind:
+                found.append(item)
+        before = item
     return found
 
 
@@ -692,10 +721,36 @@ def replaced(own, line=None, name=None):
                for after in re.split(r'(?i)\breplaces:', item)[1:] for k in keys)
 
 
+def statements(own):
+    """The words of each item of list.md's Decided, Specs and Already approved groups, and of those before any group
+    heading, less its number or bullet, a wrapped line joined on, and the text after an inline "Already approved:" that
+    approved() counts, which leaves the group as it is.
+    Needs your call and Dropped hold none, nor does a Clash: or Assumed: item; only a line that is a group heading, #
+    marks or not, switches group."""
+    found, group, before = [], None, ''
+    for line in JOIN.sub(' ', own or '').split('\n'):
+        kind = approved(line, before, group in (None, 'decided', 'specs', 'already approved'))
+        if kind == 'inline':
+            texts = [APPROVED.match(ITEM.sub('', line, count=1))[1]]
+        elif words(line) in ('needs your call', 'decided', 'specs', 'dropped') or kind:
+            group, texts = words(line), []
+        elif group in (None, 'decided', 'specs', 'already approved') and ITEM.match(line):
+            texts = [ITEM.sub('', line, count=1)]
+        else:
+            texts = []
+        found += [f'{words(text)} ' for text in texts if not re.match(r'\W*(?:clash|assumed)\W*:', text, re.I)]
+        before = line
+    return found
+
+
 def stated(own, line):
-    """Whether a line of list.md holds the opening() of this line. An empty opening is held by none."""
-    key = opening(line)
-    return bool(key) and any(f' {key} ' in f' {words(item)} ' for item in own.split('\n'))
+    """'whole' if an item of statements() starts with all the words of this line (as opening() counts them), 'opening'
+    if one starts only with its opening(), else ''. An empty opening is held by none."""
+    key, whole = opening(line), opening(line, None)
+    if not key:
+        return ''
+    held = statements(own)
+    return 'whole' if any(s.startswith(f'{whole} ') for s in held) else 'opening' if any(s.startswith(f'{key} ') for s in held) else ''
 
 
 def recorded_changes(files, was, own=''):
@@ -714,7 +769,7 @@ def recorded_changes(files, was, own=''):
         for into, texts, status in ((old, (f['base'], was[name]), agreed[name][0]), (new, (f['new'],), agreed[name][1])):
             lines = into[name] = {}
             for text in texts:
-                for section, line, item in lines_in(text):
+                for section, line, item in lines_in(text, name):
                     lines[line] = lines.get(line, False) or recorded(line, section, status, name, item)
     landed = {}  # bare() text: [recorded anywhere, its tags in each file]
     for name, lines in new.items():
@@ -727,7 +782,7 @@ def recorded_changes(files, was, own=''):
         for line, rec in lines.items():
             had |= {bare(line)} if rec else set()
             was_tags.setdefault(bare(line), set()).add(tag(line))
-    found, problems = [], []
+    found, problems, nows = [], [], set()  # nows: new lines shown whole as the now of a reword
     for name, f in files.items():
         was_agreed, now_agreed = agreed[name]
         down = was_agreed and not now_agreed and f['new'] is not None
@@ -751,8 +806,11 @@ def recorded_changes(files, was, own=''):
                     out.append(line)
                     if f['new'] is not None:
                         reword = [n for n, r in new[name].items() if r and bare(n) not in had and opening(n) == opening(line)]
-                        found.append(f'{name}: was {cut(line, 120)} / now {cut(reword[0], 120)}' if reword and replaced(own, line)
-                                     else f'{name}: {cut(line)}')
+                        if reword and replaced(own, line):  # whole, so that the user sees what a yes stores
+                            found.append(f'{name}: was {line} / now {reword[0]}')
+                            nows.add(reword[0])
+                        else:
+                            found.append(f'{name}: {cut(line)}')
                         if not replaced(own, line) and not (down and replaced(own, name=name)):
                             problems.append(f'{name}: this save takes out the recorded decision "{cut(line, 200)}" and no list '
                                             f'item says Replaces: {opening(line)}. Keep it in the copies, or, if the user '
@@ -776,16 +834,22 @@ def recorded_changes(files, was, own=''):
             problems.append(f'{name} becomes Agreed and no list item names {short}: add an item such as '
                             f'"{short}: Draft to Agreed", or keep it Draft in the copies')
         elif up:
-            last = {bare(line) for _, line, _ in lines_in(was[name])}
+            last = {bare(line) for _, line, _ in lines_in(was[name], name)}
             found += [f'{name}: new in this save: {cut(line)}' for line, rec in new[name].items()
                       if rec and REQ.match(line) and bare(line) not in last]
         for line, rec in new[name].items():
             # a retag up, each copy now tagged you or agreed and none keeping an old tag, is listed and needs no item
             old_tags, now_tags = was_tags.get(bare(line)), set().union(*landed[bare(line)][1].values())
-            if rec and bare(line) not in had and (old_tags is None or now_tags & old_tags or not now_tags <= {'you', 'agreed'}) \
-                    and not (up and REQ.match(line)) and not stated(own, line):
+            if not (rec and bare(line) not in had and (old_tags is None or now_tags & old_tags or not now_tags <= {'you', 'agreed'})
+                    and not (up and REQ.match(line))):
+                continue
+            said = stated(own, line)
+            if said == 'opening' and line not in nows:  # the item gives only the opening: show what a yes stores
+                found.append(f'{name}: new in this save: {line}')
+            elif not said:
                 problems.append(f'{name}: "{cut(line, 200)}" would be recorded as a decision no list item states: '
-                                f'{opening(line)}. State it in an item, or take it out of the copies')
+                                f'{opening(line)}. State it in a Decided or Already approved item, or, only if the user has not '
+                                'approved it, take it out of the copies')
     if len(problems) > SHOWN_PROBLEMS:
         problems = problems[:SHOWN_PROBLEMS] + [f'and {len(problems) - SHOWN_PROBLEMS} more like these']
     return found, problems
