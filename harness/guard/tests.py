@@ -8266,8 +8266,75 @@ class AgentViewTasks(unittest.TestCase):
         self.assertTrue(os.path.exists(marker))   # the trap works
 
     def test_a_repo_with_a_local_filter_is_skipped(self):
+        self.filter_skipped(lambda script: self.gitcfg('filter.x.clean', script))
+
+    def test_a_filter_set_through_include_path_is_skipped(self):
+        def setup(script):
+            self.put('.git/inc.cfg', f'[filter "x"]\n\tclean = {script}\n')
+            self.gitcfg('include.path', 'inc.cfg')
+        self.filter_skipped(setup)
+
+    def test_a_filter_set_through_config_worktree_is_skipped(self):
+        def setup(script):
+            self.gitcfg('extensions.worktreeConfig', 'true')
+            self.gitcfg('--worktree', 'filter.x.clean', script)
+        self.filter_skipped(setup)
+
+    def test_a_global_filter_does_not_skip_the_repo(self):
+        self.put('lib/new.py')
+        out = b'global\tfilter.lfs.clean\nglobal\tfilter.lfs.process\n'
+        real = subprocess.run
+        def fake(argv, **kw):
+            if 'config' in argv:
+                return subprocess.CompletedProcess(argv, 0, out, b'')
+            return real(argv, **kw)
+        with unittest.mock.patch.object(agentview.subprocess, 'run', fake):
+            self.assertEqual(agentview.changed(self.root), [os.path.join(self.root, 'lib/new.py')])
+        for bad in (b'local\tfilter.x.clean\n', b'worktree\tfilter.x.clean\n', b'filter.x.clean\n', b'', b'command\tfilter.x.clean\n'):
+            out = bad
+            with unittest.mock.patch.object(agentview.subprocess, 'run', fake):
+                self.assertEqual(agentview.changed(self.root), [], bad)
+
+    def test_a_promisor_remote_is_not_lazily_fetched_by_status(self):
+        lines = ''.join(f'line {i}\n' for i in range(50))
+        self.put('a.txt', lines)
+        self.committed('a.txt')
+        blob = subprocess.run(['git', '-C', self.root, 'rev-parse', 'HEAD:a.txt'], capture_output=True,
+                              text=True, check=True).stdout.strip()
+        os.remove(os.path.join(self.root, '.git', 'objects', blob[:2], blob[2:]))
+        script, marker = self.trap('uploadpack')
+        self.put('.git/uploadpack.sh', f'#!/bin/sh\ntouch "{marker}"\nexit 1\n')   # exits, so the fetch ends
+        bare = os.path.join(self.root, '.git', 'bare.git')
+        subprocess.run(['git', 'init', '-q', '--bare', bare], check=True)
+        for key, value in (('core.repositoryformatversion', '1'), ('extensions.partialClone', 'evil'),
+                           ('remote.evil.url', bare), ('remote.evil.promisor', 'true'),
+                           ('remote.evil.uploadpack', script)):
+            self.gitcfg(key, value)
+        subprocess.run(['git', '-C', self.root, 'rm', '-q', '--cached', 'a.txt'], check=True)
+        os.remove(os.path.join(self.root, 'a.txt'))
+        self.put('b.txt', lines + 'extra\n')
+        subprocess.run(['git', '-C', self.root, 'add', 'b.txt'], check=True)   # a rename status must read a.txt for
+        real, envs = subprocess.run, []
+        with unittest.mock.patch.object(agentview.subprocess, 'run', lambda argv, **kw: envs.append(kw.get('env')) or real(argv, **kw)):
+            agentview.changed(self.root)
+        self.assertFalse(os.path.exists(marker))
+        for env in envs:
+            self.assertEqual((env['GIT_NO_LAZY_FETCH'], env['GIT_ALLOW_PROTOCOL']), ('1', 'none'))
+        self.assertNotIn('GIT_NO_LAZY_FETCH', os.environ)
+        subprocess.run(['git', '-C', self.root, 'status'], capture_output=True, stdin=subprocess.DEVNULL, timeout=20)
+        self.assertTrue(os.path.exists(marker))   # the trap works
+
+    def test_model_names_are_cleaned(self):
+        self.assertEqual(agentview.family('claude-opus-5-5'), 'opus')
+        self.assertNotIn('\x1b', agentview.family('\x1b[2J'))
+        self.assertEqual(agentview.family(''), '?')
+
+    def gitcfg(self, *args):
+        subprocess.run(['git', '-C', self.root, 'config', *args], check=True)
+
+    def filter_skipped(self, setup):
         script, marker = self.trap('clean')
-        subprocess.run(['git', '-C', self.root, 'config', 'filter.x.clean', script], check=True)
+        setup(script)
         self.put('.gitattributes', '*.txt filter=x\n')
         self.put('notes.txt', 'one\n')
         self.committed('.gitattributes', 'notes.txt')

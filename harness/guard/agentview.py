@@ -170,7 +170,7 @@ def family(model):
     for name in ('opus', 'sonnet', 'haiku', 'fable'):
         if name in str(model).lower():
             return name
-    return str(model).replace('claude-', '')[:6] or '?'
+    return short(str(model).replace('claude-', ''), 6) or '?'
 
 
 def where(sid, rest):
@@ -518,7 +518,8 @@ def run_git(folder, *args):
     """git's finished run in this folder, or None: no git, no folder, or too slow. It takes no lock."""
     try:
         return subprocess.run(['git', *SAFE_GIT, '-C', folder, *args], capture_output=True, timeout=GIT_WAIT,
-                              env=dict(os.environ, GIT_OPTIONAL_LOCKS='0'))
+                              env=dict(os.environ, GIT_OPTIONAL_LOCKS='0', GIT_NO_LAZY_FETCH='1',
+                                       GIT_ALLOW_PROTOCOL='none'))
     except (OSError, ValueError, subprocess.SubprocessError):
         return None
 
@@ -530,10 +531,22 @@ def git(folder, *args):
 
 
 def has_filter(root):
-    """Whether the repo's own config sets a filter, whose clean or process command status would run. A check that
-    fails counts as yes. Only exit 1, git's "no match", means no."""
-    done = run_git(root, 'config', '--local', '--name-only', '--get-regexp', r'^filter\.')
-    return done is None or done.returncode != 1 or bool(done.stdout.strip())
+    """Whether the repo's effective config sets a filter of its own (local or worktree scope, includes followed),
+    whose clean or process command status would run. A global or system filter, such as git-lfs, is the user's. A
+    check that fails or prints what cannot be read counts as yes. Exit 1 with no output, git's "no match", means no."""
+    done = run_git(root, 'config', '--includes', '--show-scope', '--name-only', '--get-regexp', r'^filter\.')
+    if done is None or done.returncode not in (0, 1):
+        return True
+    lines = done.stdout.decode('utf-8', 'replace').splitlines()
+    if done.returncode == 1:
+        return bool(done.stdout.strip())
+    if not lines:
+        return True
+    for line in lines:
+        scope, tab, name = line.partition('\t')
+        if not tab or not name.startswith('filter.') or scope not in ('global', 'system'):
+            return True
+    return False
 
 
 def changed(root):
