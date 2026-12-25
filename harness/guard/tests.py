@@ -8739,6 +8739,55 @@ class HandoffHook(unittest.TestCase):
         self.write(self.turns(10))
         self.assertEqual(handoff.note(self.hook(kind='both')), '')
 
+    @staticmethod
+    def message(origin='coordinator'):
+        """A message that wakes a stopped agent, which starts a new run."""
+        return json.dumps({'type': 'user', 'isMeta': True, 'promptId': 'p2', 'origin': {'kind': origin},
+                           'message': {'role': 'user', 'content': 'The coordinator sent a message.'}}) + '\n'
+
+    def test_r7_a_resumed_agent_counts_the_new_run_only(self):
+        self.agent_file('capped', 'maxTurns: 40\n')
+        self.write(self.turns(30))
+        self.assertEqual(handoff.note(self.hook(kind='capped')), '')
+        self.write(self.turns(30), self.message(), self.turns(4, 30))
+        self.assertEqual(handoff.note(self.hook(kind='capped')), '')   # 4 turns into the new run, not 34
+        self.write(self.turns(30), self.message(), self.turns(33, 30))
+        self.assertEqual(handoff.note(self.hook(kind='capped')), '')
+        self.write(self.turns(30), self.message(), self.turns(34, 30))
+        self.assertIn('34 of your 40 turns', handoff.note(self.hook(kind='capped')))
+
+    def test_r2_r7_a_resumed_agent_can_be_told_again(self):
+        self.agent_file('capped', 'maxTurns: 10\n')
+        for origin in ('coordinator', 'task-notification', 'peer'):
+            first = self.turns(9) + self.message(origin)
+            self.write(self.turns(9), aid=origin)
+            self.assertIn('9 of your 10', handoff.note(self.hook(origin, kind='capped')), origin)
+            self.write(first, self.turns(1, 9), aid=origin)
+            self.assertEqual(handoff.note(self.hook(origin, kind='capped')), '', origin)
+            self.write(first, self.turns(9, 9), aid=origin)
+            self.assertIn('9 of your 10', handoff.note(self.hook(origin, kind='capped')), origin)
+            self.assertEqual(handoff.note(self.hook(origin, kind='capped')), '', origin)   # once in that run
+
+    def test_r7_a_message_inside_a_run_does_not_restart_the_count(self):
+        self.agent_file('capped', 'maxTurns: 10\n')
+        inner = [{'type': 'user', 'isMeta': True, 'message': {'role': 'user', 'content': 'Your response was cut off.'}},
+                 {'type': 'user', 'isCompactSummary': True, 'message': {'role': 'user', 'content': 'This session is'}},
+                 {'type': 'attachment', 'attachment': {'type': 'queued_command', 'origin': {'kind': 'coordinator'}}}]
+        self.write(self.turns(5), *[json.dumps(e) + '\n' for e in inner], self.turns(4, 5))
+        self.assertIn('9 of your 10', handoff.note(self.hook(kind='capped')))
+
+    def test_r4_a_broken_count_does_not_silence_the_context_note(self):
+        self.agent_file('both', 'maxTurns: 10\nautoCompactWindow: 150000\n')
+        self.write(self.turn(100000))
+        with unittest.mock.patch.object(handoff, 'turns_so_far', side_effect=RecursionError):
+            self.assertIn('tokens', handoff.note(self.hook(kind='both')))
+
+    def test_r4_a_broken_context_read_does_not_silence_the_turn_note(self):
+        self.agent_file('both', 'maxTurns: 10\nautoCompactWindow: 150000\n')
+        self.write(self.turns(9))
+        with unittest.mock.patch.object(handoff, 'last_context', side_effect=RecursionError):
+            self.assertIn('9 of your 10', handoff.note(self.hook(kind='both')))
+
     def test_r5_reads_only_the_tail(self):
         path = self.write(self.turn(90000, mid='a'), *[self.result('a', 1000)] * (handoff.CAP // 1000 + 50))
         self.assertIsNone(handoff.last_context(path))                        # the usage line lies past the cap

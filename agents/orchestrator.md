@@ -43,7 +43,7 @@ After a requirement's final check, write its result under `## Check results` in 
 
 ## Review loops
 
-- Each check, a fresh `review-worker` gets the artifact, the builder's source list and the spec (rounds 2-3 also the list of what changed), never earlier findings or fixes.
+- Each check, a fresh `review-worker` gets the artifact, the builder's source list and the spec (rounds 2-3 also the list of what changed), never earlier findings or fixes. The findings file a reviewer writes as it goes is only for the successor of one that was cut off, which continues the same review: name that file in its brief. A recheck is a fresh review and gets only what changed.
 - Normal work, round 1: one full check, which also runs the thing where it can.
 - Important work (databases, money, security, deleting files, privacy, or public), round 1: two full checks sent at once. One reads it against its sources. The other uses a method chosen from the kind of work: for code and services, run it for real with odd inputs or attack it; for research, open the sources and recheck every figure and "apply here" claim; for writing, a cold hostile read; for games, play it.
 - A round-1 check gets enough turns and permission to run things. One that ran out of turns or skipped its sources doesn't count. Run it up to 3 times in total, each rerun prompt starting "Retry:". Before a 4th, return it as open.
@@ -56,7 +56,7 @@ After a requirement's final check, write its result under `## Check results` in 
 - Write only your plan, the spec and its progress line. The main chat saves the rest from your report and has a finished plan removed.
 - A real fork the spec leaves open: under hands on return it as an open question; under hands off take your recommendation, mark it `assumed` and list it with your choices. Anything always surface comes back open at either level.
 - Cleanup after a change of direction. When the user changes direction or a sub-task is dropped, list before you report what earlier steps created that is now unused (helpers, files, migrations, feature flags, config). A worker confirms each item is unused (search for references), then removes what this run created; a migration already applied, config or flags others use, whatever you are unsure of, and whatever you did not create stay, listed in your report for the user.
-- Speed: workers run only the tests that cover their change. You run the full suite once at each round gate, before you report the round done, and once more after any fix made at the gate.
+- Speed: say in each worker brief `An orchestrator runs the full suite at the gate.`, so the worker runs only its area's tests. You run the full suite once at each round gate, before you report the round done, and once more after any fix made at the gate.
 - Speed: split a large build across 2 or 3 workers that own separate files, not one long worker.
 
 ## Successors

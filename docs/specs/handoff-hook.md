@@ -13,18 +13,18 @@ Claude Code also stops an agent at the `maxTurns` in its agent file, with no war
 
 ## Requirements
 - R1. WHEN a subagent's current context (input, cache read, cache creation and output tokens of its latest assistant message) reaches 85% of the point where it compacts, which is about 33,000 tokens below the `autoCompactWindow` in its agent file (changed 2026-12-21: 85% of the setting itself sits past the compaction point for every window under about 220k, so the note never came; review of 42c04df, real subagent transcripts) THEN a PostToolUse hook adds a note telling it to finish its current step and end with a HANDOFF block (goal, done, remaining, key file paths, decisions made, next step), as subagent.md says.
-- R2. Once per agent: each agent hears the note at most once.
+- R2. Once per run: an agent hears the note at most once in each run. (Changed 2026-12-24: it was once per agent, so a resumed agent was never warned again.)
 - R3. Main chats (no `agent_id`) are untouched.
 - R4. Fails open: no agent type, no agent file, no `autoCompactWindow`, an unreadable transcript or any error adds nothing and blocks nothing.
 - R5. Cheap: it reads only the tail of the transcript (or a cached count), never the whole file. The added time per tool call is measured and reported, target under 50 ms.
 - R6. One reader: the token reading code is shared with `agentview.py`, not duplicated.
-- R7. (Agreed 2026-12-24) WHEN a subagent has used 85% of the `maxTurns` in its agent file THEN the same hook tells it to save its work and end with a HANDOFF block. A turn is one assistant message id in its transcript, so parallel tool calls count once. The count is kept per agent. No `maxTurns` means no turn warning. The turn and context warnings share the one note of R2.
+- R7. (Agreed 2026-12-24) WHEN a subagent has used 85% of the `maxTurns` in its agent file THEN the same hook tells it to save its work and end with a HANDOFF block. A turn is one assistant message id in its transcript, so parallel tool calls count once. The count is kept per agent and starts over with each run, because Claude Code counts `maxTurns` per run. A run starts at a transcript `user` entry that has an `origin` (coordinator, task notification or peer). No `maxTurns` means no turn warning. The turn and context warnings share the one note of R2.
 
 ## How it works
 - The builder picks where it runs; adding it to an existing PostToolUse process avoids a second Python start.
 - A marker file in the guard's state folder records that an agent was told.
-- For R7 a `turns-<session>-<agent>` file in the same folder holds the bytes already read and the count, so each call reads only the new lines. The first call reads the whole transcript once, which is the one exception to R5.
-- A PostToolUse hook does not run after a failed tool call. The next successful call catches up, since the count comes from the transcript. An agent resumed with a new message keeps its old count, so it may be warned early.
+- For R7 a `turns-<session>-<agent>` file in the same folder holds the bytes already read, the count and the run number, so each call reads only the new lines. The first call reads the whole transcript once, which is the one exception to R5.
+- A PostToolUse hook does not run after a failed tool call. The next successful call catches up, since the count comes from the transcript. A message delivered while the agent is still running is a `queued_command` attachment, so it does not restart the count.
 
 ## Done-check
 One test per requirement in `harness/guard/tests.py` (class HandoffHook), a timing run for R5, and the full guard suite passes.

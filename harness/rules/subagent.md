@@ -13,6 +13,6 @@
 - When you build or fix something, report where each fact or change came from (file and line, command, source).
 - Put a file only this task needs (notes, drafts, handoff) in `docs/work/<task>/`, and name it in your report. If `docs/work/` is new, add a `.gitignore` there holding `*`.
 - Commit or push only if the brief says to.
-- While working, run only the tests covering your change. Run the full suite at the end only if no orchestrator briefed you.
+- While working, run only your area's tests. End with the full suite unless your brief says an orchestrator runs it at the gate.
 - Keep your final return under ~2k tokens unless instructions set another cap. Summarize; don't paste files or logs.
 - When a hook note tells you, or at your turn limit, finish the step and end with a HANDOFF block: goal, done, remaining, key file paths, decisions made, next step.

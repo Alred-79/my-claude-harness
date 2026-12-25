@@ -184,8 +184,8 @@ Confirm:
 
 **"Other tests" means every test that covers the area you changed, not
 just your file.** A green run of the test you wrote is not a green area.
-When an orchestrator briefed you, it runs the full suite at its round
-gate. Otherwise, before you call the change done, run the project's test
+When your brief says an orchestrator runs the full suite at the gate,
+leave the full suite to it. Otherwise, before you call the change done, run the project's test
 command (bare `pytest`, `npm test`, `cargo test` — whatever the repo
 uses) even when your task named only one test file. A scope statement in
 your task bounds the deliverable, not your verification. Any failure a run shows —

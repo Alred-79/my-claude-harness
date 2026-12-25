@@ -7,8 +7,9 @@ and output tokens of the transcript's latest assistant reply, read from the tail
 the same reader (R6).
 
 The turn limit is `maxTurns` in the same file. A turn is one assistant message id in the agent's transcript, so parallel tool
-calls count once. Each call reads only what was appended since the last one, and keeps the count in the state folder (R7).
-Any error adds nothing (R4)."""
+calls count once. Claude Code counts them per run, and a message that wakes a stopped agent starts a new one, so the count and
+the mark start over there. Each call reads only what was appended since the last one, and keeps the count in the state folder (R7).
+Any error adds nothing, and an error in one check leaves the other (R4)."""
 import json, os, re
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -27,7 +28,7 @@ NOTE = ('Your context is past 85% of the point where you compact ({used:,} of {w
         'end your reply with a HANDOFF block that gives the goal, what is done, what is remaining, the key file paths, the '
         'decisions made and the next step, as your worker rules say. A fresh worker finishes from it. Start no new work.')
 TURN_NOTE = ('You are at {turns} of your {cap} turns. Claude Code stops you at the limit with no warning, and an agent stopped there '
-             'returns nothing. Save your work to files now, finish your current step, then stop and end your reply with a HANDOFF '
+             'returns nothing. Save your work to files now if you can write them, finish your current step, then stop and end your reply with a HANDOFF '
              'block that gives the goal, what is done, what is remaining, the key file paths, the decisions made and the next '
              'step, as your worker rules say. A fresh worker finishes from it. Start no new work.')
 
@@ -70,20 +71,32 @@ def last_context(path, cap=CAP, chunk=CHUNK):
     return None
 
 
+def new_run(line):
+    """Whether a transcript line is a message that woke the agent. Claude Code puts `origin` on those (the coordinator, a task
+    notification, a peer) and on nothing it adds inside a run."""
+    try:
+        entry = json.loads(line)
+    except ValueError:
+        return False
+    return isinstance(entry, dict) and entry.get('type') == 'user' and isinstance(entry.get('origin'), dict)
+
+
 def turns_so_far(path, seen):
-    """The turns in a transcript: one for each new assistant message id. `seen` is a state file with the bytes already
-    counted, so each call reads only the lines added since. A line still being written waits for the next call."""
+    """(turns, run): the turns in the latest run of a transcript, one for each new assistant message id, and how many runs came
+    before it. `seen` is a state file with the bytes already counted, so each call reads only the lines added since. A line still being written waits for the next call."""
     try:
         with open(seen, encoding='utf-8') as f:
-            pos, n, last = json.load(f)
+            pos, n, last, run = json.load(f)
     except (OSError, ValueError, TypeError):
-        pos, n, last = 0, 0, None
+        pos, n, last, run = 0, 0, None, 0
     with open(path, 'rb') as f:
         f.seek(pos)
         for line in f:
             if not line.endswith(b'\n'):
                 break
             pos += len(line)
+            if n and b'"origin"' in line and new_run(line):
+                n, last, run = 0, None, run + 1
             if not context_of(line):
                 continue
             mid = json.loads(line)['message'].get('id')
@@ -91,9 +104,9 @@ def turns_so_far(path, seen):
                 n, last = n + 1, mid
     tmp = f'{seen}.{os.getpid()}'
     with open(tmp, 'w', encoding='utf-8') as f:
-        json.dump([pos, n, last], f)
+        json.dump([pos, n, last, run], f)
     os.replace(tmp, seen)
-    return n
+    return n, run
 
 
 def window(kind, agents=None, field=FIELD):
@@ -126,7 +139,7 @@ def own_transcript(hook):
 
 
 def note(hook, state=None):
-    """The note for this tool call, or ''. Said once per agent for either limit, marked by a file made with O_EXCL."""
+    """The note for this tool call, or ''. Said once per run for either limit, marked by a file made with O_EXCL."""
     try:
         if not hook.get('agent_id'):   # R3: a main chat
             return ''
@@ -139,13 +152,18 @@ def note(hook, state=None):
             import usage
             state = usage.STATE
         safe = re.sub(r'[^\w.-]', '_', f"{hook.get('session_id')}-{hook['agent_id']}")
-        marker, text = os.path.join(state, f'handoff-{safe}'), ''
+        marker, turns, text = os.path.join(state, f'handoff-{safe}'), 0, ''
+        if cap:
+            try:   # counted even once told, to see a new run start
+                turns, run = turns_so_far(path, os.path.join(state, f'turns-{safe}'))
+                if run:
+                    marker = f'{marker}-{run}'
+            except Exception:   # R4: the context check still runs
+                pass
         if os.path.exists(marker):
             return ''
-        if cap:
-            turns = turns_so_far(path, os.path.join(state, f'turns-{safe}'))
-            if turns >= SHARE * cap:
-                text = TURN_NOTE.format(turns=turns, cap=cap)
+        if cap and turns >= SHARE * cap:
+            text = TURN_NOTE.format(turns=turns, cap=cap)
         point = size - OFFSET if size else 0   # where it really compacts
         if not text and point > 0:
             used = last_context(path)

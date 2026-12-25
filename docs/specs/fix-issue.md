@@ -75,7 +75,7 @@ catches it (verify the test, not just the fix), then restore. Remove all `#regio
 instrumentation - checklist item. Iron laws vendored: no fixes without root cause; one
 variable at a time; 3 failed fixes → stop and question architecture with the user.
 
-**Phase 3 - Verify.** Original repro passes; full suite fresh, output read. Closer:
+**Phase 3 - Verify.** Original repro passes; area tests fresh, output read, and the full suite unless the brief says an orchestrator runs it at the gate. Closer:
 `REQUIRED (if available): adversarial-verify`. **Auto-autopsy:** emit a post-mortem
 (root cause, why missed, what discriminated) → appends to `bugs-learned.md`.
 
