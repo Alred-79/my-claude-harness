@@ -114,7 +114,7 @@ You have a confirmed root cause. Now fix it without introducing the next bug.
 
 1. **Original repro passes.** Run the exact pass/fail command from Phase 0. It must now pass.
 
-2. **Full suite, fresh, output read.** Run the whole test suite (not just your one test) from a clean state and actually read the output. Your fix might have broken a neighbor; a green summary line you skimmed is not verification. Read for new failures, new warnings, and skipped tests.
+2. **Area tests, fresh, output read.** Run every test that covers the area you changed (not just your one test) from a clean state and actually read the output. When an orchestrator briefed you, it runs the full suite at its round gate; otherwise run the full suite here. Your fix might have broken a neighbor; a green summary line you skimmed is not verification. Read for new failures, new warnings, and skipped tests.
 
 3. **Closer - adversarial verification.** `REQUIRED (if available): adversarial-verify.` If the `adversarial-verify` skill is installed, hand it the ledger and the diff and let it try to break your conclusion - the shared evidence-protocol format means it can audit the ledger directly. If it is not installed, do the inline version: re-read the fix as a hostile reviewer would, asking "what input makes this fix wrong?" and "did I fix the symptom or the cause?" - then test that input.
 
@@ -126,4 +126,4 @@ You have a confirmed root cause. Now fix it without introducing the next bug.
 
 ## Definition of done
 
-The pass/fail command is green, the full suite is green from a clean run you read, every `#region DEBUG` block is gone, the fix survived falsification, and `bugs-learned.md` has the autopsy. Anything short of that is "in progress," not "fixed."
+The pass/fail command is green, the step 2 tests are green from a clean run you read, every `#region DEBUG` block is gone, the fix survived falsification, and `bugs-learned.md` has the autopsy. Anything short of that is "in progress," not "fixed."
