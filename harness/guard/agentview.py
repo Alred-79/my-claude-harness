@@ -37,7 +37,11 @@ TEST_ARGS_SKIPPED = {'discover', 'test', 'run', '.', './...'}
 WIDTH = 28
 DAY = 86400           # Tasks: orchestrators whose transcript moved this recently
 WALK_CAP = 20_000     # entries looked at in one repo's walk
-WALK_WAIT = 0.3       # seconds for every repo's walk and owner check together
+WALK_WAIT = 0.3       # seconds for the owned twice check, every repo's walk and the owner check together
+BRACE_CAP = 1000      # paths one `{a,b}` token expands to
+OWN_CAP = 500         # owned entries kept from one plan, and paths tried while reading them is 4x this
+OWNED_TOTAL = 2000    # owned entries kept across every running plan
+DECISIONS_CAP = 1000  # entries looked at in one docs/decisions folder
 SKIPPED = {'.git', 'node_modules', '.venv', 'venv', '__pycache__', '.tox', '.mypy_cache', '.pytest_cache', '.cache',
            '.next', '.DS_Store'}   # never walked or listed, at any depth; docs/work neither
 SKIPPED_TOP = {'dist', 'build', 'target'}   # build output, skipped only at the repo top
@@ -442,12 +446,20 @@ def read_text(path):
     return None if data is None else data.decode('utf-8', 'replace')
 
 
-def braces(token):
-    """`a/{b,c}` as a/b and a/c."""
-    found = re.search(r'\{([^{}]*,[^{}]*)\}', token)
-    if not found or token.count('{') > 3:
+def braces(token, cap=None):
+    """`a/{b,c}` as a/b and a/c, at most `cap` (BRACE_CAP) of them, in order."""
+    cap = BRACE_CAP if cap is None else cap
+    if token.count('{') > 3:
         return [token]
-    return [x for part in found.group(1).split(',') for x in braces(token[:found.start()] + part.strip() + token[found.end():])]
+    done, todo = [], [token]
+    while todo and len(done) < cap:
+        text = todo.pop()
+        found = re.search(r'\{([^{}]*,[^{}]*)\}', text)
+        if not found:
+            done.append(text)
+            continue
+        todo += [text[:found.start()] + part.strip() + text[found.end():] for part in reversed(found.group(1).split(','))]
+    return done
 
 
 def owned(text):
@@ -469,12 +481,17 @@ def owned(text):
             under = bool(re.match(r'#+\s*(owns\b|owned\b|files owned)', line, re.I))
         elif under or re.match(r'[-*\s]*(owns|owned files)\s*:', line, re.I):
             cells.append(line)
-    paths = set()
+    paths, tries = set(), 4 * OWN_CAP   # a capped plan keeps OWN_CAP entries, and overlaps() says cut short
     for cell in cells:
         for token in re.findall(r'`([^`]+)`', cell):
-            for path in braces(token):
+            for path in braces(token, min(BRACE_CAP, tries)):
+                tries -= 1
                 if re.match(r'^[^\s\x00-]\S*$', path) and ('/' in path or '.' in path):
                     paths.add(path)
+                    if len(paths) >= OWN_CAP:
+                        return paths
+            if tries <= 0:
+                return paths
     return paths
 
 
@@ -564,6 +581,8 @@ def changed(root, since, deadline=None):
         if folder != root and os.path.lexists(os.path.join(folder, '.git')):
             continue
         try:
+            # Known limit: any newer child explains the folder, skipped ones too (.git after a `git status`,
+            # .DS_Store, node_modules, docs/work), so a delete or rename beside one is not seen.
             moved, explained = os.stat(folder, follow_symlinks=False).st_mtime > since, False
             with os.scandir(folder) as entries:
                 for entry in entries:
@@ -611,6 +630,7 @@ def overlaps(rows):
             tops[folder] = repo_top(folder)
         return tops[folder]
 
+    capped, total = set(), 0   # plans whose owned entries hit OWN_CAP or OWNED_TOTAL
     for t in rows:
         if t['state'] != 'running':
             continue
@@ -619,7 +639,12 @@ def overlaps(rows):
             for path, (root, text) in plans(t['info']).items():
                 roots.add(root)
                 try:
-                    entries = {os.path.normpath(os.path.join(root, os.path.expanduser(p))) for p in owned(text)}
+                    found = sorted(owned(text))
+                    keep = found[:max(0, OWNED_TOTAL - total)]
+                    if len(found) >= OWN_CAP or len(keep) < len(found):
+                        capped.add(path)
+                    total += len(keep)
+                    entries = {os.path.normpath(os.path.join(root, os.path.expanduser(p))) for p in keep}
                     live[path] = (root, entries, specs(path, text))
                     owner[path] = id(t)
                 except Exception:
@@ -631,23 +656,31 @@ def overlaps(rows):
         started.append((t, {top(r) or r for r in roots}))
 
     out = []
-    plan_names = sorted(live)
+    deadline = time.monotonic() + WALK_WAIT   # one bound for the owned twice check, every repo's walk and owner check
+    plan_names, late = sorted(live), False
     for i, a in enumerate(plan_names):
         for b in plan_names[i + 1:]:
             if owner[a] == owner[b]:
                 continue
-            pairs = [(x, y) for x in live[a][1] for y in live[b][1] if covers(x, y) or covers(y, x)]
-            both = {y if covers(x, y) else x for x, y in pairs}
             who = f'({short(os.path.basename(a))}, {short(os.path.basename(b))})'
-            if both:
-                out.append(f'owned twice  {named(both, live[a][0])}  {who}')
+            if not late:   # past the deadline, later pairs go unchecked: the line that hit it said cut short
+                both = set()
+                for x in live[a][1]:
+                    if time.monotonic() > deadline:
+                        late = True
+                        break
+                    both |= {y if covers(x, y) else x for y in live[b][1] if covers(x, y) or covers(y, x)}
+                if both or late:
+                    cut = late or a in capped or b in capped
+                    out.append(f'owned twice  {named(both, live[a][0]) or "none seen"}  {who}'
+                               f'{" (cut short)" if cut else ""}')
             if live[a][0] == live[b][0]:
                 for name in sorted(set(live[a][2]) & set(live[b][2])):
                     out.append(f'same spec  docs/specs/{name}.md  {who}')
     entries = [e for _, owns, _ in live.values() for e in owns]
-    deadline = time.monotonic() + WALK_WAIT   # one bound for every repo's walk and owner check
     for repo in sorted({r for _, roots in started for r in roots if top(r) == r}):
         files, cut = changed(repo, min(t['start'] for t, roots in started if repo in roots), deadline)
+        cut = cut or bool(capped)   # an owned list that was cut short can leave owned files looking ownerless
         loose = []
         for p in files:
             if time.monotonic() > deadline:
@@ -658,17 +691,39 @@ def overlaps(rows):
         if loose or cut:
             out.append(f'no owner  {short(os.path.basename(repo))}: {named(loose, repo) or "none seen"}'
                        f'{" (walk cut short)" if cut else ""}')
+    times = {}   # root -> ([(path, own time)], whether DECISIONS_CAP cut the decisions folder short)
+
+    def stamps(root):
+        if root not in times:
+            found, cut = [], False
+            try:
+                found.append((os.path.join(root, 'docs', 'PROJECT.md'), os.path.getmtime(os.path.join(root, 'docs', 'PROJECT.md'))))
+            except OSError:
+                pass
+            folder = os.path.join(root, 'docs', 'decisions')
+            if os.path.isdir(folder) and not os.path.islink(folder):
+                try:
+                    with os.scandir(folder) as listing:
+                        for n, entry in enumerate(listing):
+                            if n >= DECISIONS_CAP:
+                                cut = True
+                                break
+                            try:
+                                found.append((entry.path, entry.stat(follow_symlinks=False).st_mtime))
+                            except OSError:
+                                pass
+                except OSError:
+                    cut = True
+            times[root] = found, cut
+        return times[root]
+
     for t, roots in started:
         for root in sorted(roots):
-            late = []
-            for path in [os.path.join(root, 'docs', 'PROJECT.md')] + glob.glob(os.path.join(glob.escape(root), 'docs', 'decisions', '*')):
-                try:
-                    if os.path.getmtime(path) > t['start']:
-                        late.append(path)
-                except OSError:
-                    pass
-            if late:
-                out.append(f'changed since "{short(t["task"])}" started  {named(late, root)}')
+            found, cut = stamps(root)
+            late = [path for path, when in found if when > t['start']]
+            if late or cut:
+                out.append(f'changed since "{short(t["task"])}" started  {named(late, root) or "none seen"}'
+                           f'{" (cut short)" if cut else ""}')
     return ['', 'Overlaps'] + out if out else []
 
 

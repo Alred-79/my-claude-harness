@@ -8529,6 +8529,49 @@ class AgentViewTasks(unittest.TestCase):
         with unittest.mock.patch.dict(os.environ, PATH=''):   # nothing on PATH is needed
             self.assertIn('Bad plan', self.view())
 
+    def huge(self, path, n):
+        items = ','.join(f'x{i}' for i in range(n))
+        return self.put(path, f'## Owns\n- `zz/{{{items}}}/{{{items}}}/{{{items}}}.py`\n')
+
+    def test_a_huge_brace_line_stays_capped_and_quick(self):
+        plan = self.huge('docs/plans/big.md', 40)   # 64,000 paths if expanded in full
+        with open(plan) as f:
+            text = f.read()
+        self.assertLessEqual(len(agentview.braces('a/{' + ','.join(map(str, range(99))) + '}/{b,c}/{d,e}')),
+                             agentview.BRACE_CAP)
+        self.assertLessEqual(len(agentview.owned(text)), agentview.OWN_CAP)
+        self.orch('o1', 'Big', plan=plan)
+        began = time.monotonic()
+        self.section('Overlaps')
+        self.assertLess(time.monotonic() - began, 1)
+
+    def test_two_huge_plans_finish_under_the_deadline_and_say_cut_short(self):
+        self.orch('o1', 'One', plan=self.huge('docs/plans/a.md', 16))
+        self.orch('o2', 'Two', plan=self.huge('docs/plans/b.md', 16))
+        began = time.monotonic()
+        lines = self.section('Overlaps')
+        self.assertLess(time.monotonic() - began, 1)
+        self.assertTrue(any('owned twice' in l for l in lines), lines)
+        with unittest.mock.patch.object(agentview, 'WALK_WAIT', -1):
+            lines = self.section('Overlaps')
+        twice = [l for l in lines if 'owned twice' in l]
+        self.assertTrue(twice and all('cut short' in l for l in twice), lines)
+        self.assertTrue(all('cut short' in l for l in lines if 'no owner' in l), lines)
+
+    def test_a_decisions_folder_with_many_files_is_capped(self):
+        for i in range(3):
+            self.put(f'docs/decisions/{i:04}.md', ago=60)
+        os.symlink(self.put('fresh.md', ago=0), os.path.join(self.root, 'docs/decisions/link.md'))
+        os.utime(os.path.join(self.root, 'docs/decisions/link.md'), (self.now - 3600,) * 2, follow_symlinks=False)
+        self.orch('o1', 'One', age=600)
+        late = lambda: '\n'.join(l for l in self.section('Overlaps') if 'changed since' in l)
+        out = late()
+        self.assertIn('docs/decisions/0000.md', out)
+        self.assertNotIn('link.md', out)   # the link's own time counts, not its target's
+        self.assertNotIn('cut short', out)
+        with unittest.mock.patch.object(agentview, 'DECISIONS_CAP', 2):
+            self.assertIn('cut short', late())
+
     def test_owned_files_are_read_from_a_real_plans_table(self):
         text = ('| Step | Covers | Worker, skills | Owns | Needs | State |\n|---|---|---|---|---|---|\n'
                 '| 1 Rules | d | worker-sonnet; writing-for-agents | `agents/orchestrator.md` `README.md` | none | todo |\n'
