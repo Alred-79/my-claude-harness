@@ -8209,160 +8209,220 @@ class AgentViewTasks(unittest.TestCase):
         self.assertNotIn('owned twice', out)
         self.assertNotIn('same spec', out)
 
-    def test_changed_files_no_running_plan_owns_untracked_too(self):
+    def test_changed_files_no_running_plan_owns(self):
         self.put('src/a.py')
-        self.put('lib/tracked.py')
-        subprocess.run(['git', '-C', self.root, 'add', 'src/a.py', 'lib/tracked.py'], check=True)
-        subprocess.run(['git', '-C', self.root, '-c', 'user.email=a@b', '-c', 'user.name=t', 'commit', '-qm', 'i'], check=True)
-        self.put('src/a.py', 'owned change\n')
-        self.put('lib/tracked.py', 'changed\n')
-        self.put('lib/new.py')
+        self.put('lib/changed.py')
         self.put('pkg/mine.py')
         self.put('docs/STATE.md', 'progress\n')
         self.orch('o1', 'One', plan=self.plan('docs/plans/one.md', ['src/a.py', 'pkg/']))
-        line = next(l for l in self.section('Overlaps') if 'no owner' in l)
-        for path in ('lib/tracked.py', 'lib/new.py'):
-            self.assertIn(path, line)
-        for path in ('src/a.py', 'pkg/mine.py', 'one.md', 'STATE.md'):
-            self.assertNotIn(path, line)
+        line = self.loose()
+        self.assertIn('lib/changed.py', line)
+        for text in ('src/a.py', 'pkg/mine.py', 'one.md', 'STATE.md', 'cut short'):
+            self.assertNotIn(text, line)
 
-    def committed(self, *paths):
-        subprocess.run(['git', '-C', self.root, 'add', *paths], check=True)
-        subprocess.run(['git', '-C', self.root, '-c', 'user.email=a@b', '-c', 'user.name=t', 'commit', '-qm', 'i'],
-                       check=True)
+    def loose(self):
+        return next(l for l in self.section('Overlaps') if 'no owner' in l)
 
-    def trap(self, name):
-        """A script that leaves a marker file when anything runs it."""
-        marker = os.path.join(TMP, f'ran-{name}-{os.getpid()}')
-        if os.path.exists(marker):
-            os.remove(marker)
-        script = self.put(f'.git/{name}.sh', f'#!/bin/sh\ntouch "{marker}"\ncat\n')
-        os.chmod(script, 0o755)
-        return script, marker
+    def test_only_files_changed_after_the_earliest_start_of_a_repos_tasks_are_listed(self):
+        self.put('lib/before.py', ago=1200)
+        self.put('lib/between.py', ago=700)
+        self.put('lib/after.py', ago=60)
+        self.orch('o1', 'One', age=600)
+        line = self.loose()
+        self.assertIn('lib/after.py', line)
+        self.assertNotIn('between', line)
+        self.assertNotIn('before', line)
+        self.orch('o2', 'Two', age=900)
+        line = self.loose()
+        self.assertIn('lib/between.py', line)
+        self.assertNotIn('before', line)
 
-    def test_git_status_never_runs_the_repos_fsmonitor_or_hooks(self):
-        self.put('src/a.py')
-        self.committed('src/a.py')
-        script, marker = self.trap('fsmonitor')
-        subprocess.run(['git', '-C', self.root, 'config', 'core.fsmonitor', script], check=True)
-        os.makedirs(os.path.join(self.root, '.git', 'hooks'), exist_ok=True)
-        os.link(script, os.path.join(self.root, '.git', 'hooks', 'post-index-change'))
-        self.put('src/a.py', 'changed\n')
+    def test_a_task_in_a_subfolder_is_walked_from_the_repo_top(self):
+        self.put('lib/new.py')
+        self.put('sub/deep/x.py')
+        self.orch('o1', 'One', cwd=os.path.join(self.root, 'sub', 'deep'))
+        self.assertIn('lib/new.py', self.loose())
+
+    def test_a_folder_that_is_no_repo_is_not_walked(self):
+        folder = os.path.realpath(tempfile.mkdtemp(dir=TMP))
+        with open(os.path.join(folder, 'new.py'), 'w') as f:
+            f.write('x')
+        self.orch('o1', 'One', cwd=folder)
+        self.assertNotIn('no owner', self.overlaps())
+
+    def test_skipped_folders_and_nested_repos_are_not_walked(self):
+        for path in ('node_modules/p/i.js', '.venv/x.py', 'a/__pycache__/x.pyc', 'build/o.o', 'docs/work/t/notes.md',
+                     'vendor/dep/lib.py', 'sub/mod/code.py', '.git/scratch', 'lib/new.py', 'work/kept.py'):
+            self.put(path)
+        os.mkdir(os.path.join(self.root, 'vendor', 'dep', '.git'))   # a clone inside
+        self.put('sub/mod/.git', 'gitdir: elsewhere\n')            # a submodule
+        self.orch('o1', 'One')
+        real, seen = os.scandir, []
+        with unittest.mock.patch.object(agentview.os, 'scandir', lambda p: seen.append(p) or real(p)):
+            found = agentview.changed(self.root, self.now - 600)[0]
+        self.assertEqual(sorted(os.path.relpath(p, self.root) for p in found), ['lib/new.py', 'work/kept.py'])
+        walked = {os.path.relpath(p, self.root) for p in seen}
+        for folder in ('.git', 'node_modules', '.venv', 'a/__pycache__', 'build', 'docs/work'):
+            self.assertNotIn(folder, walked)
+
+    def test_a_symlink_to_a_folder_outside_the_repo_is_not_followed(self):
+        outside = tempfile.mkdtemp(dir=TMP)
+        with open(os.path.join(outside, 'secret.py'), 'w') as f:
+            f.write('x')
+        os.symlink(outside, os.path.join(self.root, 'link'))
+        os.symlink(os.path.join(outside, 'secret.py'), os.path.join(self.root, 'old-link'))
+        os.utime(os.path.join(self.root, 'old-link'), (self.now - 3600,) * 2, follow_symlinks=False)
+        self.put('lib/new.py')
+        self.orch('o1', 'One')
+        line = self.loose()
+        self.assertIn('lib/new.py', line)
+        self.assertNotIn('secret', line)
+        self.assertNotIn('old-link', line)   # the link's own time counts, not its target's
+
+    def test_a_walk_that_hits_its_bound_says_it_was_cut_short(self):
+        for i in range(10):
+            self.put(f'lib/f{i}.py')
+        self.orch('o1', 'One')
+        for name, value in (('WALK_CAP', 3), ('WALK_WAIT', -1)):
+            with unittest.mock.patch.object(agentview, name, value):
+                self.assertIn('cut short', self.loose(), name)
+        self.assertNotIn('cut short', self.loose())
+
+    def test_one_deadline_bounds_every_repos_walk_and_the_owner_check(self):
+        repos = [self.root] + [os.path.realpath(tempfile.mkdtemp(dir=TMP)) for _ in range(3)]
+        for i, repo in enumerate(repos):
+            if i:
+                os.mkdir(os.path.join(repo, '.git'))
+            for j in range(30):
+                os.makedirs(os.path.join(repo, 'lib'), exist_ok=True)
+                with open(os.path.join(repo, 'lib', f'f{j}.py'), 'w') as f:
+                    f.write('x')
+            self.orch(f'o{i}', f'Task {i}', cwd=repo)
+        self.orch('op', 'Owner', plan=self.plan('docs/plans/p.md', [f'pkg/m{k}/' for k in range(50)]))
+        real_scandir, real_covers = os.scandir, agentview.covers
+
+        def slow_scandir(p):
+            if any(str(p).startswith(r) for r in repos):
+                time.sleep(0.02)
+            return real_scandir(p)
+
+        def slow_covers(e, p):
+            time.sleep(0.001)
+            return real_covers(e, p)
+        with unittest.mock.patch.object(agentview, 'WALK_WAIT', 0.1), \
+                unittest.mock.patch.object(agentview.os, 'scandir', slow_scandir), \
+                unittest.mock.patch.object(agentview, 'covers', slow_covers):
+            began = time.monotonic()
+            lines = self.section('Overlaps')
+            took = time.monotonic() - began
+        self.assertLess(took, 0.4)
+        loose = [l for l in lines if 'no owner' in l]
+        self.assertEqual(len(loose), len(repos))
+        for line in loose:
+            self.assertIn('(walk cut short)', line)
+
+    def old(self, *folders):
+        for folder in folders:
+            os.utime(os.path.join(self.root, folder), (self.now - 1200,) * 2)
+
+    def test_deleted_renamed_and_copied_files_name_their_folder(self):
+        for path in ('del/gone.py', 'del/stays.py', 'ren/old.py', 'cp/keep.py', 'mine/gone.py', 'quiet/same.py'):
+            self.put(path, ago=1200)
+        self.old('del', 'ren', 'cp', 'mine', 'quiet', '.')
+        self.orch('o1', 'One', plan=self.plan('docs/plans/one.md', ['mine/']), age=600)
+        os.remove(os.path.join(self.root, 'del', 'gone.py'))
+        os.rename(os.path.join(self.root, 'ren', 'old.py'), os.path.join(self.root, 'ren', 'new.py'))
+        shutil.copy2(os.path.join(self.root, 'cp', 'keep.py'), os.path.join(self.root, 'cp', 'copy.py'))
+        os.remove(os.path.join(self.root, 'mine', 'gone.py'))
+        line = self.loose()
+        for text in ('del/', 'ren/', 'cp/'):
+            self.assertIn(text, line)
+        for text in ('mine', 'quiet', 'stays', 'keep', 'cut short'):
+            self.assertNotIn(text, line)
+
+    def test_a_file_deleted_at_the_repo_top_names_the_top(self):
+        self.put('gone.py', ago=1200)
+        self.old('.git', '.')
+        self.orch('o1', 'One', age=600)
+        os.remove(os.path.join(self.root, 'gone.py'))
+        self.assertIn('./', self.loose())
+
+    def test_a_folder_with_a_new_file_in_it_names_only_the_file(self):
+        self.put('lib/old.py', ago=1200)
+        self.orch('o1', 'One', age=600)
+        self.put('lib/new.py')
+        line = self.loose()
+        self.assertIn('lib/new.py', line)
+        self.assertNotIn('lib/,', line + ',')
+        self.assertNotIn('lib/ ', line + ' ')
+
+    def test_an_unreadable_folder_cuts_the_walk_short(self):
+        self.put('locked/secret.py')
+        self.orch('o1', 'One')
+        os.chmod(os.path.join(self.root, 'locked'), 0)
+        self.addCleanup(os.chmod, os.path.join(self.root, 'locked'), 0o755)
+        self.put('zzz/new.py')   # walked after the locked folder
+        self.assertIn('cut short', self.loose())
+        self.assertIn('zzz/new.py', self.loose())
+
+    def test_build_folders_below_the_top_and_ds_store_are_walked_or_skipped_right(self):
+        for path in ('build/o.o', 'dist/x.js', 'target/y', 'lib/build/real.py', 'src/dist/d.py', 'a/.DS_Store',
+                     '.DS_Store', 'a/node_modules/m.js', 'a/.venv/v.py'):
+            self.put(path)
+        self.orch('o1', 'One')
+        found = sorted(os.path.relpath(p, self.root) for p in agentview.changed(self.root, self.now - 600)[0]
+                       if not p.endswith('/'))
+        self.assertEqual(found, ['lib/build/real.py', 'src/dist/d.py'])
+
+    def test_plans_and_state_files_that_are_no_regular_file_are_not_read(self):
+        fifo = os.path.join(self.root, 'docs', 'fifo')
+        os.makedirs(os.path.dirname(fifo))
+        os.mkfifo(fifo)
+        state = os.path.join(self.root, 'docs', 'STATE.md')
+        os.symlink(fifo, state)
+        os.symlink(fifo, os.path.join(self.root, 'plan-f.md'))
+        os.symlink('/dev/zero', os.path.join(self.root, 'plan-z.md'))
+        results = {}
+
+        def run():
+            results['text'] = agentview.read_text(state)
+            results['zero'] = agentview.read_text('/dev/zero')
+            for name in ('plan-f.md', 'plan-z.md'):
+                info = {'cwd': self.root, 'actions': [{'name': 'Write', 'input': {'file_path': name}, 'error': False}]}
+                results[name] = agentview.plan_steps(info)
+        worker = threading.Thread(target=run, daemon=True)
+        worker.start()
+        worker.join(3)
+        if worker.is_alive():   # free the blocked open so the test run can end
+            os.close(os.open(fifo, os.O_RDWR))
+            worker.join(3)
+            self.fail('a read blocked on a FIFO')
+        self.assertEqual(results, {'text': None, 'zero': None, 'plan-f.md': None, 'plan-z.md': None})
+
+    def test_a_big_plan_is_read_only_up_to_the_cap(self):
+        path = self.put('docs/plans/big.md', 'a' * (agentview.READ_CAP + 5000))
+        self.assertEqual(len(agentview.read_text(path)), agentview.READ_CAP)
+        self.assertEqual(agentview.read_text(self.put('docs/plans/s.md', 'é\n')), 'é\n')
+
+    def test_git_is_never_run(self):
         self.put('lib/new.py')
         self.orch('o1', 'One', plan=self.plan('docs/plans/one.md', ['pkg/']))
-        real, calls = subprocess.run, []
-        with unittest.mock.patch.object(agentview.subprocess, 'run', lambda argv, **kw: calls.append(argv) or real(argv, **kw)):
-            line = next(l for l in self.section('Overlaps') if 'no owner' in l)
-        self.assertIn('src/a.py', line)
-        self.assertFalse(os.path.exists(marker))
-        gits = [a for a in calls if a[0] == 'git']
-        self.assertTrue(any('status' in a for a in gits))
-        for argv in gits:
-            for setting in ('core.fsmonitor=false', 'core.hooksPath=/dev/null'):
-                self.assertIn(setting, argv)
-            if 'status' in argv:
-                self.assertIn('--ignore-submodules=all', argv)
-        subprocess.run(['git', '-C', self.root, 'status'], capture_output=True, stdin=subprocess.DEVNULL, timeout=20)
-        self.assertTrue(os.path.exists(marker))   # the trap works
-
-    def test_a_repo_with_a_local_filter_is_skipped(self):
-        self.filter_skipped(lambda script: self.gitcfg('filter.x.clean', script))
-
-    def test_a_filter_set_through_include_path_is_skipped(self):
-        def setup(script):
-            self.put('.git/inc.cfg', f'[filter "x"]\n\tclean = {script}\n')
-            self.gitcfg('include.path', 'inc.cfg')
-        self.filter_skipped(setup)
-
-    def test_a_filter_set_through_config_worktree_is_skipped(self):
-        def setup(script):
-            self.gitcfg('extensions.worktreeConfig', 'true')
-            self.gitcfg('--worktree', 'filter.x.clean', script)
-        self.filter_skipped(setup)
-
-    def test_a_global_filter_does_not_skip_the_repo(self):
-        self.put('lib/new.py')
-        out = b'global\tfilter.lfs.clean\nglobal\tfilter.lfs.process\n'
-        real = subprocess.run
-        def fake(argv, **kw):
-            if 'config' in argv:
-                return subprocess.CompletedProcess(argv, 0, out, b'')
-            return real(argv, **kw)
-        with unittest.mock.patch.object(agentview.subprocess, 'run', fake):
-            self.assertEqual(agentview.changed(self.root), [os.path.join(self.root, 'lib/new.py')])
-        for bad in (b'local\tfilter.x.clean\n', b'worktree\tfilter.x.clean\n', b'filter.x.clean\n', b'', b'command\tfilter.x.clean\n'):
-            out = bad
-            with unittest.mock.patch.object(agentview.subprocess, 'run', fake):
-                self.assertEqual(agentview.changed(self.root), [], bad)
-
-    def test_a_promisor_remote_is_not_lazily_fetched_by_status(self):
-        lines = ''.join(f'line {i}\n' for i in range(50))
-        self.put('a.txt', lines)
-        self.committed('a.txt')
-        blob = subprocess.run(['git', '-C', self.root, 'rev-parse', 'HEAD:a.txt'], capture_output=True,
-                              text=True, check=True).stdout.strip()
-        os.remove(os.path.join(self.root, '.git', 'objects', blob[:2], blob[2:]))
-        script, marker = self.trap('uploadpack')
-        self.put('.git/uploadpack.sh', f'#!/bin/sh\ntouch "{marker}"\nexit 1\n')   # exits, so the fetch ends
-        bare = os.path.join(self.root, '.git', 'bare.git')
-        subprocess.run(['git', 'init', '-q', '--bare', bare], check=True)
-        for key, value in (('core.repositoryformatversion', '1'), ('extensions.partialClone', 'evil'),
-                           ('remote.evil.url', bare), ('remote.evil.promisor', 'true'),
-                           ('remote.evil.uploadpack', script)):
-            self.gitcfg(key, value)
-        subprocess.run(['git', '-C', self.root, 'rm', '-q', '--cached', 'a.txt'], check=True)
-        os.remove(os.path.join(self.root, 'a.txt'))
-        self.put('b.txt', lines + 'extra\n')
-        subprocess.run(['git', '-C', self.root, 'add', 'b.txt'], check=True)   # a rename status must read a.txt for
-        real, envs = subprocess.run, []
-        with unittest.mock.patch.object(agentview.subprocess, 'run', lambda argv, **kw: envs.append(kw.get('env')) or real(argv, **kw)):
-            agentview.changed(self.root)
-        self.assertFalse(os.path.exists(marker))
-        for env in envs:
-            self.assertEqual((env['GIT_NO_LAZY_FETCH'], env['GIT_ALLOW_PROTOCOL']), ('1', 'none'))
-        self.assertNotIn('GIT_NO_LAZY_FETCH', os.environ)
-        subprocess.run(['git', '-C', self.root, 'status'], capture_output=True, stdin=subprocess.DEVNULL, timeout=20)
+        bin_dir = tempfile.mkdtemp(dir=TMP)
+        marker, script = os.path.join(bin_dir, 'ran'), os.path.join(bin_dir, 'git')
+        with open(script, 'w') as f:
+            f.write(f'#!/bin/sh\ntouch "{marker}"\n')
+        os.chmod(script, 0o755)
+        with unittest.mock.patch.dict(os.environ, PATH=bin_dir + os.pathsep + os.environ['PATH']):
+            out = self.view()
+            self.assertFalse(os.path.exists(marker))
+            self.assertIn('lib/new.py', '\n'.join(self.section('Overlaps', out)))
+            subprocess.run(['git', 'status'], check=True, timeout=20)
         self.assertTrue(os.path.exists(marker))   # the trap works
 
     def test_model_names_are_cleaned(self):
         self.assertEqual(agentview.family('claude-opus-5-5'), 'opus')
         self.assertNotIn('\x1b', agentview.family('\x1b[2J'))
         self.assertEqual(agentview.family(''), '?')
-
-    def gitcfg(self, *args):
-        subprocess.run(['git', '-C', self.root, 'config', *args], check=True)
-
-    def filter_skipped(self, setup):
-        script, marker = self.trap('clean')
-        setup(script)
-        self.put('.gitattributes', '*.txt filter=x\n')
-        self.put('notes.txt', 'one\n')
-        self.committed('.gitattributes', 'notes.txt')
-        os.remove(marker)
-        self.put('notes.txt', 'two\n', ago=-5)   # same size, newer: status must run the filter to compare
-        self.put('lib/new.py')
-        self.orch('o1', 'One', plan=self.plan('docs/plans/one.md', ['pkg/']))
-        self.assertNotIn('no owner', self.overlaps())
-        self.assertFalse(os.path.exists(marker))
-        subprocess.run(['git', '-C', self.root, 'status'], capture_output=True, stdin=subprocess.DEVNULL, timeout=20)
-        self.assertTrue(os.path.exists(marker))   # the trap works
-
-    def test_a_filter_check_that_fails_skips_the_repo(self):
-        self.put('lib/new.py')
-        self.assertEqual(agentview.changed(self.root), [os.path.join(self.root, 'lib/new.py')])
-        real = subprocess.run
-        def broken(argv, **kw):
-            if 'config' in argv:
-                return subprocess.CompletedProcess(argv, 128, b'', b'fatal')
-            return real(argv, **kw)
-        with unittest.mock.patch.object(agentview.subprocess, 'run', broken):
-            self.assertEqual(agentview.changed(self.root), [])
-        def slow(argv, **kw):
-            if 'config' in argv:
-                raise subprocess.TimeoutExpired(argv, 2)
-            return real(argv, **kw)
-        with unittest.mock.patch.object(agentview.subprocess, 'run', slow):
-            self.assertEqual(agentview.changed(self.root), [])
 
     BAD_NAMES = ('red\x1b[31mtext', 'csi\x9bthing', 'two\nlines', 'cr\rtab\there', 'flip\u202ecod.exe',
                  'iso\u2066x\u2069y\u200ez\u200f', 'del\x7fc1\x85', 'n' * 5000)
@@ -8419,12 +8479,6 @@ class AgentViewTasks(unittest.TestCase):
         self.assertNotIn('owned twice', out)
         self.assertNotIn('same spec', out)
 
-    def test_a_rename_or_copy_in_porcelain_gives_the_new_path_only(self):
-        out = ' R new.py\0old.py\0C  copy.py\0orig.py\0 M plain.py\0'
-        with unittest.mock.patch.object(agentview, 'git', return_value=out), \
-                unittest.mock.patch.object(agentview, 'has_filter', return_value=False):
-            self.assertEqual(agentview.changed('/r'), ['/r/new.py', '/r/copy.py', '/r/plain.py'])
-
     def test_tasks_show_the_ten_most_recent_then_a_count(self):
         for i in range(13):
             self.orch(f'o{i}', f'Job {i:02}', report='Done.', finished=True, quiet=60 * i)
@@ -8472,7 +8526,7 @@ class AgentViewTasks(unittest.TestCase):
         out = self.view()
         for desc in ('Bad plan', 'Gone plan', 'No repo'):
             self.assertIn(desc, '\n'.join(self.section('Tasks', out)))
-        with unittest.mock.patch.dict(os.environ, PATH=''):   # no git
+        with unittest.mock.patch.dict(os.environ, PATH=''):   # nothing on PATH is needed
             self.assertIn('Bad plan', self.view())
 
     def test_owned_files_are_read_from_a_real_plans_table(self):

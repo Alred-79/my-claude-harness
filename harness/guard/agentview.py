@@ -1,13 +1,13 @@
 #!/usr/bin/env python3
 """/agentview: one small screen of every running agent in every chat, the last day's orchestrator tasks and where running
-ones overlap. A script: it makes no model call and changes nothing.
+ones overlap. A script: it makes no model call, runs no git and changes nothing.
 
 It reads the router's spawn logs (state/spawns-*.json) and the agents' own transcripts (projects/*/<chat>/subagents/),
 prints the usage line, a warning only for what looks wrong (idle, blocked, going in circles, no real work), one row per
 agent with its estimated finish, and at most three suggestions on what to cut or run on a cheaper model. Then Tasks (one
-row per orchestrator of the last 24 hours) and Overlaps (from their plans, docs/STATE.md and git status).
+row per orchestrator of the last 24 hours) and Overlaps (from their plans, docs/STATE.md and file modification times).
 Rules and accepted gaps: docs/specs/agentview.md."""
-import collections, fnmatch, glob, hashlib, json, os, re, shlex, statistics, subprocess, sys, time
+import collections, fnmatch, glob, hashlib, json, os, re, shlex, stat, statistics, sys, time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
@@ -36,7 +36,12 @@ READ_GIT = {'log', 'diff', 'status', 'show', 'ls-files', 'blame'}
 TEST_ARGS_SKIPPED = {'discover', 'test', 'run', '.', './...'}
 WIDTH = 28
 DAY = 86400           # Tasks: orchestrators whose transcript moved this recently
-GIT_WAIT = 2          # seconds for each git call
+WALK_CAP = 20_000     # entries looked at in one repo's walk
+WALK_WAIT = 0.3       # seconds for every repo's walk and owner check together
+SKIPPED = {'.git', 'node_modules', '.venv', 'venv', '__pycache__', '.tox', '.mypy_cache', '.pytest_cache', '.cache',
+           '.next', '.DS_Store'}   # never walked or listed, at any depth; docs/work neither
+SKIPPED_TOP = {'dist', 'build', 'target'}   # build output, skipped only at the repo top
+READ_CAP = 512_000    # bytes read from one plan or STATE.md file
 SHOWN = 5             # paths named on one Overlaps line
 NAME_CAP = 60         # characters of one path on an Overlaps line, so five fit a wide terminal line
 
@@ -273,6 +278,30 @@ def reads(action):
     return words[0] in READ_ONLY or (words[0] == 'git' and len(words) > 1 and words[1] in READ_GIT)
 
 
+def read_file(path):
+    """Up to READ_CAP bytes of a regular file, or None. A FIFO, device or folder is never read, and opening never
+    blocks."""
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK)
+    except (OSError, ValueError, TypeError):
+        return None
+    try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            return None
+        chunks, left = [], READ_CAP
+        while left > 0:
+            chunk = os.read(fd, left)
+            if not chunk:
+                break
+            chunks.append(chunk)
+            left -= len(chunk)
+        return b''.join(chunks)
+    except OSError:
+        return None
+    finally:
+        os.close(fd)
+
+
 def plan_steps(info):
     """(done, total) of the plan file this orchestrator writes, or None."""
     for action in reversed(info['actions']):
@@ -280,11 +309,10 @@ def plan_steps(info):
         if action['name'] in ('Write', 'Edit', 'MultiEdit') and re.match(r'^plan-.*\.md$', os.path.basename(path)):
             if not os.path.isabs(path) and info['cwd']:
                 path = os.path.join(info['cwd'], path)
-            try:
-                with open(path) as f:
-                    lines = f.read().splitlines()
-            except OSError:
+            data = read_file(path)
+            if data is None:
                 return None
+            lines = data.decode('utf-8', 'replace').splitlines()
             rows, table = [], False
             for line in lines:
                 line = line.strip()
@@ -410,11 +438,8 @@ def tasks(now, paused):
 # --- the plans those tasks wrote
 
 def read_text(path):
-    try:
-        with open(path, errors='replace') as f:
-            return f.read(500_000)
-    except (OSError, ValueError):
-        return None
+    data = read_file(path)
+    return None if data is None else data.decode('utf-8', 'replace')
 
 
 def braces(token):
@@ -510,57 +535,60 @@ def task_lines(rows):
 
 # --- Overlaps: among running orchestrators only
 
-# Every git call runs in repos whose config may not be the user's, so nothing in it may run a command.
-SAFE_GIT = ('-c', 'core.fsmonitor=false', '-c', 'core.hooksPath=/dev/null')
+# A repo's own config can make git run code, so nothing here runs git: the file system alone says what changed.
 
-
-def run_git(folder, *args):
-    """git's finished run in this folder, or None: no git, no folder, or too slow. It takes no lock."""
-    try:
-        return subprocess.run(['git', *SAFE_GIT, '-C', folder, *args], capture_output=True, timeout=GIT_WAIT,
-                              env=dict(os.environ, GIT_OPTIONAL_LOCKS='0', GIT_NO_LAZY_FETCH='1',
-                                       GIT_ALLOW_PROTOCOL='none'))
-    except (OSError, ValueError, subprocess.SubprocessError):
+def repo_top(folder):
+    """The nearest folder at or above this one that holds a .git entry, or None."""
+    if not os.path.isdir(folder):
         return None
+    while not os.path.lexists(os.path.join(folder, '.git')):
+        above = os.path.dirname(folder)
+        if above == folder:
+            return None
+        folder = above
+    return folder
 
 
-def git(folder, *args):
-    """What git prints in this folder, or None: no git, no repo, no folder, or too slow."""
-    done = run_git(folder, *args)
-    return done.stdout.decode('utf-8', 'replace') if done and done.returncode == 0 else None
-
-
-def has_filter(root):
-    """Whether the repo's effective config sets a filter of its own (local or worktree scope, includes followed),
-    whose clean or process command status would run. A global or system filter, such as git-lfs, is the user's. A
-    check that fails or prints what cannot be read counts as yes. Exit 1 with no output, git's "no match", means no."""
-    done = run_git(root, 'config', '--includes', '--show-scope', '--name-only', '--get-regexp', r'^filter\.')
-    if done is None or done.returncode not in (0, 1):
-        return True
-    lines = done.stdout.decode('utf-8', 'replace').splitlines()
-    if done.returncode == 1:
-        return bool(done.stdout.strip())
-    if not lines:
-        return True
-    for line in lines:
-        scope, tab, name = line.partition('\t')
-        if not tab or not name.startswith('filter.') or scope not in ('global', 'system'):
-            return True
-    return False
-
-
-def changed(root):
-    """Every changed or untracked file of a repo, as absolute paths. A repo that sets its own filter is skipped."""
-    if has_filter(root):
-        return []
-    entries = iter((git(root, 'status', '--porcelain', '-z', '-uall', '--ignore-submodules=all') or '').split('\0'))
-    found = []
-    for entry in entries:
-        if len(entry) > 3:
-            found.append(os.path.join(root, entry[3:]))
-            if set(entry[:2]) & set('RC'):
-                next(entries, None)   # the old name of a rename or copy, in either column
-    return found
+def changed(root, since, deadline=None):
+    """(paths of a repo changed after `since`, whether the walk was cut short). A file counts by its own time. A
+    folder whose own time is later, with nothing new directly inside, lost or renamed something (a delete, a rename,
+    a copy that kept the old time), so it is listed as `folder/`. No symlink is followed. Skipped folders, nested
+    repos and docs/work are not walked. An unreadable folder, WALK_CAP or the deadline cuts the walk short. The walk is
+    breadth first, so a cut loses the deepest paths."""
+    found, seen, cut = [], 0, False
+    deadline = time.monotonic() + WALK_WAIT if deadline is None else deadline
+    notes = os.path.join(root, 'docs', 'work')
+    folders = collections.deque([root])
+    while folders:
+        folder = folders.popleft()
+        if folder != root and os.path.lexists(os.path.join(folder, '.git')):
+            continue
+        try:
+            moved, explained = os.stat(folder, follow_symlinks=False).st_mtime > since, False
+            with os.scandir(folder) as entries:
+                for entry in entries:
+                    seen += 1
+                    if seen > WALK_CAP or time.monotonic() > deadline:
+                        return found, True
+                    try:
+                        new = entry.stat(follow_symlinks=False).st_mtime > since
+                        explained = explained or new
+                        if entry.name in SKIPPED or entry.path == notes:
+                            continue
+                        if entry.is_dir(follow_symlinks=False):
+                            if not (folder == root and entry.name in SKIPPED_TOP):
+                                folders.append(entry.path)
+                        elif new:
+                            found.append(entry.path)
+                    except FileNotFoundError:
+                        explained = True   # gone while walked
+            if moved and not explained:
+                found.append(folder.rstrip('/') + '/')
+        except FileNotFoundError:
+            pass
+        except OSError:
+            cut = True   # unreadable: the walk goes on but cannot say it saw everything
+    return found, cut
 
 
 def covers(entry, path):
@@ -569,7 +597,7 @@ def covers(entry, path):
 
 
 def named(paths, root):
-    shown = [short(p[len(root) + 1:] if p.startswith(root + '/') else p, NAME_CAP) for p in sorted(paths)]
+    shown = [short((p[len(root) + 1:] or './') if p.startswith(root + '/') else p, NAME_CAP) for p in sorted(paths)]
     return ', '.join(shown[:SHOWN]) + (f' (+{len(shown) - SHOWN} more)' if len(shown) > SHOWN else '')
 
 
@@ -580,8 +608,7 @@ def overlaps(rows):
 
     def top(folder):
         if folder not in tops:
-            found = git(folder, 'rev-parse', '--show-toplevel')
-            tops[folder] = found.strip() if found else None
+            tops[folder] = repo_top(folder)
         return tops[folder]
 
     for t in rows:
@@ -618,11 +645,19 @@ def overlaps(rows):
                 for name in sorted(set(live[a][2]) & set(live[b][2])):
                     out.append(f'same spec  docs/specs/{name}.md  {who}')
     entries = [e for _, owns, _ in live.values() for e in owns]
+    deadline = time.monotonic() + WALK_WAIT   # one bound for every repo's walk and owner check
     for repo in sorted({r for _, roots in started for r in roots if top(r) == r}):
-        loose = [p for p in changed(repo) if p not in live and p != os.path.join(repo, 'docs', 'STATE.md')
-                 and not any(covers(e, p) for e in entries)]
-        if loose:
-            out.append(f'no owner  {short(os.path.basename(repo))}: {named(loose, repo)}')
+        files, cut = changed(repo, min(t['start'] for t, roots in started if repo in roots), deadline)
+        loose = []
+        for p in files:
+            if time.monotonic() > deadline:
+                cut = True
+                break
+            if p not in live and p != os.path.join(repo, 'docs', 'STATE.md') and not any(covers(e, p) for e in entries):
+                loose.append(p)
+        if loose or cut:
+            out.append(f'no owner  {short(os.path.basename(repo))}: {named(loose, repo) or "none seen"}'
+                       f'{" (walk cut short)" if cut else ""}')
     for t, roots in started:
         for root in sorted(roots):
             late = []
@@ -644,7 +679,7 @@ def clock(epoch):
 
 
 def clean(text):
-    """Text from a log, a file name or git, safe to print: each control or format character (newline, tab, ESC,
+    """Text from a log or a file name, safe to print: each control or format character (newline, tab, ESC,
     C0, C1, DEL, bidi marks such as U+202E) becomes ?, so no name moves the cursor, colours or reorders the screen."""
     return ''.join(c if c == ' ' or c.isprintable() else '?' for c in str(text))
 
