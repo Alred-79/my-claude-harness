@@ -1,4 +1,4 @@
-# State, 2026-12-23
+# State, 2026-12-25
 
 Where the work stands; finished work is taken out.
 
@@ -30,6 +30,7 @@ Where the work stands; finished work is taken out.
 - Fixed `.tmp` names in project.py, route.py, install.py; leaning a small fix.
 - A usage hold's 5% reserve is gone after /unpause; fix only if it bites.
 - context7 needs re-auth in /mcp.
+- cross-chat-lock R2 and lock.py still say the orchestrator waits; leaning small fix.
 - Orphan specs save-flow, explain-changes, cost-optimizer; link in a later save.
 - Superseded warning misses ADR links written docs/decisions/ or ../decisions/ (project.py reversed_without_adr_line); small fix.
 - Save warnings miss a file name the save itself leaves dead (note_warnings runs before the move).

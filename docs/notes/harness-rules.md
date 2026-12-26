@@ -4,7 +4,6 @@ Decision lines moved out of PROJECT.md.
 
 - Save workers: worker-haiku for plain saves, worker-sonnet when a save has a reversal, a spec change or a docs/work folder to sort. Why: the main chat words the entries; the worker only places them. (you, 2026-12-20)
 - Checking rounds: one full check, then up to 2 changes-only rounds; important work starts with two full checks by different methods. Not: four full rounds. Details: specs/checking-and-cost-rules.md. (you, 2026-12-20)
-- Checkers run on Sonnet; Opus only for security, risky changes or public work. A private artifact gets one full check, not two parallel ones, unless public. Details: specs/checking-and-cost-rules.md. (agreed, 2026-12-20; artifact rule 2026-12-21)
 - Most tasks go to one orchestrator that owns the task and returns one report, small jobs included. Only a save and a single read-only lookup skip it. Why: the main chat stays plain input and output. (you, 2026-12-24)
 - Not adopted: an 8-workers-per-orchestrator cap; "don't start on something still being changed". (you, 2026-12-20)
 - Start-load cuts: plugins off, not uninstalled; most skills name-only; Vercel only inside vercel-worker. Details: specs/checking-and-cost-rules.md. (agreed, 2026-12-20)
@@ -33,3 +32,6 @@ Decision lines moved out of PROJECT.md.
 - Project renamed "My Claude Harness", GitHub repo my-claude-harness; the local folder and the installer's CLAUDE.md BEGIN marker keep the old name. (you, 2026-12-23)
 - The hands level reaches subagents by a hook line at start and after compaction, so only new agents get it and running ones get a SendMessage. Agents cannot set the level. (assumed, 2026-12-24)
 - The project's always ask line is passed on only for trusted projects. Assumed choices go to the save worker for review at `/save`. (assumed, 2026-12-24)
+- At most 4 orchestrators run at once, and tasks whose files overlap run one after another. `/agentview` shows Tasks and Overlaps. (you, 2026-12-25)
+- An edit lock held by another chat is reported at once, not waited on. Text edits and small fixes outside guard code go to Sonnet or Haiku. A HANDOFF names no model. (you, 2026-12-25)
+- The 4 orchestrator cap counts orchestrators across all chats, not just one. (assumed, 2026-12-25)
