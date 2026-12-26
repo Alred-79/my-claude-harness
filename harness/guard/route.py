@@ -5,7 +5,8 @@
    cap. The exception is a job for a connected app (Gmail, Drive), which no shipped worker has the tools for: with
    a description that starts `Apps:` and `model: "sonnet"` it starts. Vercel has its own worker, `vercel-worker`.
 2. Web search/fetch from an Opus or Fable main thread is refused in favour of `web-researcher` (Sonnet).
-3. The two web agents always run on Sonnet: a call that passes a bigger model is sent back.
+3. The two web agents always run on Sonnet: a call that passes another model than `sonnet` or `haiku`, or none, is
+   sent back to pass `model: "sonnet"`.
    Rules 1 and 3 never change a call (`updatedInput`). Auto mode reviews a call before this hook's change, so it gives no
    verdict on a changed one and the agent does not start.
 4. Agent calls are capped: subagents running at once per parent (RUNNING), spawns per orchestrator task
@@ -37,6 +38,11 @@
    boundary: a script file the orchestrator writes and then runs is not read.
 11. The main chat and orchestrators may not start `web-fetch`: they spawn `web-researcher`, which searches and reads.
    This holds under /quick and CLAUDE_MAIN_TOOLS=all too. Other workers keep `web-fetch` and their own web tools.
+12. Every Agent or Task call that starts a harness agent passes `model`, picked by the parent for the task (MODEL_PICK).
+   A missing, empty or non-string model is sent back. Harness agents are HARNESS_AGENTS: the files in agents/ and the
+   two kept in skill folders. Claude Code's own agents (claude-code-guide, statusline-setup, web-fetch, Plan) need none.
+   The frontmatter pin stays only as a fallback. In a successor chain the first successor runs on the model its head
+   picks, and from the second on the call must pass an opus model (SUCCESSOR_OPUS), since a chain that long is hard.
 
 Running children are tracked per session. An allowed Agent call is recorded; SubagentStart binds it to the
 child's agent_id (the oldest unbound call of that type, since no hook field names a child's parent) and
@@ -69,6 +75,18 @@ SEND_TO = {
     'WebSearch': '`web-researcher`', 'WebFetch': '`web-researcher`',
 }
 VERCEL = ('mcp__claude_ai_Vercel__', 'mcp__vercel__')  # tool prefixes that belong to vercel-worker
+# Rule 12: every agent the harness ships, lowercased (a test keeps this equal to agents/ plus the two below).
+HARNESS_AGENTS = frozenset({
+    'browser-worker', 'data-worker', 'engineering-worker', 'explore', 'frontend-worker', 'orchestrator',
+    'research-worker', 'review-worker', 'security-worker', 'vercel-worker', 'web-researcher', 'worker-haiku',
+    'worker-opus', 'worker-sonnet', 'writing-worker',
+    'adversarial-verifier',      # skills/adversarial-verify/agents/, installed by install.py
+    'hypothesis-investigator',   # skills/fix-issue/agents/, a brief the skill pastes, covered in case it is installed
+})
+WEB_AGENTS = ('web-researcher', 'research-worker')
+MODEL_PICK = ('Not started: pass `model` for `{kind}`, picked by the task: `haiku` for a decided edit or lookup, '
+              '`sonnet` by default, `opus` for hard design, guard code, security or data loss. Send the same call again '
+              'with it.')
 APPS = 'apps:'  # a description that starts so marks a job for the user's connected apps
 RETRY = 'retry:'  # a prompt that repeats a brief on purpose, after a run that ended without a report
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -251,6 +269,8 @@ SUCCESSOR_LINE = ('Not started: a successor\'s brief must carry the line `succes
                   'send it again.')
 SUCCESSOR_RUNNING = ('Not started: another successor of yours is still running. Successors run one at a time: wait for its '
                      'report, then start the next one.')
+SUCCESSOR_OPUS = ('Not started: from the second successor on, a successor runs on Opus, since the task has outlasted two '
+                  'orchestrators. Send the same call again with `model: "opus"`.')
 SUCCESSORS_USED = ('Not started: you have started all {n} successors your brief allows. Return the last successor\'s '
                    'report to main as your own, with its HANDOFF block if it ended on one.')
 
@@ -298,9 +318,9 @@ def orchestrators_running(log, now):
     return count
 
 
-def check_spawn(hook, kind, prompt, description='', full=None, background=None):
+def check_spawn(hook, kind, prompt, description='', full=None, background=None, model=None):
     """The reason to deny this Agent call, or None after recording it as running. `full` is burst.py's reason, given when
-    nothing about this call itself rules it out."""
+    nothing about this call itself rules it out. `model` is the call's own, checked for a successor past the first."""
     session = hook.get('session_id')
     if not session:
         return full
@@ -333,6 +353,8 @@ def check_spawn(hook, kind, prompt, description='', full=None, background=None):
             return SUCCESSORS_USED.format(n=budget)
         if successor and any(s.get('successor') for s in mine):
             return SUCCESSOR_RUNNING
+        if successor and chains.get(parent, 0) >= 1 and 'opus' not in str(model or '').lower():
+            return SUCCESSOR_OPUS
         if not text.lower().startswith(RETRY):
             for s in mine:
                 if s.get('child') and s['type'] == kind and now - s['t'] < DUPLICATE_WINDOW and s['prompt'] == text:
@@ -386,22 +408,27 @@ def start_spawn(hook, kind, args):
             print(f'burst guard: {e}', file=sys.stderr)
             full = None
         return check_spawn(hook, kind, args.get('prompt'), args.get('description'), full,
-                           args.get('run_in_background', True))  # only an explicit False is the foreground
+                           args.get('run_in_background', True),  # only an explicit False is the foreground
+                           args.get('model'))
 
 
 def send_back(kind, args):
     """What to send instead of this Agent call, or None when it may go as it is."""
-    model = str(args.get('model') or '')
+    model = args.get('model')
+    model = model.strip().lower() if isinstance(model, str) else ''
     kind = agent_type(kind) or 'general-purpose'
     if kind == 'general-purpose':
         if not str(args.get('description') or '').strip().lower().startswith(APPS):
             return ('Not started: `general-purpose` is only for the user\'s connected apps. Send this again with the '
-                    '`subagent_type` that fits it best, `worker-sonnet` if none does. For Vercel use `vercel-worker`. '
+                    '`subagent_type` that fits it best, `worker-sonnet` if none does, and a `model` picked by the task. '
+                    'For Vercel use `vercel-worker`. '
                     'If it needs another connected app, start the description with "Apps:" and pass `model: "sonnet"`.')
         if 'sonnet' not in model:
             return 'Not started: connected-app jobs run on Sonnet. Send the same call again with `model: "sonnet"`.'
-    if kind in ('web-researcher', 'research-worker') and re.search(r'opus|fable|mythos', model):
-        return f'Not started: `{kind}` runs on Sonnet. Send the same call again without `model`.'
+    if kind in WEB_AGENTS and not re.search(r'sonnet|haiku', model):   # rule 3, and rule 12 for a missing model
+        return f'Not started: `{kind}` runs on Sonnet. Send the same call again with `model: "sonnet"`.'
+    if kind in HARNESS_AGENTS and not model:   # rule 12
+        return MODEL_PICK.format(kind=kind)
     return None
 
 
@@ -490,7 +517,7 @@ def main_tool_limit(tool, args):
               'and the parameter `model: "sonnet"` (the only agent with the connected apps)')
     else:
         to = SEND_TO.get(tool, 'a worker whose tools include it')
-    return (f'The main chat discusses and commissions; it does not use {tool} itself. Send this to {to}, with a brief '
+    return (f'The main chat discusses and commissions; it does not use {tool} itself. Send this to {to}, with a `model` picked by the task and a brief '
             'that names the files and skills to use. Every task except a save and a single read-only lookup goes to one '
             '`orchestrator`. '
             '(The user can lift this limit by starting Claude Code with CLAUDE_MAIN_TOOLS=all.)')
@@ -516,17 +543,18 @@ def quick_mark(hook):
 
 # Rule 10: an orchestrator does not open the web from Bash. The command is split into simple commands by a small
 # tokenizer (one pass, no backtracking), and only the word in command position decides what a command is. Anything it
-# cannot read is refused: an orchestrator that needs a page sends `web-researcher`.
+# cannot read is refused: an orchestrator that needs a page sends `web-researcher` (`model: "sonnet"`).
 NET_CAP = 200_000   # longest Bash command read; a longer one is refused for an orchestrator
 NET_DEPTH = 6       # sh -c, eval and find -exec read inside each other this deep; deeper is refused
 NET_FRAMES = 64     # $( ( ` <( nested this deep is refused
 NET_BUDGET = 2.0    # seconds one command's check may take; past it the command is refused (the hook times out at 15)
-NET_REASON = ('An orchestrator does not open the web from Bash. Spawn `web-researcher` with the question; local calls '
+NET_REASON = ('An orchestrator does not open the web from Bash. Spawn `web-researcher` with `model: "sonnet"` and the '
+              'question; local calls '
               'to localhost, 127.0.0.1 or ::1 are fine.')
 NET_UNREAD = ('This orchestrator Bash command could not be checked for network use ({}), so it was refused. Write it '
-              'with a plain command name, or spawn `web-researcher` if it needs the web.')
-WEB_FETCH_REASON = ('Not started: `web-fetch` is off for the main chat and orchestrators. Spawn `web-researcher` with the '
-                    'question and what you will do with the answer; it searches, reads the pages and reports the facts.')
+              'with a plain command name, or spawn `web-researcher` with `model: "sonnet"` if it needs the web.')
+WEB_FETCH_REASON = ('Not started: `web-fetch` is off for the main chat and orchestrators. Spawn `web-researcher` with `model: '
+                    '"sonnet"`, the question and what you will do with the answer; it searches, reads the pages and reports the facts.')
 LOCAL = {'localhost', '127.0.0.1', '::1'}
 VAR, GLOB = '\x00', '\x01'   # left in a word by the tokenizer: an expansion it cannot know, a glob or brace character
 PLAIN = re.compile(r'[^\s\'"\\$`;&|()<>{}*?\[#]+')   # a run of ordinary characters: one class, one quantifier
@@ -1525,10 +1553,10 @@ def decide(hook):
         if hook.get('agent_id') and tool in ('Read', 'Grep', 'Glob'):
             return deny('In a queued job the searcher uses the web only. Work from the brief and the pages.')
         if not hook.get('agent_id') and tool in ('WebSearch', 'WebFetch'):
-            return deny('This queued job reads local files, so it does not open the web itself. Start `web-researcher`, '
-                        'and put no private file content in its brief.')
+            return deny('This queued job reads local files, so it does not open the web itself. Start `web-researcher` with '
+                        '`model: "sonnet"`, and put no private file content in its brief.')
         if tool in ('Agent', 'Task') and agent_type(args.get('subagent_type')) != 'web-researcher':
-            return deny('This queued job is read-only. The only agent it may start is `web-researcher`.')
+            return deny('This queued job is read-only. The only agent it may start is `web-researcher`, with `model: "sonnet"`.')
     if (tool in ('Agent', 'Task') and agent_type(args.get('subagent_type')) == 'web-fetch'
             and (not hook.get('agent_id') or orchestrator)):   # rule 11, even under /quick
         return deny(WEB_FETCH_REASON)
@@ -1548,7 +1576,7 @@ def decide(hook):
     if tool in ('WebSearch', 'WebFetch') and not hook.get('agent_id'):
         if re.search(r'opus|fable|mythos', main_model(hook['transcript_path'])):
             return deny('Internet searches run on Sonnet here: spawn the '
-                        '`web-researcher` agent with your question instead of searching from this model.')
+                        '`web-researcher` agent with `model: "sonnet"` and your question instead of searching from this model.')
     return None
 
 

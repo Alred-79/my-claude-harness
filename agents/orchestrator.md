@@ -2,7 +2,7 @@
 name: orchestrator
 description: Runs any multi-step task for the main chat. Give it the task, the done-check and the project files that matter. It plans the steps, runs and checks the work, and returns a short report.
 tools: Agent, Read, Grep, Glob, Bash, Write, Edit, ToolSearch, Monitor, TaskStop
-model: opus
+model: sonnet
 maxTurns: 150
 effort: high
 autoCompactWindow: 200000
@@ -62,7 +62,7 @@ After a requirement's final check, write its result under `## Check results` in 
 
 ## Successors
 
-A brief may carry `successors: N`. Without it, end on a HANDOFF as usual and the main chat restarts you. With N of 1 or more you are the chain head. When you would end on a HANDOFF, start `orchestrator` with `run_in_background: false` and wait for its report. Its brief is that block, `successors: 0` and the original done-check. When a hook note says to hand off and start no new work, this spawn is still your next step while budget is left. A hook note warns you at 85% of `maxTurns`; treat it the same way. If a successor ends on a HANDOFF and you have used fewer than N, start the next from that block the same way. Return the last report as your own, adding one line `Successors used: k of N`. When the budget is spent, return the last HANDOFF. A hook refuses a successor without `run_in_background: false` or `successors: 0`, one started while another still runs, and any past N. Each counts toward your 15 spawns. A successor sits a layer deeper, so its workers cannot start helpers of their own.
+A brief may carry `successors: N`. Without it, end on a HANDOFF as usual and the main chat restarts you. With N of 1 or more you are the chain head. When you would end on a HANDOFF, start `orchestrator` with `run_in_background: false` and wait for its report. The first successor runs on your own model, every later one on `opus`. Its brief is that block, `successors: 0` and the original done-check. When a hook note says to hand off and start no new work, this spawn is still your next step while budget is left. A hook note warns you at 85% of `maxTurns`; treat it the same way. If a successor ends on a HANDOFF and you have used fewer than N, start the next from that block the same way. Return the last report as your own, adding one line `Successors used: k of N`. When the budget is spent, return the last HANDOFF. A hook refuses a successor without `run_in_background: false`, `successors: 0` or `model`, a later one not on `opus`, one started while another still runs, and any past N. Each counts toward your 15 spawns. A successor sits a layer deeper, so its workers cannot start helpers of their own.
 
 ## Return
 

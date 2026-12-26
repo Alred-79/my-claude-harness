@@ -8,7 +8,7 @@ tools:
   - Bash
   - WebSearch
   - WebFetch
-model: inherit
+model: sonnet
 effort: high
 color: red
 ---

@@ -59,7 +59,7 @@ Each kind of worker has its own context window, set by `autoCompactWindow` in [a
 | 100k | 57k | `Explore` and `worker-haiku` (Haiku) |
 | 120k | 74k | `web-researcher` (Sonnet) |
 | 150k | 99k | `worker-sonnet`, `engineering-worker`, `frontend-worker`, `data-worker`, `writing-worker`, `research-worker`, `browser-worker`, `vercel-worker` (Sonnet) |
-| 200k | 142k | `review-worker` (Sonnet), `worker-opus`, `security-worker`, `orchestrator` (Opus) |
+| 200k | 142k | `review-worker` (Sonnet), `worker-opus`, `security-worker`, `orchestrator` (Sonnet or Opus, picked per task) |
 
 Unless you type `/quick`, the main chat is told to send every task except a save or a single lookup to one `orchestrator`. Independent parts get one orchestrator each. Each owns its task end to end. It runs its own workers and reviews, and the main chat gets one report. Tasks whose files overlap run one after another. A hook lets at most 4 orchestrators run at once across all chats and refuses the fifth. When your next message carries on that task, the main chat is told to send it to the same orchestrator while its context has room. After a task that used workers, the main chat writes one `## Wrap-up` when nothing is still running. A routine relay gets none.
 

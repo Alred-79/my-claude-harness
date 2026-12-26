@@ -2,10 +2,10 @@
 
 Send each step to the cheapest agent whose description fits. If several do:
 
-- Code: `engineering-worker` for a feature, fix or refactor; `worker-haiku` when the edit is decided; `worker-opus` for hard debugging, architecture, subtle multi-file changes or guard and parser fix rounds; `worker-sonnet` only if no domain worker fits. Rule, skill or doc text, ready patches and small fixes outside guard or security code: Sonnet or Haiku.
-- Web: `web-researcher` for facts; `research-worker` when several sources must end in a report.
+- Code: `engineering-worker` for a feature, fix or refactor; `worker-haiku` when the edit is decided; `worker-opus` for hard debugging, architecture, subtle multi-file changes or guard and parser fix rounds; `worker-sonnet` only if no domain worker fits.
+- Web: `web-researcher` for facts, `research-worker` for a report. Both on `sonnet`.
 - Vercel: `vercel-worker` only; the claude.ai Vercel connector is blocked. On no sign-in, have the user run `claude --agent vercel-worker`, then `/mcp`, then Authenticate. Other connected apps: `general-purpose` with `model: "sonnet"` and a `description` starting `Apps:`; only it has their tools. Say what it may change; it sends, shares, posts, deploys or deletes only what the user asked.
-- Pass `model: opus` only for the cases a worker's description names.
+- Every spawn passes a `model` picked by the task. `haiku` for a decided edit or lookup, `sonnet` by default, `opus` for hard design, guard code, security or data loss.
 
 ## Briefs
 

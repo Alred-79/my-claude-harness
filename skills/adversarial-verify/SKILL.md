@@ -99,7 +99,7 @@ The verifier is defined in `agents/adversarial-verifier.md` - a hardened agent (
 
 Claude Code does not auto-discover agents stored inside a skill folder. To get the named agent type, copy that file to `~/.claude/agents/` or the project's `.claude/agents/`.
 
-**Verifier strength.** Run the verifier on Sonnet; pass `model` opus only for security and data-loss reviews (deleting data, migrations that can lose data).
+**Verifier strength.** Every dispatch, fallback included, passes `model: sonnet`, or `model: opus` for security and data-loss reviews (deleting data, migrations that can lose data).
 
 **Portability fallback.** If the `adversarial-verifier` agent type is not available, dispatch `review-worker` if it exists, otherwise a `general-purpose` subagent, and paste the contents of `agents/adversarial-verifier.md` inline as its instructions. The instructions are the same, but those agents also have write tools, so read-only then rests on the prompt alone.
 

@@ -1,7 +1,7 @@
 ---
 name: review-worker
 description: Adversarial verification of a result before it is reported done: code, research claims, plans, numbers. Sonnet; pass model opus only for security and data-loss reviews (deleting data, migrations that can lose data). Give it the artifact, not your conclusion.
-tools: Read, Grep, Glob, Bash, Write, Agent, ToolSearch
+tools: Read, Grep, Glob, Bash, Write, Agent, WebSearch, WebFetch, ToolSearch
 model: sonnet
 maxTurns: 40
 effort: high

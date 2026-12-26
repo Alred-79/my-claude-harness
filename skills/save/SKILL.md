@@ -21,7 +21,7 @@ Unlisted, for the brief only: finished work (its plan and `docs/work/<task>/` pa
 
 ## 2. Send one worker
 
-Start a new `worker-haiku` for each job, or `worker-sonnet` for a reversal, a spec change or a `docs/work/` folder to sort: in the background, described as `Save: <headline>`, one at a time. Send a prepare only after any orchestrator writing to that project has returned. Brief it with:
+Start a new `worker-haiku` with `model: haiku` for each job, or `worker-sonnet` with `model: sonnet` for a reversal, a spec change or a `docs/work/` folder to sort: in the background, described as `Save: <headline>`, one at a time. Send a prepare only after any orchestrator writing to that project has returned. Brief it with:
 
 - the absolute path of `writing.md` in this skill's folder, and the job: prepare, revise, apply or discard
 - the folder of the project discussed, or the draft folder a session start named

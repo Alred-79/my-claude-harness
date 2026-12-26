@@ -130,7 +130,7 @@ class Burst(unittest.TestCase):
 
     def spawn(self, sid='s', prompt=None, **args):
         """The reason route.py gives for refusing an Agent call, or None."""
-        out = route.decide(pre('Agent', sid, tool_input=dict(subagent_type='worker-haiku',
+        out = route.decide(pre('Agent', sid, tool_input=dict(subagent_type='worker-haiku', model='haiku',
                                                              prompt=prompt or os.urandom(8).hex(), **args))) or {}
         return out.get('hookSpecificOutput', {}).get('permissionDecisionReason')
 
@@ -481,7 +481,8 @@ class BothHooks(unittest.TestCase):
         env = {k: v for k, v in os.environ.items() if not k.startswith('CLAUDE')}
         env.update(CLAUDE_GUARD_STATE=state, CLAUDE_GUARD_PS=ps, CLAUDE_CONFIG_DIR=tempfile.mkdtemp(dir=TMP))
         def call(n, hooks=('guard.py', 'route.py')):
-            hook = json.dumps(pre('Agent', f'chat{n % 10}', tool_input={'subagent_type': 'worker-haiku', 'prompt': f'task {n}'}))
+            hook = json.dumps(pre('Agent', f'chat{n % 10}', tool_input={'subagent_type': 'worker-haiku', 'model': 'haiku',
+                                                                   'prompt': f'task {n}'}))
             runs = [subprocess.Popen([sys.executable, os.path.join(HERE, h)], env=env, text=True, stdin=subprocess.PIPE,
                                      stdout=subprocess.PIPE, stderr=subprocess.PIPE) for h in hooks]
             for r in runs:
@@ -618,8 +619,8 @@ class Route(unittest.TestCase):
         self.assertTrue(refused('Bash'))
         prompt('/quick what is in README.md?')
         self.assertEqual([refused(t) for t in ('Bash', 'Read', 'Edit', 'WebSearch')], [False] * 4)
-        self.assertTrue(refused('Agent', subagent_type='worker-haiku', prompt='x', description='Look'))
-        self.assertFalse(refused('Agent', subagent_type='worker-haiku', prompt='y', description='Save: x'))
+        self.assertTrue(refused('Agent', subagent_type='worker-haiku', prompt='x', description='Look', model='haiku'))
+        self.assertFalse(refused('Agent', subagent_type='worker-haiku', prompt='y', description='Save: x', model='haiku'))
         prompt('<task-notification>a worker is back</task-notification>')
         self.assertFalse(refused('Bash'))
         prompt('/quickly, please')
@@ -708,9 +709,9 @@ class Route(unittest.TestCase):
                 hook = pre(tool, 'ro-' + env, tool_input=args, transcript_path=self.transcript('claude-opus-5-5'))
                 out = route.decide(dict(hook, agent_id=agent) if agent else hook)
             return (out or {}).get('hookSpecificOutput', {}).get('permissionDecision') == 'deny'
-        self.assertFalse(refused('Agent', subagent_type='web-researcher', prompt='a'))
+        self.assertFalse(refused('Agent', subagent_type='web-researcher', prompt='a', model='sonnet'))
         for kind in ('worker-haiku', 'orchestrator', 'general-purpose'):
-            self.assertTrue(refused('Agent', subagent_type=kind, prompt=kind), kind)
+            self.assertTrue(refused('Agent', subagent_type=kind, prompt=kind, model='sonnet'), kind)
         self.assertTrue(refused('Agent', prompt='no type given'))
         for tool in ('Write', 'Edit', 'Bash'):
             self.assertTrue(refused(tool) and refused(tool, agent='searcher'), tool)
@@ -742,7 +743,7 @@ class Route(unittest.TestCase):
             reason = self.agent(f'gp{i}', **args)
             self.assertIn('`worker-sonnet`', reason)
             self.assertIn('Apps:', reason)
-        self.assertIsNone(self.agent('gp9', subagent_type='worker-opus'))
+        self.assertIsNone(self.agent('gp9', subagent_type='worker-opus', model='opus'))
 
     def test_connected_app_jobs_start_as_sent_on_sonnet(self):
         gp = {'subagent_type': 'general-purpose', 'description': 'Apps: find the invoice'}
@@ -750,13 +751,13 @@ class Route(unittest.TestCase):
         self.assertIsNone(self.agent('apps1', model='sonnet', description='apps: find the invoice'))
         for i, model in enumerate(({}, {'model': 'opus'}, {'model': 'haiku'})):
             self.assertIn('`model: "sonnet"`', self.agent(f'apps2{i}', **gp, **model))
-        self.assertIsNone(self.agent('apps3', description='Apps: find it', subagent_type='worker-haiku'))
+        self.assertIsNone(self.agent('apps3', description='Apps: find it', subagent_type='worker-haiku', model='haiku'))
         reason = route.decide(pre('mcp__mail__search', 'apps5'))['hookSpecificOutput']['permissionDecisionReason']
         self.assertIn('Apps:', reason)
         self.assertIn('`model: "sonnet"`', reason)
 
     def test_vercel_work_goes_to_vercel_worker_and_other_connectors_stay_on_apps(self):
-        self.assertIsNone(self.agent('vc0', subagent_type='vercel-worker', description='Why did the deploy fail'))
+        self.assertIsNone(self.agent('vc0', subagent_type='vercel-worker', model='sonnet', description='Why did the deploy fail'))
         self.assertIsNone(self.agent('vc1', subagent_type='vercel-worker', model='sonnet'))
         reason = self.agent('vc2', subagent_type='general-purpose', description='Check the Vercel deploy')
         self.assertIn('`vercel-worker`', reason)
@@ -776,12 +777,50 @@ class Route(unittest.TestCase):
 
     def test_web_agents_stay_on_sonnet(self):
         for i, kind in enumerate(('web-researcher', 'research-worker')):
-            self.assertIn('without `model`', self.agent(f'web{i}', subagent_type=kind, model='opus'))
-            self.assertIsNone(self.agent(f'web{i}', subagent_type=kind))
+            self.assertIn('with `model: "sonnet"`', self.agent(f'web{i}', subagent_type=kind, model='opus'))
+            self.assertIn('with `model: "sonnet"`', self.agent(f'web{i}', subagent_type=kind))  # rule 3 and the model rule agree
             self.assertIsNone(self.agent(f'web{i}b', subagent_type=kind, model='sonnet'))
         self.assertIsNone(self.agent('web9', subagent_type='frontend-worker', model='opus'))
         for i, kind in enumerate(('Web-Researcher', ' research-worker ')):  # any case or spacing
-            self.assertIn('without `model`', self.agent(f'webc{i}', subagent_type=kind, model='opus'))
+            self.assertIn('with `model: "sonnet"`', self.agent(f'webc{i}', subagent_type=kind, model='opus'))
+
+    def harness_agents(self):
+        """Every agent the harness ships: agents/ plus the two kept in skill folders."""
+        names = {f[:-3] for f in os.listdir(os.path.join(ROOT, 'agents')) if f.endswith('.md')}
+        return sorted(names | {'adversarial-verifier', 'hypothesis-investigator'})
+
+    PICK = '`haiku` for a decided edit or lookup, `sonnet` by default, `opus` for hard design, guard code, security or data loss'
+    OMIT = object()
+
+    def test_a_harness_agent_starts_only_with_a_model_picked_for_the_task(self):
+        for kind in self.harness_agents():
+            own_state(self)  # each allowed call counts towards burst.py's 20 across all chats
+            web = kind in ('web-researcher', 'research-worker')
+            for i, model in enumerate((self.OMIT, '', '  ', None, 5, ['opus'], {'model': 'opus'})):
+                args = {} if model is self.OMIT else {'model': model}
+                reason = self.agent(f'm-{kind}-{i}', subagent_type=kind, **args)
+                self.assertIsNotNone(reason, (kind, model))
+                self.assertIn('with `model: "sonnet"`' if web else self.PICK, reason, (kind, model))
+            for model in ('sonnet', 'haiku') + (() if web else ('opus',)):
+                self.assertIsNone(self.agent(f'm-{kind}-{model}', subagent_type=kind, model=model), (kind, model))
+        for i, kind in enumerate(('Worker-Sonnet', ' review-worker ', 'ORCHESTRATOR', 'explore')):  # any case or spacing
+            self.assertIn(self.PICK, self.agent(f'mc{i}', subagent_type=kind), kind)
+        task = route.decide(pre('Task', 'mtask', tool_input={'subagent_type': 'worker-haiku', 'prompt': 'p'}))
+        self.assertIn(self.PICK, task['hookSpecificOutput']['permissionDecisionReason'])
+
+    def test_built_in_agents_the_harness_does_not_ship_need_no_model(self):
+        for kind in ('claude-code-guide', 'statusline-setup', 'Plan'):
+            self.assertIsNone(self.agent(f'bi-{kind}', subagent_type=kind), kind)
+        out = route.decide(pre('Agent', 'bi-wf', agent_id='w1', agent_type='worker-sonnet',
+                               tool_input={'subagent_type': 'web-fetch', 'prompt': 'read the page'}))
+        self.assertIsNone(out)  # a worker keeps web-fetch, and it needs no model
+        self.assertIn('Apps:', self.agent('bi-gp', subagent_type='general-purpose'))  # rule 1 still answers first
+
+    def test_route_knows_every_harness_agent(self):
+        self.assertEqual(sorted(getattr(route, 'HARNESS_AGENTS', ())), sorted(a.lower() for a in self.harness_agents()))
+
+    def test_the_route_docstring_numbers_the_model_rule(self):
+        self.assertRegex(route.__doc__, r'\n12\. Every Agent or Task call that starts a harness agent passes `model`')
 
     def test_general_purpose_is_sent_back_in_any_case(self):
         for i, kind in enumerate(('General-Purpose', ' general-purpose ', ' ')):
@@ -801,7 +840,7 @@ class Route(unittest.TestCase):
                 out = route.decide(pre(tool, 'web-main', tool_input={}, transcript_path=path))['hookSpecificOutput']
                 self.assertEqual(out['permissionDecision'], 'deny', tool)
                 self.assertIn('`web-researcher`', out['permissionDecisionReason'], tool)
-        for agent in ('orchestrator', 'research-worker', 'web-researcher'):
+        for agent in ('orchestrator', 'research-worker', 'web-researcher', 'review-worker'):
             with open(os.path.join(ROOT, 'agents', agent + '.md')) as f:
                 tools = [t.strip() for t in re.split(r'\s*,\s*', re.search(r'^tools: (.*)$', f.read(), re.M).group(1).strip())]
             web = {'WebSearch', 'WebFetch'}
@@ -811,6 +850,29 @@ class Route(unittest.TestCase):
         sys.path.insert(0, os.path.join(ROOT, 'harness'))
         import menus
         self.assertNotIn('orchestrator', menus.AGENT_MCP)  # the install adds it no browser or docs tools either
+
+    def frontmatter(self, path):
+        with open(path) as f:
+            m = re.match(r'---\n(.*?)\n---\n', f.read(), re.S)
+        return m and m.group(1)
+
+    def test_every_agent_file_pins_a_model_and_none_inherits(self):
+        files = [os.path.join(ROOT, 'agents', f) for f in sorted(os.listdir(os.path.join(ROOT, 'agents'))) if f.endswith('.md')]
+        files += [os.path.join(ROOT, 'skills', 'adversarial-verify', 'agents', 'adversarial-verifier.md')]
+        for path in files:
+            head = self.frontmatter(path)
+            models = re.findall(r'^model:[ \t]*(\S*)[ \t]*$', head or '', re.M)
+            self.assertEqual(len(models), 1, path)
+            self.assertIn(models[0], ('haiku', 'sonnet', 'opus'), path)
+            self.assertNotIn('inherit', head, path)
+        pins = {os.path.basename(p)[:-3]: re.search(r'^model: (\S+)', self.frontmatter(p), re.M).group(1) for p in files}
+        self.assertEqual((pins['orchestrator'], pins['adversarial-verifier']), ('sonnet', 'sonnet'))
+        # hypothesis-investigator is a brief the skill pastes, not an installed agent, so the skill names its model
+        investigator = os.path.join(ROOT, 'skills', 'fix-issue', 'agents', 'hypothesis-investigator.md')
+        self.assertIsNone(self.frontmatter(investigator))
+        with open(os.path.join(ROOT, 'skills', 'fix-issue', 'SKILL.md')) as f:
+            step = next(line for line in f if 'agents/hypothesis-investigator.md' in line and 'Dispatch' in line)
+        self.assertIn('`model: sonnet`', step)
 
     def test_main_chat_only_commissions(self):
         def refused(tool, **args):
@@ -824,7 +886,7 @@ class Route(unittest.TestCase):
         self.assertIn('Every task except a save and a single read-only lookup goes to one `orchestrator`', refused('Bash'))
         for tool in ('SendMessage', 'TaskStop', 'ToolSearch', 'AskUserQuestion', 'Skill', 'ExitPlanMode', 'EnterPlanMode'):
             self.assertFalse(refused(tool), tool)
-        self.assertFalse(refused('Agent', subagent_type='worker-haiku', prompt='main may delegate'))
+        self.assertFalse(refused('Agent', subagent_type='worker-haiku', prompt='main may delegate', model='haiku'))
         self.skill_paths(refused)
         self.assertIsNone(route.decide(pre('Read', 'mt', agent_id='w1')))  # workers keep every tool
         for env in ({'CLAUDE_MAIN_TOOLS': 'all'}, {'CLAUDE_UNATTENDED': '1'}):  # escape hatch, queue runs
@@ -883,7 +945,7 @@ class Spawns(unittest.TestCase):
 
     def spawn(self, kind='worker-sonnet', prompt=None, parent=None, parent_type=None, sid=None):
         extra = {k: v for k, v in (('agent_id', parent), ('agent_type', parent_type)) if v}
-        args = {'subagent_type': kind, 'prompt': prompt or os.urandom(16).hex()}  # unrelated briefs
+        args = {'subagent_type': kind, 'prompt': prompt or os.urandom(16).hex(), 'model': 'sonnet'}  # unrelated briefs
         return route.decide(pre('Agent', sid or self.sid, tool_input=args, **extra))
 
     def event(self, name, child, kind='worker-sonnet', sid=None):
@@ -907,7 +969,7 @@ class Spawns(unittest.TestCase):
 
     def test_one_save_gets_through_when_main_is_at_its_cap(self):
         def save(text='Save: typed entry', sid=None):
-            args = {'subagent_type': 'worker-haiku', 'description': text, 'prompt': os.urandom(8).hex()}
+            args = {'subagent_type': 'worker-haiku', 'description': text, 'prompt': os.urandom(8).hex(), 'model': 'haiku'}
             return route.decide(pre('Agent', sid or self.sid, tool_input=args))
         for _ in range(route.RUNNING['main']):
             self.assertFalse(self.denied(self.spawn('orchestrator')))
@@ -1028,7 +1090,8 @@ class Spawns(unittest.TestCase):
     def test_without_a_session_nothing_is_tracked(self):
         for _ in range(route.RUNNING['main'] + 2):
             self.assertIsNone(route.decide(dict(hook_event_name='PreToolUse', tool_name='Agent',
-                                                tool_input={'subagent_type': 'worker-haiku', 'prompt': 'p'})))
+                                                tool_input={'subagent_type': 'worker-haiku', 'prompt': 'p',
+                                                            'model': 'haiku'})))
 
     def orchestrator(self, sid=None, prompt=None):
         return self.spawn('orchestrator', prompt=prompt, sid=sid)
@@ -1046,7 +1109,7 @@ class Spawns(unittest.TestCase):
         retry = self.orchestrator(sid=self.sid + 'c', prompt='Retry: build the form')
         self.assertTrue(self.denied(retry))  # "Retry:" lifts only the duplicate check
         self.assertFalse(self.denied(self.spawn('worker-sonnet', sid=self.sid + 'c')))  # other agents still start
-        save = {'subagent_type': 'worker-haiku', 'description': 'Save: typed entry', 'prompt': 'save it'}
+        save = {'subagent_type': 'worker-haiku', 'description': 'Save: typed entry', 'prompt': 'save it', 'model': 'haiku'}
         self.assertFalse(self.denied(route.decide(pre('Agent', self.sid + 'a', tool_input=save))))
 
     def test_a_finished_or_stale_orchestrator_frees_a_slot_and_a_refused_one_takes_none(self):
@@ -1145,7 +1208,8 @@ class Successors(unittest.TestCase):
     OMIT = object()
 
     def next(self, prompt=None, parent='o1', parent_type='orchestrator', **args):
-        args = dict({'subagent_type': 'orchestrator', 'prompt': prompt or self.NEXT, 'run_in_background': False}, **args)
+        args = dict({'subagent_type': 'orchestrator', 'prompt': prompt or self.NEXT, 'run_in_background': False,
+                     'model': 'opus'}, **args)
         args = {k: v for k, v in args.items() if v is not self.OMIT}
         return route.decide(pre('Agent', self.sid, tool_input=args, agent_id=parent, agent_type=parent_type,
                                 transcript_path=os.path.join(TMP, self.sid + '.jsonl')))
@@ -1163,6 +1227,29 @@ class Successors(unittest.TestCase):
         own_state(self)
         self.head(1, via='log')
         self.assertFalse(self.denied(self.next()))
+
+    def test_the_first_successor_may_run_on_sonnet_and_every_later_one_on_opus(self):
+        self.head(3)
+        self.assertFalse(self.denied(self.next(model='sonnet')))  # the first: the parent's own choice
+        self.finish()
+        for model in ('sonnet', 'haiku', 'claude-sonnet-5-5'):
+            out = self.next('Continue from the second HANDOFF.\nsuccessors: 0', model=model)
+            self.assertTrue(self.denied(out), model)
+            self.assertIn('`model: "opus"`', self.reason(out), model)
+            self.assertIn('second successor', self.reason(out), model)
+        self.assertFalse(self.denied(self.next('Continue from the second HANDOFF.\nsuccessors: 0', model='opus')))
+        self.finish('o3')
+        # the refused calls were not counted: the third successor still fits the budget of 3
+        self.assertFalse(self.denied(self.next('Continue from the third HANDOFF.\nsuccessors: 0', model='claude-opus-5-5')))
+        self.finish('o4')
+        self.assertIn('all 3', self.reason(self.next('Continue from the fourth HANDOFF.\nsuccessors: 0')))
+
+    def test_a_successor_without_a_model_is_refused_and_not_counted(self):
+        self.head(1)
+        out = self.next(model=self.OMIT)
+        self.assertTrue(self.denied(out))
+        self.assertIn('`model`', self.reason(out))
+        self.assertFalse(self.denied(self.next(model='sonnet')))  # the budget of 1 is still there
 
     def test_a_budget_line_may_end_in_punctuation_or_sit_in_backticks(self):
         for line in ('successors: 2.', 'successors: 2,', 'successors: 2;', '(successors: 2)', '`successors: 2`.', 'successors: 2\r'):
@@ -1272,7 +1359,7 @@ class Successors(unittest.TestCase):
 
     def test_workers_and_main_are_unaffected(self):
         self.head(2, parent='w1')
-        args = {'subagent_type': 'orchestrator', 'prompt': 'Do it.', 'run_in_background': True}
+        args = {'subagent_type': 'orchestrator', 'prompt': 'Do it.', 'run_in_background': True, 'model': 'sonnet'}
         for extra in ({'agent_id': 'w1', 'agent_type': 'engineering-worker'}, {}):
             out = route.decide(pre('Agent', self.sid, tool_input=args, **extra))
             self.assertFalse(self.denied(out), extra)
@@ -2791,7 +2878,7 @@ class HardStop(Chat):
     def test_both_hooks_on_one_call(self):
         """route.py refuses the main chat's tool below the soft limit, and leaves the call to guard.py from there on."""
         env = dict(self.env, CLAUDE_GUARD_PS=os.devnull, CLAUDE_CODE_ENTRYPOINT='cli', CLAUDE_UNATTENDED='')
-        hook = pre('Agent', 'chat', tool_input={'prompt': 'x', 'subagent_type': 'orchestrator'}, transcript_path=self.path, cwd=TMP)
+        hook = pre('Agent', 'chat', tool_input={'prompt': 'x', 'subagent_type': 'orchestrator', 'model': 'sonnet'}, transcript_path=self.path, cwd=TMP)
         nested = dict(hook, agent_id='o', agent_type='orchestrator')   # route.py always refuses this one
         for pct, denials in ((50, [False, False, False, True]), (91, [True, False, True, False]), (95, [True, False, True, False])):
             self.used(pct)
@@ -6425,7 +6512,7 @@ class HandsLevel(unittest.TestCase):
 
     def test_the_spawn_log_still_binds_the_child(self):
         self.say('/handsoff')
-        route.decide(pre('Agent', 'h1', tool_input={'subagent_type': 'worker-sonnet', 'prompt': 'go'}))
+        route.decide(pre('Agent', 'h1', tool_input={'subagent_type': 'worker-sonnet', 'prompt': 'go', 'model': 'sonnet'}))
         self.start()
         self.assertEqual([s.get('child') for s in burst.subagents()], ['c1'])
 
@@ -8707,7 +8794,7 @@ class Pause(unittest.TestCase):
         return route.decide({'hook_event_name': 'UserPromptSubmit', 'session_id': sid, 'prompt': text})
 
     def agent_call(self, tool='Agent', sid='chat', **extra):
-        args = {'subagent_type': 'worker-sonnet', 'prompt': os.urandom(8).hex(), 'description': 'Fix it'}
+        args = {'subagent_type': 'worker-sonnet', 'prompt': os.urandom(8).hex(), 'description': 'Fix it', 'model': 'sonnet'}
         return route.decide(pre(tool, sid, tool_input=args, **extra))
 
     def refused_for_pause(self, out):
@@ -9146,7 +9233,7 @@ class UsageHold(unittest.TestCase):
 
     def spawn_call(self, prompt='p', sid='chat'):
         return route.decide(pre('Agent', sid, tool_input={'subagent_type': 'worker-sonnet', 'prompt': prompt,
-                                                             'description': 'd'}))
+                                                             'description': 'd', 'model': 'sonnet'}))
 
     def typed(self, text):
         return route.decide({'hook_event_name': 'UserPromptSubmit', 'session_id': 'chat', 'prompt': text})
