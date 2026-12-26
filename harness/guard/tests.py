@@ -8537,9 +8537,9 @@ class AgentViewTasks(unittest.TestCase):
         plan = self.huge('docs/plans/big.md', 40)   # 64,000 paths if expanded in full
         with open(plan) as f:
             text = f.read()
-        self.assertLessEqual(len(agentview.braces('a/{' + ','.join(map(str, range(99))) + '}/{b,c}/{d,e}')),
+        self.assertLessEqual(len(agentview.braces('a/{' + ','.join(map(str, range(99))) + '}/{b,c}/{d,e}')[0]),
                              agentview.BRACE_CAP)
-        self.assertLessEqual(len(agentview.owned(text)), agentview.OWN_CAP)
+        self.assertLessEqual(len(agentview.owned(text)[0]), agentview.OWN_CAP)
         self.orch('o1', 'Big', plan=plan)
         began = time.monotonic()
         self.section('Overlaps')
@@ -8577,8 +8577,99 @@ class AgentViewTasks(unittest.TestCase):
                 '| 1 Rules | d | worker-sonnet; writing-for-agents | `agents/orchestrator.md` `README.md` | none | todo |\n'
                 '| 2 Hooks | x | opus (`guard`); fix-issue | `harness/guard/{guard.py,cq}` | `not/owned.py` | todo |\n\n'
                 '## Owned files\n- `skills/save/*`\n\n## Notes\nRead `docs/elsewhere.md`.\n')
-        self.assertEqual(agentview.owned(text), {'agents/orchestrator.md', 'README.md', 'harness/guard/guard.py',
-                                                 'harness/guard/cq', 'skills/save/*'})
+        self.assertEqual(agentview.owned(text), ({'agents/orchestrator.md', 'README.md', 'harness/guard/guard.py',
+                                                  'harness/guard/cq', 'skills/save/*'}, False))
+
+    # Overlaps limits (recheck2 F1 to F3): every limit that trips says cut short, and none costs much time or memory
+    def two(self, a_text, b_text='## Owns\n- `src/shared.py`\n'):
+        self.orch('o1', 'One', plan=self.put('docs/plans/a.md', a_text))
+        self.orch('o2', 'Two', plan=self.put('docs/plans/b.md', b_text))
+        began = time.monotonic()
+        out = self.overlaps()
+        return out, time.monotonic() - began
+
+    def test_the_control_pair_says_owned_twice_and_not_cut_short(self):
+        out, _ = self.two('## Owns\n- `src/shared.py`\n')
+        self.assertIn('owned twice  src/shared.py', out)
+        self.assertNotIn('cut short', out)
+
+    def test_a_plan_over_64_kb_is_skipped_and_says_cut_short(self):
+        out, _ = self.two('## Owns\n- `src/shared.py`\n\n' + 'x' * (agentview.PLAN_CAP + 10))
+        self.assertNotIn('owned twice  src/shared.py', out)
+        self.assertIn('cut short', out)
+        self.assertNotIn('a.md', out.replace('(a.md, b.md)', ''))   # a skipped plan is still no ownerless file
+
+    def test_an_entry_over_1_kb_is_dropped_and_says_cut_short(self):
+        long = 'src/' + 'b' * agentview.ENTRY_CAP + '.py'
+        self.assertEqual(agentview.owned(f'## Owns\n- `{long}`\n'), (set(), True))
+        out, _ = self.two(f'## Owns\n- `{long}`\n', '## Owns\n- `src/*`\n')
+        self.assertNotIn('bbbb', out)
+        self.assertIn('cut short', out)
+
+    def test_many_brace_parts_times_a_long_tail_stay_small_and_quick(self):   # F1
+        import tracemalloc
+        token = 'src/{' + ','.join(f'a{i}' for i in range(5000)) + '}' + 'b' * 20_000 + ' x'
+        tracemalloc.start()
+        try:
+            began = time.monotonic()
+            found, cut = agentview.braces(token)
+            took = time.monotonic() - began
+            peak = tracemalloc.get_traced_memory()[1]
+        finally:
+            tracemalloc.stop()
+        self.assertTrue(cut)
+        self.assertLessEqual(len(found), agentview.BRACE_CAP)
+        self.assertLess(peak, 10_000_000)
+        self.assertLess(took, 3)
+        found, cut = agentview.braces('a/{' + ','.join(map(str, range(99))) + '}/{b,c}/{d,e}')   # 396 would pass no cap
+        self.assertEqual((len(found), cut), (396, False))
+        found, cut = agentview.braces('a/{' + ','.join(map(str, range(400))) + '}/{b,c}/{d,e}')   # 1600 would
+        self.assertTrue(cut)
+        self.assertLessEqual(len(found), agentview.BRACE_CAP)
+        out, took = self.two(f'## Owns\n- `{token}` `{token}`\n')
+        self.assertIn('cut short', out)
+        self.assertLess(took, 3)
+
+    def test_running_out_of_tries_says_cut_short(self):   # F2
+        out, _ = self.two('## Owns\n- ' + ' '.join('`none`' for _ in range(2000)) + ' `src/shared.py`\n')
+        self.assertIn('cut short', out)
+
+    def test_a_brace_token_past_the_cap_says_cut_short(self):   # F2
+        out, _ = self.two('## Owns\n- `src/{' + 'a,' * 1000 + 'shared}.py`\n')
+        self.assertIn('cut short', out)
+
+    def test_two_plans_with_long_entries_finish_well_under_the_hook_timeout(self):   # F3
+        def plan(p):
+            return '## Owns\n- `src/{' + ','.join(f'p{p}a{i}' for i in range(1000)) + '}/*' + 'b' * 20_000 + '.py`\n'
+        out, took = self.two(plan(0), plan(1))
+        self.assertLess(took, 3)
+        self.assertIn('cut short', out)
+
+    def slow_covers(self):
+        real = agentview.covers
+
+        def slow(entry, path):
+            time.sleep(0.01)
+            return real(entry, path)
+        return unittest.mock.patch.object(agentview, 'covers', slow)
+
+    def test_the_pair_check_stops_at_the_deadline_inside_one_entry(self):   # F3
+        many = '## Owns\n- ' + ' '.join(f'`src/b{i}.py`' for i in range(400)) + '\n'
+        with self.slow_covers():
+            out, took = self.two('## Owns\n- `src/x.py`\n', many)
+        self.assertLess(took, 3)
+        self.assertTrue(any('owned twice' in l and 'cut short' in l for l in out.splitlines()), out)
+
+    def test_the_owner_check_stops_at_the_deadline_inside_one_file(self):   # F3
+        self.orch('o1', 'One', plan=self.put('docs/plans/a.md', '## Owns\n- ' +
+                                             ' '.join(f'`src/b{i}.py`' for i in range(400)) + '\n'))
+        self.put('src/new.txt')
+        with self.slow_covers():
+            began = time.monotonic()
+            out = self.overlaps()
+            took = time.monotonic() - began
+        self.assertLess(took, 3)
+        self.assertIn('walk cut short', out)
 
 
 class Pause(unittest.TestCase):

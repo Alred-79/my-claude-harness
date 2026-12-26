@@ -46,6 +46,8 @@ SKIPPED = {'.git', 'node_modules', '.venv', 'venv', '__pycache__', '.tox', '.myp
            '.next', '.DS_Store'}   # never walked or listed, at any depth; docs/work neither
 SKIPPED_TOP = {'dist', 'build', 'target'}   # build output, skipped only at the repo top
 READ_CAP = 512_000    # bytes read from one plan or STATE.md file
+PLAN_CAP = 65_536     # bytes of one plan Overlaps reads; a longer plan is skipped and Overlaps says cut short
+ENTRY_CAP = 1024      # characters of one owned entry; a longer one is dropped and Overlaps says cut short
 SHOWN = 5             # paths named on one Overlaps line
 NAME_CAP = 60         # characters of one path on an Overlaps line, so five fit a wide terminal line
 
@@ -447,24 +449,42 @@ def read_text(path):
 
 
 def braces(token, cap=None):
-    """`a/{b,c}` as a/b and a/c, at most `cap` (BRACE_CAP) of them, in order."""
+    """(`a/{b,c}` as a/b and a/c in order, whether it was cut short). Parts are counted before they are built, so the
+    built and pending paths together never pass `cap` (BRACE_CAP): a token that would expand past it stops there. A
+    path over ENTRY_CAP is never built."""
     cap = BRACE_CAP if cap is None else cap
     if token.count('{') > 3:
-        return [token]
-    done, todo = [], [token]
-    while todo and len(done) < cap:
+        return ([token], False) if len(token) <= ENTRY_CAP else ([], True)
+    done, todo, cut = [], [token], False
+    while todo:
         text = todo.pop()
         found = re.search(r'\{([^{}]*,[^{}]*)\}', text)
         if not found:
-            done.append(text)
+            if len(text) > ENTRY_CAP:
+                cut = True
+            elif len(done) >= cap:
+                return done, True
+            else:
+                done.append(text)
             continue
-        todo += [text[:found.start()] + part.strip() + text[found.end():] for part in reversed(found.group(1).split(','))]
-    return done
+        if len(done) + len(todo) + found.group(1).count(',') + 1 > cap:
+            return done, True
+        head, tail = text[:found.start()], text[found.end():]
+        if len(head) + len(tail) > ENTRY_CAP:
+            cut = True
+            continue
+        for part in reversed(found.group(1).split(',')):
+            if len(head) + len(part) + len(tail) > ENTRY_CAP:
+                cut = True
+            else:
+                todo.append(head + part.strip() + tail)
+    return done, cut
 
 
 def owned(text):
-    """The backticked paths a plan lists as owned: in a table column headed Owns, under a heading about owned files, or on
-    an `Owns:` line."""
+    """(the backticked paths a plan lists as owned, whether any were lost to a limit). They sit in a table column headed
+    Owns, under a heading about owned files, or on an `Owns:` line. OWN_CAP, running out of tries, BRACE_CAP and
+    ENTRY_CAP each cut the list short."""
     cells, column, header, under = [], None, None, False
     for line in text.splitlines():
         line = line.strip()
@@ -481,22 +501,27 @@ def owned(text):
             under = bool(re.match(r'#+\s*(owns\b|owned\b|files owned)', line, re.I))
         elif under or re.match(r'[-*\s]*(owns|owned files)\s*:', line, re.I):
             cells.append(line)
-    paths, tries = set(), 4 * OWN_CAP   # a capped plan keeps OWN_CAP entries, and overlaps() says cut short
+    paths, tries, cut = set(), 4 * OWN_CAP, False   # a capped plan keeps OWN_CAP entries, and overlaps() says cut short
     for cell in cells:
         for token in re.findall(r'`([^`]+)`', cell):
-            for path in braces(token, min(BRACE_CAP, tries)):
+            if tries <= 0:
+                return paths, True
+            found, lost = braces(token, min(BRACE_CAP, tries))
+            cut = cut or lost
+            for path in found:
                 tries -= 1
-                if re.match(r'^[^\s\x00-]\S*$', path) and ('/' in path or '.' in path):
+                if len(path) > ENTRY_CAP:
+                    cut = True
+                elif re.match(r'^[^\s\x00-]\S*$', path) and ('/' in path or '.' in path):
                     paths.add(path)
                     if len(paths) >= OWN_CAP:
-                        return paths
-            if tries <= 0:
-                return paths
-    return paths
+                        return paths, True
+    return paths, cut
 
 
-def plans(info):
-    """{plan path: (project root, text)} for every plan this orchestrator wrote or edited that can still be read."""
+def plans(info, cap=None):
+    """{plan path: (project root, text)} for every plan this orchestrator wrote or edited that can still be read. A plan
+    over `cap` bytes has None for its text."""
     found = {}
     for action in info['actions']:
         path = str(action['input'].get('file_path') or '')
@@ -506,8 +531,9 @@ def plans(info):
         at = re.search(r'/docs/(plans/.*|work/(.*/)?plan[^/]*)\.md$', path)
         if not at:
             continue
-        text = read_text(path)
-        if text is not None:
+        data = read_file(path)
+        if data is not None:
+            text = None if cap is not None and len(data) > cap else data.decode('utf-8', 'replace')
             found[os.path.realpath(path)] = (os.path.realpath(path[:at.start()] or '/'), text)
     return found
 
@@ -630,18 +656,23 @@ def overlaps(rows):
             tops[folder] = repo_top(folder)
         return tops[folder]
 
-    capped, total = set(), 0   # plans whose owned entries hit OWN_CAP or OWNED_TOTAL
+    capped, total = set(), 0   # plans skipped for PLAN_CAP or whose owned entries hit a limit
     for t in rows:
         if t['state'] != 'running':
             continue
         roots = set()
         try:
-            for path, (root, text) in plans(t['info']).items():
+            for path, (root, text) in plans(t['info'], PLAN_CAP).items():
                 roots.add(root)
                 try:
-                    found = sorted(owned(text))
+                    if text is None:   # skipped, but still a plan, so its own file is not ownerless
+                        capped.add(path)
+                        live[path], owner[path] = (root, set(), []), id(t)
+                        continue
+                    found, cut = owned(text)
+                    found = sorted(found)
                     keep = found[:max(0, OWNED_TOTAL - total)]
-                    if len(found) >= OWN_CAP or len(keep) < len(found):
+                    if cut or len(keep) < len(found):
                         capped.add(path)
                     total += len(keep)
                     entries = {os.path.normpath(os.path.join(root, os.path.expanduser(p))) for p in keep}
@@ -666,10 +697,19 @@ def overlaps(rows):
             if not late:   # past the deadline, later pairs go unchecked: the line that hit it said cut short
                 both = set()
                 for x in live[a][1]:
-                    if time.monotonic() > deadline:
-                        late = True
+                    for y in live[b][1]:   # the deadline is checked on every match: one long pattern is slow to compile
+                        if time.monotonic() > deadline:
+                            late = True
+                            break
+                        if covers(x, y):
+                            both.add(y)
+                        elif time.monotonic() > deadline:
+                            late = True
+                            break
+                        elif covers(y, x):
+                            both.add(x)
+                    if late:
                         break
-                    both |= {y if covers(x, y) else x for y in live[b][1] if covers(x, y) or covers(y, x)}
                 if both or late:
                     cut = late or a in capped or b in capped
                     out.append(f'owned twice  {named(both, live[a][0]) or "none seen"}  {who}'
@@ -683,10 +723,20 @@ def overlaps(rows):
         cut = cut or bool(capped)   # an owned list that was cut short can leave owned files looking ownerless
         loose = []
         for p in files:
-            if time.monotonic() > deadline:
+            if p in live or p == os.path.join(repo, 'docs', 'STATE.md'):
+                continue
+            seen = None   # True: an entry covers it, False: the deadline came first
+            for e in entries:   # the deadline is checked on every match, as in the pair check
+                if time.monotonic() > deadline:
+                    seen = False
+                    break
+                if covers(e, p):
+                    seen = True
+                    break
+            if seen is False:
                 cut = True
                 break
-            if p not in live and p != os.path.join(repo, 'docs', 'STATE.md') and not any(covers(e, p) for e in entries):
+            if seen is None:
                 loose.append(p)
         if loose or cut:
             out.append(f'no owner  {short(os.path.basename(repo))}: {named(loose, repo) or "none seen"}'
