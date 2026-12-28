@@ -120,7 +120,12 @@ SURFACE_SCRIPTS = ['npm run deploy', 'npm run-script deploy', 'npm run deploy:pr
                    'pnpm dlx prisma migrate deploy', 'yarn prisma migrate deploy', 'yarn run prisma migrate deploy',
                    'yarn dlx prisma migrate deploy', 'bun prisma migrate deploy', 'bun run prisma migrate deploy',
                    'bunx prisma migrate deploy', './node_modules/.bin/prisma migrate deploy',
-                   'npx prisma migrate --schema db/s.prisma deploy']
+                   'npx prisma migrate --schema db/s.prisma deploy',
+                   # words after -- : the script name when none came before it, and what prisma is given
+                   'npm run prisma -- migrate deploy', 'pnpm run prisma -- migrate deploy',
+                   'yarn run prisma -- migrate deploy', 'yarn prisma -- migrate deploy', 'bun run prisma -- migrate deploy',
+                   'npm run -- prisma migrate deploy', 'npm run -- deploy', 'pnpm run -- deploy', 'yarn run -- release',
+                   'bun run -- publish', 'npm run -w api -- deploy', 'yarn workspace web run -- deploy']
 ALLOWED_SCRIPTS = ['npm run build', 'npm test', 'npm run dev', 'npm run lint', 'npm start', 'yarn build',
                    'pnpm test', 'bun run test', 'npm run', 'npm test -- deploy.test.ts',
                    'npm run build -- --env release', 'pnpm test deploy.test.ts', 'bun test deploy.test.ts',
@@ -131,7 +136,10 @@ ALLOWED_SCRIPTS = ['npm run build', 'npm test', 'npm run dev', 'npm run lint', '
                    'grep x deploy.sh', 'chmod +x deploy.sh', 'bash -n deploy.sh', 'bash -o noexec deploy.sh',
                    'ls ./scripts/release.sh', 'git commit -m "add deploy script"', 'echo "npm run deploy"',
                    'release-notes', 'npx prisma migrate dev', 'npx prisma migrate dev --name deploy',
-                   'npx prisma migrate status', 'npx prisma generate', 'pnpm prisma generate']
+                   'npx prisma migrate status', 'npx prisma generate', 'pnpm prisma generate',
+                   'npm run prisma -- migrate dev', 'npm run prisma -- generate', 'npm run test -- deploy.test.ts',
+                   'npm run build -- --mode release', 'npm run dev -- --port 3000', 'npm run lint -- --fix',
+                   'npm run --silent lint -- deploy']
 
 MCP_SURFACE = ['mcp__claude_ai_Gmail__send_email', 'mcp__slack__post_message', 'mcp__slack__slack_post_message',
                'mcp__github__create_pull_request', 'mcp__claude_ai_Google_Drive__trash_file',
@@ -1128,6 +1136,15 @@ class Script(unittest.TestCase):
             invariants.main()
         self.assertEqual(ended.exception.code, 2)
         self.assertIn('invariants', err.getvalue())
+
+    def test_an_unreadable_deploy_is_not_let_through(self):
+        for command in ('./scripts/release.sh', 'bash predeploy.sh', 'npm run deployProd', 'npx prisma migrate deploy'):
+            with unittest.mock.patch.object(invariants, 'analyse_text', side_effect=invariants.Unreadable('boom')), \
+                    self.assertRaises(invariants.Unreadable, msg=command):
+                invariants.check(payload(command=command))
+        for command in ('ls -la', 'npm test', 'cat notes.txt'):
+            with unittest.mock.patch.object(invariants, 'analyse_text', side_effect=invariants.Unreadable('boom')):
+                self.assertIsNone(invariants.check(payload(command=command)), command)
 
     def test_an_unrelated_call_is_fast(self):
         hook = payload(command='ls -la && python3 -m pytest -q')

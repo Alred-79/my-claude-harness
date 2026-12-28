@@ -1129,7 +1129,8 @@ def positionals(args, valued):
 def package_script(name, args, bodies, ctx, depth):
     """The script npm, pnpm, yarn or bun would run: guarded by its name, and prisma read as the program it is."""
     valued = SCRIPT_VALUED - ({'-w'} if name == 'pnpm' else set())   # pnpm -w is --workspace-root
-    args = args[:args.index('--')] if '--' in args else list(args)
+    cut = args.index('--') if '--' in args else len(args)
+    args, rest = list(args[:cut]), list(args[cut + 1:])
     words = positionals(args, valued)
     if words[:1] in (['workspace'], ['workspaces']):   # yarn workspace <pkg>, yarn workspaces foreach
         drop = [words[0], *words[1:2]] if words[0] == 'workspace' else [words[0], 'foreach']
@@ -1143,20 +1144,26 @@ def package_script(name, args, bodies, ctx, depth):
             maybe = k > 0 and args[k - 1].startswith('-') and '=' not in args[k - 1]   # an option's value or the verb
             plain.append((k, a, not maybe))
         skip = False
-    after = False
+    after = named = False   # past the run verb, and a script name seen there
     for k, word, sure in plain:
         if not after and word in SCRIPT_RUN:
             after = True
             continue
         if after or name != 'npm':   # npm runs a script only after run
+            named = after
             if not after and (word in PUBLISH.get(name, ()) or (name, word) == ('yarn', 'publish')):
                 return   # the publish verb, judged with its --dry-run below
             if word == 'prisma':
-                return simple(args[k:], [], bodies, ctx, depth + 1)
+                return simple(args[k:] + rest, [], bodies, ctx, depth + 1)
             if SHIPS.search(os.path.basename(word)):
                 return real(ctx, f'{name} run {word}')
         if sure or word in SCRIPT_STOP:
             return
+    if after and not named and rest:   # npm run -- deploy: the first word after -- names the script
+        if rest[0] == 'prisma':
+            simple(rest, [], bodies, ctx, depth + 1)
+        elif SHIPS.search(os.path.basename(rest[0])):
+            real(ctx, f'{name} run {rest[0]}')
 
 
 def full_path(path, ctx, base=None):
@@ -1876,7 +1883,7 @@ def analyse(hook):
         try:
             analyse_text(command, ctx)
         except Unreadable:   # a text the hook cannot split
-            if GUARDED_TEXT.search(command) or 'decision' in cwd.lower():
+            if GUARDED_TEXT.search(command) or SHIPS.search(command) or 'decision' in cwd.lower():
                 raise
         if ctx.commits and not ctx.deny:
             scan_commits(ctx)
