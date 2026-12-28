@@ -7,7 +7,7 @@ Where the work stands; finished work is taken out.
 - specs/save-cleanup.md: R1-R5 checked (2026-12-21); R3 changing in the save shrink (2026-12-24 18:56)
 
 ## Now
-- Holistic build: built and reviewed 2026-12-28. The follow-up (record on chat end, hands off save lists, hook gaps) is committed locally and waits for the user's yes to push and install.
+- Holistic build: built and reviewed 2026-12-28. The follow-up (record on chat end, hands off save lists, hook gaps) and the long build changes are committed locally, under review, not pushed.
 - Trial week: real work from 2026-12-20, then cut what went unused.
 
 ## Next

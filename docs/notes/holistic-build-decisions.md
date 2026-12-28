@@ -13,3 +13,8 @@ Save as conflict management, hands off and the safety hook.
 - Every harness spawn names its model, and the third orchestrator of a chain onward runs on opus. (you, 2026-12-26)
 - Under hands off nothing asks the user mid-run; always surface steps are skipped and listed as waiting. (you, 2026-12-26)
 - The security-guidance plugin is removed from the user's setup; the orchestrator's own blind review covers security. (you, 2026-12-28)
+- A suggestion of Claude's that the user never accepted is never recorded as the user's decision; anything unclear is queued. (you, 2026-12-28)
+- Under hands off, save reminders and waiting lists are only named as waiting in the wrap-up. (you, 2026-12-28)
+- A build runs to the end without coming back to the main chat: the orchestrator uses its own subagents and successors, and one yes covers the whole build. It stops when done, truly blocked, no longer improving or at the 90% usage reserve, and steps that always wait still wait. Reverses the older rule that orchestrators stop after 2 handoffs. (you, 2026-12-28)
+- A spec can be Agreed with open questions; each says which requirements it blocks, how it will be investigated and what happens if no answer turns up (a recommended default marked assumed). Reverses the older rule that an open question keeps a spec a Draft. (you, 2026-12-28)
+- Done names a test for each requirement, one seen failing first. With no definition of done, infer one, mark it assumed and work to it; ask only when different readings would build different things. (you, 2026-12-28)
