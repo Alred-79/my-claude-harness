@@ -1554,6 +1554,23 @@ class Regressions(unittest.TestCase):
             surfaces(self, command, 'inline code')
 
 
+class SmallFixes(unittest.TestCase):
+    def test_a_built_command_name_with_a_guarded_verb_is_not_read(self):
+        for verb in ('merge', 'delete', 'comment', 'api', 'create', 'push', 'rm', 'commit', 'send-email'):
+            surfaces(self, f'"$X" {verb} 5', 'built when it runs')
+        allows(self, '"$PY" -m pip install x', '"$X" run test', '"$X" start', '"$X" status')
+
+    def test_a_commit_after_a_write_to_an_unknown_path_is_refused(self):
+        repo = make_repo(self)
+        for write_step in ('echo x > "$F"', 'echo x >> "$D/a.py"', 'date > $(mktemp)', 'echo x | tee "$F"',
+                           'cp a.py "$F"', 'touch "$F"'):
+            command = f'{write_step} && git add a.py && git commit -m y'
+            denies(self, command, repo, 'on its own')
+        allows(self, 'echo x > /dev/null && git add a.py && git commit -m y',
+               'echo x > b.txt && git add a.py && git commit -m y', 'echo x > "$HOME/b" && git add a.py && git commit -m y',
+               "echo x > '$F' && git add a.py && git commit -m y", 'echo x > "$F"', cwd=repo)
+
+
 class Install(unittest.TestCase):
     def test_install_adds_and_uninstall_removes_the_hook(self):
         base = tempfile.mkdtemp(dir=TMP)

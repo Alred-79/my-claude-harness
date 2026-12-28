@@ -16,16 +16,21 @@ The rule for a command:
    refused, and the agent is told to run it as its own command. Any git add, commit, checkout and the like counts there,
    even one that would pass alone.
 
-Variables are not followed. A $VAR in the command name passes unless another word is a guarded one. One in a git, gh,
+Variables are not followed. A $VAR in the command name passes unless another word is a guarded one (push, merge, delete,
+comment and the like). One in a git, gh,
 package or cloud verb, or among the words of a git verb that can sweep, is not read. Neither is text piped into a shell,
 eval of a variable, ssh, su, parallel, a git relocation (GIT_DIR) or an unknown launcher option. A form that is not read
 is asked about or refused like an always surface step, and the message says how to write it. A commit is refused when the
-hook cannot tell its folder or read its files, or when an earlier step of the command wrote one of them.
+hook cannot tell its folder or read its files, when an earlier step of the command wrote one of them, or when the command
+writes to a path that still holds a $.
 
-Known limits. A command built only from variables passes. Script files are not read, so ./deploy.sh, npm run deploy and
-make deploy pass. So do shell, git and gh aliases set elsewhere, a deploy tool not listed here, curl, git apply or an
-unpacked archive over an ADR, a commit message file (-F), a file a build writes before a commit in the same command, and
-a write to a path it cannot tell when nothing in the command looks like an ADR.
+Known limits. A command built only from variables passes. Text given to a shell through bash -c, env -S, watch, trap or a
+here-string is read less strictly than eval: a variable that starts it is not refused. A command name built from braces or
+a glob inside a compound command is not read. A HOME or PWD set again in the same command is read as the real one. Script
+files are not read, so ./deploy.sh, bash deploy.sh, npm run deploy and make deploy pass. So do shell, git and gh aliases
+and git config set elsewhere, a deploy tool not listed here, database migration and push commands, curl and wget, git
+apply or an unpacked archive over an ADR, a commit message file (-F), a file a build writes before a commit in the same
+command, and a write to a path it cannot tell when nothing in the command looks like an ADR.
 
 Any error while reading a call exits 2 (unless the text holds no guarded word), and the hook is registered with onFailure
 block.
@@ -224,6 +229,7 @@ class Ctx:
         self.via = set()                   # launchers stripped from the command being read
         self.subs, self.done = [], set()   # the texts of $(...) and backticks, and the indexes already read
         self.written, self.literal = [], []   # files written from other files, and from text in the command itself
+        self.blind = False                 # a file is written to a path that still holds a $
         self.adr = 'decision' in (cwd + text).lower()   # whether an unknown path may be an ADR
 
     def state(self):
@@ -792,6 +798,8 @@ GUARDED_CODE = re.compile(
 # The words of a guarded step: outward ones, and git verbs that sweep, commit or reach out.
 OUTWARD_WORDS = {'push', 'publish', 'unpublish', 'deploy', 'redeploy', '--prod'}
 GIT_WORDS = (GIT_SWEEPERS - {'rm'}) | GIT_OUTWARD | {'commit', 'commit-tree', 'merge'}
+# The verbs that make a command name built from a variable unreadable ("$X" merge 5).
+BUILT_WORDS = (MUTATING - {'install', 'run', 'start'}) | GIT_SWEEPERS | GIT_OUTWARD | {'commit', 'merge', 'api', 'comment'}
 # Text with none of these holds no guarded step, so a command the hook cannot split passes.
 GUARDED_TEXT = re.compile(r'\b(?:git|gh|push|publish|unpublish|yank|upload|deploy|redeploy|semantic-release|gh-pages|eval|'
                           r'rm|docs|\w*decisions?\w*|' + '|'.join(sorted(CLOUD)) + r')\b', re.I)
@@ -911,7 +919,7 @@ def simple(words, redirects, bodies, ctx, depth, piped=None, fed=False):
         opaque(ctx, f'`{words[0][:40]}` as a single word command string')
     built = words[0] not in ('[', '[[') and any(c in name for c in '{$*?[')
     low = {w.lower() for w in args}
-    guarded = not reads and (low & OUTWARD_WORDS or (
+    guarded = not reads and (low & OUTWARD_WORDS or (built and low & BUILT_WORDS) or (
         (built or name == 'git' or 'git' in low or name.startswith('git-')) and {name[4:], *low} & GIT_WORDS))
     if ctx.compound and (guarded or (not reads and 'docs/decisions' in ctx.text and any('$' in a for a in args))):
         ctx.own.append(unmark(re.sub('\\$\x06\\d*\x06', '$(...)', ' '.join(words)))[:80])
@@ -1097,6 +1105,7 @@ def full_path(path, ctx, base=None):
 def wrote(path, ctx, typed=False):
     """Notes a file the command writes, for a commit later in it. typed: its text stands in the command itself."""
     if path:
+        ctx.blind = ctx.blind or '$' in expand(path, ctx.cwd)
         (ctx.literal if typed else ctx.written).append(full_path(path, ctx))
 
 
@@ -1745,6 +1754,10 @@ def added_lines(diff):
 
 
 def scan_commits(ctx):
+    if ctx.blind:
+        ctx.deny.append('`git commit`: the same command writes a file whose path the hook cannot tell, so what it would '
+                        'commit cannot be scanned. Run the commit on its own, as a separate command.')
+        return
     for cwd, globals_, paths, env in ctx.commits:
         try:
             # --no-relative: diff.relative would drop staged files outside the cwd from the scan
