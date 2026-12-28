@@ -1870,6 +1870,14 @@ class HandsOffReview(unittest.TestCase):
             ('npm test -- --testNamePattern publish', 'npm test -- --grep publish', 'npm run test -- --grep publish',
              'npm test -- --grep=publish', 'pnpm test -- --grep publish', 'yarn test -- --testNamePattern publish'))
 
+    def test_a_commit_by_path_of_a_staged_delete_passes(self):
+        repo = make_repo(self)
+        self.git('rm', '-q', 'a.py')
+        allows(self, 'git commit -m x -- a.py', 'git commit -m x a.py', cwd=repo)
+        denies(self, 'git commit -m x -- nope.py', repo, 'matches no file git knows')
+        write(repo, 'b.py', FAKE['aws'])
+        denies(self, 'git commit -m x -- a.py b.py', repo, 'secret')
+
     def test_a_rails_or_rake_database_drop_surfaces(self):
         self.check_each(('rails db:drop', 'bin/rails db:drop', 'rake db:drop', 'RAILS_ENV=production rake db:drop'),
                         ('rails db:migrate', 'rake test', 'rails server'))

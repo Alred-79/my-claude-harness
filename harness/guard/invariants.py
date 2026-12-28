@@ -1905,6 +1905,9 @@ def read_paths(cwd, globals_, path, git_env=None, ignored=False):
     listed = git_run(cwd, globals_, ['ls-files', '-z', '--full-name', '--cached', '--others',
                                      *([] if ignored else ['--exclude-standard']), '--', path], git_env)
     rels = list(dict.fromkeys(r for r in listed.split('\0') if r))
+    if not rels and git_run(cwd, globals_, ['diff', '--cached', '--name-only', '--no-renames', '--no-ext-diff',
+                                            '--diff-filter=D', '--', path], git_env).strip():
+        return ''   # git rm took it out of the index: a delete holds no text to scan
     if not rels:
         raise Unreadable(f'the path {path[:80]} matches no file git knows')
     if len(rels) > SCAN_FILES:
