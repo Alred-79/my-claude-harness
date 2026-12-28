@@ -73,7 +73,7 @@ class Record(ProjectCase):
                 self.assertRegex(shown, rf'\n\d+\. {re.escape(name)}: ', out)
             for name, line in re.findall(r'^- (docs/[^:]+): .* tagged as one: (.*\((?:you|agreed), .*)', out, re.M):
                 self.assertRegex(shown, rf'\n\d+\. {re.escape(name)}: tag \w+ to (?:you|agreed): {re.escape(line)}(?:\n|$)', out)
-            for held in re.findall(r"^- (docs/.*: an assumed choice becomes the user's: .*)", out, re.M):
+            for held in re.findall(r"^- (docs/.*: an assumed choice becomes (?:the user's|a recorded decision): .*)", out, re.M):
                 self.assertRegex(shown, rf'\n\d+\. {re.escape(held)}(?:\n|$)', out)
         finally:
             for n, at in enumerate((self.root, self.state)):
@@ -1458,6 +1458,72 @@ class Record(ProjectCase):
         self.edit(self.draft(self.MAIN), self.MAIN, lambda t: t.replace(self.CACHE, '- Hold hot rows in RAM. (you, 2026-12-28)'))
         self.assertIn('no list item states: hold hot rows in ram', self.not_ready('1. Tidied.'))  # still owed an item
         self.assertEqual(self.read(self.NOTE), note)
+
+    def test_an_assumed_choice_reworded_with_a_bare_date_or_no_tag_is_held_and_shown_whole(self):
+        start = self.assumptions()
+        out = lambda t: t.replace(self.CACHE + '\n', '')
+        there = lambda new: {self.MAIN: lambda t: t.replace(self.CACHE, f'- {new}')}
+        note = lambda new, old='- Vacuum weekly. Why: size. (assumed, 2026-12-02)': {self.NOTE: lambda t: t.replace(old, f'- {new}')}
+        cache, vacuum = f'{self.MAIN}: Cache in memory', f'{self.NOTE}: Vacuum weekly'
+        for case, new, old, edits in (
+                ('a bare date', 'Cache in memory. Why: fast. (2026-12-28)', cache, there),
+                ('no tag', 'Cache in memory. Why: fast.', cache, there),
+                ('no word the same', 'Hold hot rows in RAM. (2026-12-28)', cache, there),
+                ('no word the same, no tag', 'Hold hot rows in RAM.', cache, there),
+                ('a long line', f'Cache in memory {"and so on " * 20}. (2026-12-28)', cache, there),
+                ('the assumed line kept', 'Keep the cache in memory.', cache, lambda new: {self.MAIN: self.add(new)}),
+                ('a dated line under another heading', 'Keep the cache in memory. (2026-12-28)', cache,
+                 lambda new: {self.MAIN: lambda t: out(t) + f'\n## How we work\n- {new}\n'}),
+                ('a note not in the draft', 'Vacuum the disk weekly.', vacuum, lambda new: {self.MAIN: self.add(new)}),
+                ('an item in a note', 'Vacuum the disk weekly.', vacuum, note),
+                ('an item in a note, no word the same', 'Compact it on Sundays.', vacuum, note),
+                ('an item in a note, from PROJECT.md', 'Keep the cache in memory.', cache,
+                 lambda new: {self.MAIN: out, self.NOTE: lambda t: t + f'- {new}\n'})):
+            with self.subTest(case):
+                self.fresh(start)
+                edits = edits(new)
+                at = self.draft(*edits)
+                for name, change in edits.items():
+                    self.edit(at, name, change)
+                where = self.NOTE if 'in a note' in case else self.MAIN
+                self.refused(f'- {where}: an assumed choice becomes a recorded decision: {new} (assumed in {old}')
+                shown = self.ready(f'1. {new}').partition(project.RECORDED)[2]
+                self.assertRegex(shown, rf'\n\d+\. {where}: an assumed choice becomes a recorded decision: {re.escape(new)} \(assumed in {re.escape(old)}')
+                self.assertEqual(shown.count(new), 1)
+
+    def test_an_assumed_item_under_a_decision_given_a_bare_date_is_shown_once_and_whole(self):
+        self.put(self.NOTE, '# Storage\n\n- Use WAL. (2026-12-01)\n  - Checkpoint hourly. (assumed, 2026-12-02)\n')
+        self.commit('note')
+        self.edit(self.draft(self.NOTE), self.NOTE, lambda t: t.replace('(assumed, 2026-12-02)', '(2026-12-28)'))
+        self.refused('Checkpoint hourly')
+        shown = self.ready('1. Checkpoint hourly.').partition(project.RECORDED)[2]
+        self.assertEqual(shown.count('Checkpoint hourly'), 1)
+        self.assertIn('tag assumed to none: Checkpoint hourly. (2026-12-28)', shown)
+
+    def test_a_save_that_records_no_assumed_choice_in_any_form_records(self):
+        self.put('docs/specs/cache.md', '# Cache\n\nStatus: Draft\n\n## Requirements\n- R1. WHEN a row is hot, THEN cache it in memory for speed.\n'
+                                        '\n## Decisions\n- Cache rows in memory. (assumed, 2026-12-02)\n')
+        self.assumptions()
+        main = lambda change: {self.MAIN: change}
+        out = lambda t: t.replace(self.CACHE + '\n', '')
+        lesson = lambda t: out(t) + '\n## How we work\n- Keep the cache in memory when testing.\n'
+        later = lambda new: lambda t: out(t).replace('- Dark mode.', f'- {new}\n- Dark mode.')
+        self.recorded_all([
+            ('a dated decision', main(self.add('Ship on Fridays. Why: demos. (2026-12-28)'))),
+            ('an untagged one', main(self.add('Ship on Fridays. Why: demos.'))),
+            ('an untagged item in a note', {self.NOTE: lambda t: t + '- Use Postgres for sessions.\n'}),
+            ('dropped', main(out)),
+            ('dropped in a note', {self.NOTE: lambda t: t.replace('- Vacuum weekly. Why: size. (assumed, 2026-12-02)\n', '')}),
+            ('a lesson', main(lesson)),
+            ('parked', main(later('Keep the cache in memory.'))),
+            ('parked with a date', main(later('Keep the cache in memory. (2026-12-28)'))),
+            ('an open question', {'docs/STATE.md': lambda t: t + '\n## Open\n- Keep the cache in memory? (2026-12-28)\n'}),
+            ('moved word for word, a dated one there', {self.MAIN: lambda t: self.add('Ship on Fridays. (2026-12-28)')(out(t)),
+                                                        self.NOTE: lambda t: t + self.CACHE + '\n'}),
+            ('a spec with an assumed line made Agreed', {'docs/specs/cache.md': lambda t: t.replace('Draft', 'Agreed 2026-12-28')})])
+        self.put(self.MAIN, self.add('Keep the cache in memory.')(self.read(self.MAIN)))
+        self.commit('already recorded')
+        self.recorded_all([('already recorded', main(out)), ('beside it', main(self.add('Ship on Fridays. (2026-12-28)')))])
 
     def test_a_retag_beside_a_dropped_assumed_line_or_under_a_decision_is_shown_once(self):
         self.put(self.NOTE, '# Storage\n\n- Use WAL. (2026-12-01)\n  - Checkpoint hourly. (assumed, 2026-12-02)\n- Vacuum weekly. (assumed, 2026-12-02)\n')
