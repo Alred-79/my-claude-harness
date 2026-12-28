@@ -438,8 +438,9 @@ def forges_heavy(tool, args):
     return any(isinstance(v, str) and v.lstrip().startswith('/heavy') for k, v in args.items() if k == 'prompt')
 
 
-def refusal(runs=None):
-    """Why new background work may not start now, or None. `runs` is headless(), if the caller has it."""
+def refusal(runs=None, orchestrator=False):
+    """Why new background work may not start now, or None. `runs` is headless(), if the caller has it. At AT_ONCE an
+    `orchestrator` is told to wait for a slot, since it cannot ask the user."""
     if in_force('heavy.json'):
         return None
     burst = in_force('burst.json')
@@ -447,10 +448,19 @@ def refusal(runs=None):
         return (f'{burst["up"]:.0f}% of the 5-hour window went in 30 minutes'
                 f'{" (by folder: " + burst["who"] + ")" if burst.get("who") else ""}, so new background work is blocked '
                 f'until the window resets. {ASK}')
-    going = len(subagents()) + len(headless() if runs is None else runs)
+    agents, runs = sorted(subagents(), key=lambda s: s['t']), headless() if runs is None else runs
+    going = len(agents) + len(runs)
     if going >= AT_ONCE:
-        return (f'{going} subagents and background runs are already going across all chats, and more than {AT_ONCE} needs '
-                f'the user. Wait for one to finish, or ask. {ASK}')
+        import route
+        what = [route.names(agents)] if agents else []
+        if runs:
+            what.append(f'{len(runs)} background run{"s" if len(runs) > 1 else ""}')
+        text = (f'{going} subagents and background runs are already going across all chats and the limit is {AT_ONCE}. '
+                f'Running: {", plus ".join(what)}. ')
+        if orchestrator:
+            return text + ('Wait for a slot and carry on: when one of your own running agents finishes, send this again. With '
+                           'none running, wait a few minutes and try again. Do not stop, and do not ask the user.')
+        return text + f'More needs the user. Wait for one to finish, or ask. {ASK}'
     return None
 
 
@@ -477,7 +487,7 @@ def gate(hook, once):
         notices = unsent()
         return out(additionalContext='Tell the user in a line: ' + ' '.join(notices)) if notices else None
     if event == 'PreToolUse' and (tool == 'Workflow' or (tool == 'Bash' and starts_run(str(args.get('command'))))):
-        reason = refusal()
+        reason = refusal(orchestrator=str(hook.get('agent_type') or '').strip().lower() == 'orchestrator')
         if reason:
             return out(permissionDecision='deny', permissionDecisionReason=reason)
     return None

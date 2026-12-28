@@ -11,7 +11,8 @@
    verdict on a changed one and the agent does not start.
 4. Agent calls are capped: subagents running at once per parent (RUNNING), spawns per orchestrator task
    (ORCHESTRATOR_SPAWNS), no orchestrator inside an orchestrator, and no second copy of a brief whose agent is running.
-   At most ORCHESTRATORS_AT_ONCE (4) `orchestrator` subagents run at once across all chats, "Retry:" included. A
+   At most ORCHESTRATORS_AT_ONCE `orchestrator` subagents, and MAIN_AGENTS_AT_ONCE agents that main chats started
+   themselves (orchestrators included), run at once across all chats, "Retry:" included. A
    save takes no slot. A started one keeps its slot past RUN_TTL while its transcript or a child's
    still changes within RUN_TTL.
    Only the main chat starts an orchestrator. One near its limit ends on a block that opens `HANDOFF: <plan path>`, and
@@ -49,8 +50,9 @@ below the main conversation by default (CLAUDE_CODE_MAX_SUBAGENT_SPAWN_DEPTH cha
 """
 import json, os, re, sys, time
 
-RUNNING = {'main': 4, 'orchestrator': 4, 'other': 2}  # subagents running at once per parent (Anthropic: 3-5 in parallel)
-ORCHESTRATORS_AT_ONCE = 4  # orchestrators running at once across all chats; a save takes no slot
+RUNNING = {'orchestrator': 6, 'other': 2}  # subagents running at once per parent; a main chat has no limit of its own
+ORCHESTRATORS_AT_ONCE = 6  # orchestrators running at once across all chats; a save takes no slot
+MAIN_AGENTS_AT_ONCE = 8  # agents started by main chats, orchestrators included, at once across all chats; saves are free
 ORCHESTRATOR_SPAWNS = 15  # spawns per orchestrator task: helpers, builders, up to 4 review rounds and their fixes
 DUPLICATE_WINDOW = 600  # seconds a running identical spawn counts as a duplicate (bounds a missed SubagentStop)
 START_GRACE = 300  # seconds an allowed spawn counts as running before its SubagentStart arrives
@@ -230,29 +232,41 @@ def agent_type(name):
     return str(name or '').strip().lower()
 
 
-ORCHESTRATORS_FULL = ('Not started: {n} orchestrators are already running across all chats, the most at once, and '
-                      'some may run in other chats. Tell the user and send it again later.')
+ORCHESTRATORS_FULL = ('Not started: {n} orchestrators are already running across all chats and the limit is {cap}. Running: '
+                      '{what}. They count together, and some may run in other chats. Tell the user and send it again later.')
+MAIN_AGENTS_FULL = ('Not started: {n} agents started by main chats are already running and the limit is {cap}. Running: {what}. '
+                    'They count together, and some may run in other chats. Wait until one of yours finishes, then send it again. '
+                    'If none is yours, tell the user and send it again later.')
 IDLE_LOG = 86400  # seconds after which another chat's unwritten spawn log is skipped unread
+NAMED, NAME_LENGTH = 6, 40  # a refusal names at most this many running agents, each cut to this many characters
 
 
-def is_head(s, now, spawns=()):
-    """Whether a spawn record is a running orchestrator that takes a slot (not a save). A started one
-    keeps it past RUN_TTL while it or a child under it (in `spawns`, its chat's log) still writes its transcript."""
-    return (isinstance(s, dict) and s.get('type') == 'orchestrator' and not s.get('save')
+def names(spawns):
+    """What these spawn records are doing, short enough for a refusal: their descriptions, or the type without one."""
+    said = [' '.join(str(s.get('desc') or s.get('type') or 'agent').split()) for s in spawns]
+    said = [n if len(n) <= NAME_LENGTH else n[:NAME_LENGTH - 3].rstrip() + '...' for n in said]
+    more = len(said) - NAMED
+    return ', '.join(said[:NAMED]) + (f' and {more} more' if more > 0 else '')
+
+
+def is_main_agent(s, now, spawns=()):
+    """Whether a spawn record is a running agent that a main chat started itself (not a save). A started one keeps its
+    place past RUN_TTL while it or a child under it (in `spawns`, its chat's log) still writes its transcript."""
+    return (isinstance(s, dict) and s.get('parent') == 'main' and not s.get('save')
             and isinstance(s.get('t'), (int, float)) and (running(s, now) or busy_on(s, spawns, now)))
 
 
-def orchestrators_running(log, now):
-    """Orchestrators running in this chat's log and in every other chat's. Called under start_spawn's lock for all
-    chats. Another chat's log that cannot be read or parsed counts none (fails open, like SpawnLog's own read), and one
-    not written within IDLE_LOG is skipped unread. A long orchestrator can run past RUN_TTL with no spawn event, so the
-    log's age alone does not end it."""
-    count = sum(is_head(s, now, log.data['spawns']) for s in log.data['spawns'])
+def main_agents(log, now):
+    """The running agents that main chats started, in this chat's log and in every other chat's. Called under
+    start_spawn's lock for all chats. Another chat's log that cannot be read or parsed counts none (fails open, like
+    SpawnLog's own read), and one not written within IDLE_LOG is skipped unread. A long orchestrator can run past RUN_TTL
+    with no spawn event, so the log's age alone does not end it."""
+    found = [s for s in log.data['spawns'] if is_main_agent(s, now, log.data['spawns'])]
     try:
-        names = os.listdir(STATE)
+        files = os.listdir(STATE)
     except OSError:
-        return count
-    for name in names:
+        return found
+    for name in files:
         path = os.path.join(STATE, name)
         if not (name.startswith('spawns-') and name.endswith('.json')) or path == log.path:
             continue
@@ -262,10 +276,10 @@ def orchestrators_running(log, now):
             with open(path) as f:
                 spawns = json.load(f).get('spawns')
             if isinstance(spawns, list):
-                count += sum(is_head(s, now, spawns) for s in spawns)
+                found += [s for s in spawns if is_main_agent(s, now, spawns)]
         except Exception:
             continue
-    return count
+    return found
 
 
 def check_spawn(hook, kind, prompt, description='', full=None):
@@ -278,7 +292,7 @@ def check_spawn(hook, kind, prompt, description='', full=None):
     kind = agent_type(kind) or 'general-purpose'
     tier = 'main' if parent == 'main' else 'orchestrator' if parent_type == 'orchestrator' else 'other'
     now, text = time.time(), ' '.join(str(prompt or '').split())
-    save = tier == 'main' and str(description).startswith('Save:')  # the `save` skill's worker, beyond main's cap
+    save = tier == 'main' and str(description).startswith('Save:')  # the `save` skill's worker, beyond the caps
     if kind == 'orchestrator' and tier != 'main':
         return NESTED_ORCHESTRATOR
     with SpawnLog(session) as log:
@@ -298,17 +312,20 @@ def check_spawn(hook, kind, prompt, description='', full=None):
                             'start the prompt with "Retry:" to run it once more.')
         if save and any(s.get('save') for s in mine):
             return 'A save is already running. Hold the new entries and send them in the next save when it returns.'
-        busy = len([s for s in mine if not s.get('save')])
-        if busy >= RUNNING[tier] and not save:
-            return (f'You already have {busy} subagents running, the most a {tier} parent may run at once. Wait until one reports back, then spawn this one, or add it to the brief '
-                    'of a later worker.')
-        if kind == 'orchestrator' and not save:
-            heads = orchestrators_running(log, now)
-            if heads >= ORCHESTRATORS_AT_ONCE:
-                return ORCHESTRATORS_FULL.format(n=heads)
+        if tier != 'main' and len(mine) >= RUNNING[tier]:
+            return (f'You already have {len(mine)} subagents running and the limit is {RUNNING[tier]}. Running: {names(mine)}. '
+                    'Wait until one reports back, then spawn this one, or add it to the brief of a later worker.')
+        if tier == 'main' and not save:
+            going = main_agents(log, now)
+            heads = [s for s in going if s.get('type') == 'orchestrator']
+            if kind == 'orchestrator' and len(heads) >= ORCHESTRATORS_AT_ONCE:
+                return ORCHESTRATORS_FULL.format(n=len(heads), cap=ORCHESTRATORS_AT_ONCE, what=names(heads))
+            if len(going) >= MAIN_AGENTS_AT_ONCE:
+                return MAIN_AGENTS_FULL.format(n=len(going), cap=MAIN_AGENTS_AT_ONCE, what=names(going))
         if full:
             return full
-        log.data['spawns'].append({'parent': parent, 'type': kind, 'prompt': text, 't': now, 'save': save})
+        log.data['spawns'].append({'parent': parent, 'type': kind, 'prompt': text, 't': now, 'save': save,
+                                   'desc': ' '.join(str(description or '').split())[:100]})
         log.data['counts'][parent] = log.data['counts'].get(parent, 0) + 1
     return None
 
@@ -330,7 +347,7 @@ def start_spawn(hook, kind, args):
     os.makedirs(STATE, exist_ok=True)
     with locked_file(os.path.join(STATE, 'spawns.lock')):
         try:
-            full = burst.refusal(runs)
+            full = burst.refusal(runs, agent_type(hook.get('agent_type')) == 'orchestrator')
         except Exception as e:
             print(f'burst guard: {e}', file=sys.stderr)
             full = None
