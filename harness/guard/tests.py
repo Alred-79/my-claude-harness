@@ -533,7 +533,7 @@ class Autosave(unittest.TestCase):
         self.reply(350_000)
         out = autosave.decide(dict(hook_event_name='UserPromptSubmit', session_id=self.sid, transcript_path=self.path), {})
         self.assertEqual(out['hookSpecificOutput']['hookEventName'], 'UserPromptSubmit')
-        self.assertIn('run the `save` skill now', out['hookSpecificOutput']['additionalContext'])
+        self.assertIn('send a background save worker now', out['hookSpecificOutput']['additionalContext'])
 
     def test_every_prompt_past_350k_is_reminded(self):
         seen = []
@@ -584,14 +584,14 @@ class Autosave(unittest.TestCase):
             return autosave.decide(dict(hook_event_name='UserPromptSubmit', session_id=self.sid, transcript_path=self.path), {})['hookSpecificOutput']['additionalContext']
         self.reply(351_000, {'type': 'tool_use', 'id': 'toolu_1', 'name': 'Agent', 'input': {'description': 'Save: SQLite'}})
         self.save(None)
-        self.assertIn('run the `save` skill now', text(351_000))  # sent, but nothing is saved by that
+        self.assertIn('send a background save worker now', text(351_000))  # sent, but nothing is saved by that
         self.save(time.time())
         waiting = text(391_000)
         for said in ('answers a waiting save list, act on the answer', 'do not reprint it, only mention it in one line'):
             self.assertIn(said, waiting)
         self.save(time.time(), done=True)
         self.add(type='user', message={'content': 'no time on it'})  # unknown counts as unsaved
-        self.assertIn('run the `save` skill now', text(392_000))
+        self.assertIn('send a background save worker now', text(392_000))
 
     def test_a_compaction_starts_it_over(self):
         self.reply(391_000), self.asks(), self.add(type='system', subtype='compact_boundary')
@@ -745,6 +745,18 @@ class Route(unittest.TestCase):
             self.assertIn('Apps:', reason)
         self.assertIsNone(self.agent('gp9', subagent_type='worker-opus', model='opus'))
 
+    def test_the_trailofbits_helper_spawn_each_reviewer_is_told_to_make_starts(self):
+        for i, name in enumerate(('review-worker', 'security-worker')):
+            with open(os.path.join(ROOT, 'agents', name + '.md')) as f:
+                line = next(l for l in f if 'semgrep-scanner' in l and 'spawn' in l)
+            found = re.search(r'spawn `([^`]+)` with `model: "([^"]+)"`', line)
+            self.assertTrue(found, line)
+            kind, model = found.groups()
+            args = {'subagent_type': kind, 'model': model, 'description': 'Semgrep scan',
+                    'prompt': 'Follow semgrep-scanner.md on src/.'}
+            out = route.decide(pre('Agent', f'tob{i}', agent_id=f'r{i}', agent_type=name, tool_input=args))
+            self.assertIsNone(out, (name, out))
+
     def test_connected_app_jobs_start_as_sent_on_sonnet(self):
         gp = {'subagent_type': 'general-purpose', 'description': 'Apps: find the invoice'}
         self.assertIsNone(self.agent('apps0', model='sonnet', **gp))
@@ -785,9 +797,9 @@ class Route(unittest.TestCase):
             self.assertIn('with `model: "sonnet"`', self.agent(f'webc{i}', subagent_type=kind, model='opus'))
 
     def harness_agents(self):
-        """Every agent the harness ships: agents/ plus the two kept in skill folders."""
+        """Every agent the harness ships: agents/ plus the one kept in a skill folder."""
         names = {f[:-3] for f in os.listdir(os.path.join(ROOT, 'agents')) if f.endswith('.md')}
-        return sorted(names | {'adversarial-verifier', 'hypothesis-investigator'})
+        return sorted(names | {'hypothesis-investigator'})
 
     PICK = '`haiku` for a decided edit or lookup, `sonnet` by default, `opus` for hard design, guard code, security or data loss'
     OMIT = object()
@@ -858,7 +870,6 @@ class Route(unittest.TestCase):
 
     def test_every_agent_file_pins_a_model_and_none_inherits(self):
         files = [os.path.join(ROOT, 'agents', f) for f in sorted(os.listdir(os.path.join(ROOT, 'agents'))) if f.endswith('.md')]
-        files += [os.path.join(ROOT, 'skills', 'adversarial-verify', 'agents', 'adversarial-verifier.md')]
         for path in files:
             head = self.frontmatter(path)
             models = re.findall(r'^model:[ \t]*(\S*)[ \t]*$', head or '', re.M)
@@ -866,7 +877,7 @@ class Route(unittest.TestCase):
             self.assertIn(models[0], ('haiku', 'sonnet', 'opus'), path)
             self.assertNotIn('inherit', head, path)
         pins = {os.path.basename(p)[:-3]: re.search(r'^model: (\S+)', self.frontmatter(p), re.M).group(1) for p in files}
-        self.assertEqual((pins['orchestrator'], pins['adversarial-verifier']), ('sonnet', 'sonnet'))
+        self.assertEqual((pins['orchestrator'], pins['review-worker']), ('sonnet', 'sonnet'))
         # hypothesis-investigator is a brief the skill pastes, not an installed agent, so the skill names its model
         investigator = os.path.join(ROOT, 'skills', 'fix-issue', 'agents', 'hypothesis-investigator.md')
         self.assertIsNone(self.frontmatter(investigator))
@@ -1208,8 +1219,8 @@ class Successors(unittest.TestCase):
     OMIT = object()
 
     def next(self, prompt=None, parent='o1', parent_type='orchestrator', **args):
-        args = dict({'subagent_type': 'orchestrator', 'prompt': prompt or self.NEXT, 'run_in_background': False,
-                     'model': 'opus'}, **args)
+        """A successor call as an orchestrator's Agent tool sends it: no `run_in_background` key, which it lacks."""
+        args = dict({'subagent_type': 'orchestrator', 'prompt': prompt or self.NEXT, 'model': 'opus'}, **args)
         args = {k: v for k, v in args.items() if v is not self.OMIT}
         return route.decide(pre('Agent', self.sid, tool_input=args, agent_id=parent, agent_type=parent_type,
                                 transcript_path=os.path.join(TMP, self.sid + '.jsonl')))
@@ -1260,12 +1271,29 @@ class Successors(unittest.TestCase):
         self.head(brief='Goal: x.\nsuccessors: 2,\nMore.')
         self.assertFalse(self.denied(self.next('Continue.\nsuccessors: 0.')))
 
-    def test_refused_unless_run_in_background_is_false(self):
-        self.head(2)
-        for flag in (self.OMIT, None, 0, 'false', True):
+    def test_an_orchestrator_whose_agent_tool_has_no_background_flag_starts_its_successor(self):
+        # The orchestrator's Agent tool has no run_in_background parameter, so its call never carries the key.
+        self.head(1)
+        args = {'description': 'Successor: finish the build', 'subagent_type': 'orchestrator', 'model': 'opus',
+                'prompt': 'Continue from this HANDOFF.\nsuccessors: 0\nDone-check: the suite passes.'}
+        out = route.decide(pre('Agent', self.sid, tool_input=args, agent_id='o1', agent_type='orchestrator',
+                               transcript_path=os.path.join(TMP, self.sid + '.jsonl')))
+        self.assertFalse(self.denied(out), out)
+
+    def test_refused_only_when_run_in_background_is_true(self):
+        # Was test_refused_unless_run_in_background_is_false: an absent key or a false value now passes.
+        for i, flag in enumerate((True, 'true', 'True', 1)):
+            own_state(self)
+            self.head(2)
             out = self.next(run_in_background=flag)
             self.assertTrue(self.denied(out), flag)
+            self.assertIn('`run_in_background: true`', self.reason(out))
             self.assertIn('`run_in_background: false`', self.reason(out))
+            self.assertFalse(self.denied(self.next(run_in_background=self.OMIT)), flag)  # the refused one was not counted
+        for flag in (self.OMIT, None, False, 0, 'false'):
+            own_state(self)
+            self.head(1)
+            self.assertFalse(self.denied(self.next(run_in_background=flag)), flag)
 
     def test_every_successors_line_in_the_new_brief_must_be_0(self):
         self.head(2, brief='Goal: x.\nsuccessors: 2\nNotes.\nsuccessors: 0')  # the budget is the first line
@@ -6435,11 +6463,13 @@ class PushGuard(unittest.TestCase):
 
 ROOT = os.path.dirname(os.path.dirname(HERE))
 
-HANDS_MAIN = ('Hands off is on for this chat (/handson turns it off). A real fork goes ahead on your recommendation, '
-              'marked assumed and named in the wrap-up. Everything on the always surface list still waits for the user.')
-HANDS_SUB = ('Hands off: the user typed /handsoff in this chat. Where your rules say to return a real fork as an open '
-             'question, take the recommended option, mark it assumed and list it in your report. Everything on the always '
-             'surface list in your rules still comes back open.')
+HANDS_MAIN = ('Hands off is on for this chat (/handson turns it off). Iterate until a stop condition, using your own judgement, '
+              'creative liberty and side tasks; an unspecced ask runs now. Ask nothing and end no turn on a question. Name '
+              'every choice as assumed, one commit per step. Always surface steps, /adr invariants and guard refusals still '
+              'hold: skip them and list them as waiting.')
+HANDS_SUB = ('Hands off: the user typed /handsoff in this chat. Where your rules say to ask or to return a real fork as '
+             'open, take the recommended option, mark it assumed and list it in your report; an unspecced ask runs now. Skip '
+             'always surface steps, /adr invariants and guard refusals, and list them as waiting.')
 
 
 class HandsLevel(unittest.TestCase):
@@ -7457,7 +7487,7 @@ class Installer(unittest.TestCase):
         names = [s[0] for s in menus.SKILLS]
         self.assertEqual(len(names), len(set(names)))
         plugin_skills = {s for skills in self.PLUGIN_SKILLS.values() for s in skills}
-        typed_only = {'quick', 'think', 'heavy', 'agentview', 'pause', 'unpause', 'handsoff', 'handson'}  # the user types these; no worker opens them, so no card
+        typed_only = {'quick', 'think', 'heavy', 'agentview', 'pause', 'unpause', 'handsoff', 'handson', 'adr'}  # the user types these; no worker opens them, so no card
         self.assertEqual(set(names), set(install.repo_skills()) - install.MAIN_SKILLS - typed_only | plugin_skills)
         agents = self.agents()
         for name, when, fits, workers in menus.SKILLS:
@@ -7981,7 +8011,7 @@ class AgentView(unittest.TestCase):
         self.assertIn('Reader', warns[0])
 
     def test_r5_agents_that_only_read_are_not_expected_to_change_files(self):
-        for i, kind in enumerate(('review-worker', 'research-worker', 'web-researcher', 'Explore', 'adversarial-verifier', 'security-worker')):
+        for i, kind in enumerate(('review-worker', 'research-worker', 'web-researcher', 'Explore', 'security-worker')):
             self.add('s1aaaaaa', f'k{i}', kind=kind, desc=f'Look {i}', tokens=150000, steps=[('Read', {'file_path': f'f{n}'}, 'x') for n in range(6)])
         self.add('s1aaaaaa', 'd1', kind='worker-opus', desc='Review the diff', tokens=150000, steps=[('Read', {'file_path': f'f{n}'}, 'x') for n in range(6)])
         self.add('s1aaaaaa', 'd2', kind='worker-sonnet', desc='Research the options', tokens=150000, steps=[('Read', {'file_path': f'f{n}'}, 'x') for n in range(6)])
@@ -8036,7 +8066,7 @@ class AgentView(unittest.TestCase):
         self.add('s1aaaaaa', 'a1', kind='review-worker', desc='Check the diff', model='claude-opus-5', steps=self.READS)
         self.add('s1aaaaaa', 'a2', kind='worker-opus', desc='Review the plan', model='claude-opus-5', steps=self.READS)
         self.add('s1aaaaaa', 'a3', kind='security-worker', desc='Audit auth', model='claude-opus-5', steps=self.READS)
-        self.add('s1aaaaaa', 'a4', kind='adversarial-verifier', desc='Verify claims', model='claude-opus-5', steps=self.READS)
+        self.add('s1aaaaaa', 'a4', kind='review-worker', desc='Verify claims', model='claude-opus-5', steps=self.READS)
         self.assertNotIn('Cheaper:', self.view())
 
     def test_r6_an_opus_agent_that_edits_is_left_alone(self):
@@ -10700,5 +10730,34 @@ class SaveShrink(ProjectCase):
         item = 'Decided\n1. Use Redis for the cache.'
         self.assertEqual(self.shown_list(item), '\n'.join([item, '', self.HEADING, f'2. docs/PROJECT.md: new in this save: {line}']))
 
+
+SUITE_MODULES = ('test_invariants', 'test_record')  # run with this file; test_record imports from it
+
+
+class OwnEnv(unittest.TestSuite):
+    """A module's tests run with the environment and state folder it set up on import, then this file's come back."""
+    def __init__(self, tests, env, state):
+        super().__init__(tests)
+        self.env, self.state = env, state
+
+    def run(self, result, debug=False):
+        with unittest.mock.patch.dict(os.environ, self.env, clear=True), unittest.mock.patch.object(usage, 'STATE', self.state):
+            return super().run(result, debug)
+
+
+def load_tests(loader, tests, pattern):
+    """This file's tests plus those in SUITE_MODULES. Each is imported once (`from tests import` gets this module, see
+    the bottom), and an environment one sets on import holds only while its own tests run."""
+    import importlib
+    for name in SUITE_MODULES:
+        before = dict(os.environ)
+        module = importlib.import_module(name)
+        env = dict(os.environ)
+        os.environ.clear(), os.environ.update(before)
+        tests.addTest(OwnEnv(loader.loadTestsFromModule(module), env, getattr(module, 'STATE', usage.STATE)))
+    return tests
+
+
 if __name__ == '__main__':
+    sys.modules.setdefault('tests', sys.modules['__main__'])  # `from tests import ...` reuses this run, not a second copy
     unittest.main()

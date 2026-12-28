@@ -15,8 +15,9 @@
    successor and a save take no slot. A started one keeps its slot past RUN_TTL while its transcript or a child's
    still changes within RUN_TTL.
    The one exception is a successor chain: an orchestrator whose own brief has a line `successors: N` (N of 1 or more)
-   may start up to N `orchestrator` successors, one at a time and each in the foreground: the call must pass
-   `run_in_background: false`, since an unset flag can launch it in the background (seen on Claude Code 2.1.354). Every `successors:` line in the
+   may start up to N `orchestrator` successors, one at a time and each in the foreground: a call that sets
+   `run_in_background` to true is refused. An absent key passes, since an orchestrator's own Agent tool has no such
+   parameter; where it has one, the orchestrator passes `false` and waits for the report either way. Every `successors:` line in the
    successor's brief must be 0, so the depth stays two below main. They count toward its ORCHESTRATOR_SPAWNS. Its brief is read from its own transcript,
    else from the spawn the router bound to it at SubagentStart.
    burst.py's limits across all chats are applied here too, so that only a call that may start is recorded.
@@ -75,12 +76,11 @@ SEND_TO = {
     'WebSearch': '`web-researcher`', 'WebFetch': '`web-researcher`',
 }
 VERCEL = ('mcp__claude_ai_Vercel__', 'mcp__vercel__')  # tool prefixes that belong to vercel-worker
-# Rule 12: every agent the harness ships, lowercased (a test keeps this equal to agents/ plus the two below).
+# Rule 12: every agent the harness ships, lowercased (a test keeps this equal to agents/ plus the one below).
 HARNESS_AGENTS = frozenset({
     'browser-worker', 'data-worker', 'engineering-worker', 'explore', 'frontend-worker', 'orchestrator',
     'research-worker', 'review-worker', 'security-worker', 'vercel-worker', 'web-researcher', 'worker-haiku',
     'worker-opus', 'worker-sonnet', 'writing-worker',
-    'adversarial-verifier',      # skills/adversarial-verify/agents/, installed by install.py
     'hypothesis-investigator',   # skills/fix-issue/agents/, a brief the skill pastes, covered in case it is installed
 })
 WEB_AGENTS = ('web-researcher', 'research-worker')
@@ -262,8 +262,9 @@ def own_brief(hook):
 NO_SUCCESSORS = ('You are the orchestrator, and an orchestrator never spawns another one: your own brief has no line '
                  '`successors: N` with N of 1 or more ({found}). Do the split or the loop yourself: spawn the workers '
                  'directly, or end on your HANDOFF block for main.')
-SUCCESSOR_BACKGROUND = ('Not started: a successor orchestrator runs in the foreground, so you wait for its report. Send the '
-                        'same call again with `run_in_background: false`.')
+SUCCESSOR_BACKGROUND = ('Not started: a successor orchestrator runs in the foreground, so you wait for its report, and '
+                        'this call sets `run_in_background: true`. Send the same call again with `run_in_background: false`, '
+                        'or with no `run_in_background` if your Agent tool has no such parameter.')
 SUCCESSOR_LINE = ('Not started: a successor\'s brief must carry the line `successors: 0` on a line of its own, and every '
                   '`successors:` line in the new brief must be 0, so it starts no chain of its own. Fix the brief and '
                   'send it again.')
@@ -273,6 +274,11 @@ SUCCESSOR_OPUS = ('Not started: from the second successor on, a successor runs o
                   'orchestrators. Send the same call again with `model: "opus"`.')
 SUCCESSORS_USED = ('Not started: you have started all {n} successors your brief allows. Return the last successor\'s '
                    'report to main as your own, with its HANDOFF block if it ended on one.')
+
+
+def background_on(flag):
+    """Whether an Agent call's `run_in_background` asks for the background: anything set but a false value."""
+    return flag is not None and flag is not False and flag != 0 and str(flag).strip().lower() not in ('false', '0', '')
 
 
 def agent_type(name):
@@ -342,7 +348,7 @@ def check_spawn(hook, kind, prompt, description='', full=None, background=None, 
                          else 'none was found' if brief is not None or any(s.get('child') == parent for s in log.data['spawns'])
                          else 'your brief could not be read')
                 return NO_SUCCESSORS.format(found=found)
-            if background is not False:
+            if background_on(background):
                 return SUCCESSOR_BACKGROUND
             if not no_chain(prompt):
                 return SUCCESSOR_LINE
@@ -408,7 +414,7 @@ def start_spawn(hook, kind, args):
             print(f'burst guard: {e}', file=sys.stderr)
             full = None
         return check_spawn(hook, kind, args.get('prompt'), args.get('description'), full,
-                           args.get('run_in_background', True),  # only an explicit False is the foreground
+                           args.get('run_in_background'),  # absent is None: only a true value is refused
                            args.get('model'))
 
 
