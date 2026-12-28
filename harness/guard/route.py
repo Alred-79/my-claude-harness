@@ -14,7 +14,8 @@
    At most ORCHESTRATORS_AT_ONCE `orchestrator` subagents, and MAIN_AGENTS_AT_ONCE agents that main chats started
    themselves (orchestrators included), run at once across all chats, "Retry:" included. A
    save takes no slot. A started one keeps its slot past RUN_TTL while its transcript or a child's
-   still changes within RUN_TTL.
+   still changes within RUN_TTL. An interrupted one (TaskStop) and everything under it stop counting at once: no hook
+   fires for that, so the end of its transcript is read (live()).
    Only the main chat starts an orchestrator. One near its limit ends on a block that opens `HANDOFF: <plan path>`, and
    the main chat starts the next one from it, so a chain is one running agent and one slot.
    burst.py's limits across all chats are applied here too, so that only a call that may start is recorded.
@@ -43,7 +44,7 @@
 
 Running children are tracked per session. An allowed Agent call is recorded; SubagentStart binds it to the
 child's agent_id (the oldest unbound call of that type, since no hook field names a child's parent) and
-SubagentStop marks it done. A call that never starts (auto mode or the user denied it) does not block the same call sent
+SubagentStop marks it done. A resumed agent starts again under its old id and gets its own record back. A call that never starts (auto mode or the user denied it) does not block the same call sent
 again, but it keeps its slot until START_GRACE, so denials gain no extra agents. A child whose
 SubagentStop never arrives stops counting after RUN_TTL. Nesting depth is left to Claude Code: three layers
 below the main conversation by default (CLAUDE_CODE_MAX_SUBAGENT_SPAWN_DEPTH changes it).
@@ -58,6 +59,9 @@ DUPLICATE_WINDOW = 600  # seconds a running identical spawn counts as a duplicat
 START_GRACE = 300  # seconds an allowed spawn counts as running before its SubagentStart arrives
 RUN_TTL = 3600  # seconds a started child counts as running if its SubagentStop never arrives
 KEEP = 2 * RUN_TTL  # seconds its record is kept, past burst.LONG so that a long run can still be reported
+ENDED = 200  # records of ended agents a chat's log keeps, for the ones that are resumed
+INTERRUPTED = '[Request interrupted by user'  # how the last row of a stopped agent's transcript starts
+TAIL = 65536  # bytes read from the end of a transcript to find that row
 
 # Tools the main conversation keeps: delegating, steering, asking, skills (so /save runs) and plan mode.
 CHANGES = {'Write', 'Edit', 'NotebookEdit', 'Bash'}
@@ -127,13 +131,21 @@ class SpawnLog:
             with open(self.path) as f:
                 self.data = json.load(f)
         except (OSError, ValueError):
+            self.data = {}
+        if not (isinstance(self.data, dict) and isinstance(self.data.get('spawns'), list)
+                and isinstance(self.data.get('counts'), dict)):
             self.data = {'spawns': [], 'counts': {}}
         return self
 
     def __exit__(self, *exc):
         now = paused_since() or time.time()   # while paused, a held agent does not age out
-        spawns = self.data['spawns']
-        self.data['spawns'] = [s for s in spawns if not s.get('stopped') and (now - s['t'] < KEEP or busy_on(s, spawns, now))]
+        spawns, kept, ended = self.data['spawns'], [], self.data.get('ended') or []
+        for s in spawns:
+            if not s.get('stopped') and (now - s['t'] < KEEP or busy_on(s, spawns, now)):
+                kept.append(s)
+            elif s.get('child'):
+                ended.append(dict(s, prompt=''))   # child_event gives it back if this agent is resumed
+        self.data.update(spawns=kept, ended=ended[-ENDED:])
         with open(self.path + '.tmp', 'w') as f:
             json.dump(self.data, f)
         os.replace(self.path + '.tmp', self.path)
@@ -196,6 +208,43 @@ def typed_pause(command):
 
 def running(s, now):
     return not s.get('stopped') and now - s['t'] < (RUN_TTL if s.get('child') else START_GRACE)
+
+
+def interrupted(s):
+    """Whether a started agent was stopped (TaskStop, Esc), for which no SubagentStop arrives: the last user or assistant
+    row of its transcript is the interrupt marker, written after its last resume. When that cannot be told, it was not."""
+    log = s.get('log')
+    if not (s.get('child') and isinstance(log, str) and log):
+        return False
+    try:
+        with open(log, 'rb') as f:
+            start = max(0, f.seek(0, os.SEEK_END) - TAIL)
+            f.seek(start)
+            lines = f.read().split(b'\n')
+            written = os.fstat(f.fileno()).st_mtime
+        if written <= s.get('woke', 0):   # resumed, and the message that woke it is not written yet
+            return False
+        for line in reversed(lines[1:] if start else lines):   # the first may be cut off
+            if not line.strip():
+                continue
+            row = json.loads(line)
+            if row.get('type') in ('user', 'assistant'):
+                content = row['message']['content']
+                return (row['type'] == 'user' and isinstance(content, list) and bool(content)
+                        and all(c.get('type') == 'text' for c in content) and content[0]['text'].startswith(INTERRUPTED))
+    except Exception:
+        pass
+    return False
+
+
+def live(spawns):
+    """The spawn records without the interrupted agents and everything under them, spawns still waiting to start too."""
+    spawns = [s for s in spawns if isinstance(s, dict)]
+    gone, found = {s['child'] for s in spawns if interrupted(s)}, True
+    while found:
+        found = {s['child'] for s in spawns if s.get('child') and s.get('parent') in gone} - gone
+        gone |= found
+    return [s for s in spawns if s.get('child') not in gone and s.get('parent') not in gone]
 
 
 def busy_on(s, spawns, now):
@@ -261,7 +310,7 @@ def main_agents(log, now):
     start_spawn's lock for all chats. Another chat's log that cannot be read or parsed counts none (fails open, like
     SpawnLog's own read), and one not written within IDLE_LOG is skipped unread. A long orchestrator can run past RUN_TTL
     with no spawn event, so the log's age alone does not end it."""
-    found = [s for s in log.data['spawns'] if is_main_agent(s, now, log.data['spawns'])]
+    found = [s for s in live(log.data['spawns']) if is_main_agent(s, now, log.data['spawns'])]
     try:
         files = os.listdir(STATE)
     except OSError:
@@ -276,7 +325,7 @@ def main_agents(log, now):
             with open(path) as f:
                 spawns = json.load(f).get('spawns')
             if isinstance(spawns, list):
-                found += [s for s in spawns if is_main_agent(s, now, spawns)]
+                found += [s for s in live(spawns) if is_main_agent(s, now, spawns)]
         except Exception:
             continue
     return found
@@ -296,7 +345,7 @@ def check_spawn(hook, kind, prompt, description='', full=None):
     if kind == 'orchestrator' and tier != 'main':
         return NESTED_ORCHESTRATOR
     with SpawnLog(session) as log:
-        mine = [s for s in log.data['spawns'] if s['parent'] == parent and running(s, now)]
+        mine = [s for s in live(log.data['spawns']) if s['parent'] == parent and running(s, now)]
         if tier == 'orchestrator':
             left = ORCHESTRATOR_SPAWNS - log.data['counts'].get(parent, 0)
             if left <= 0:
@@ -375,28 +424,44 @@ def send_back(kind, args):
 
 
 def child_event(hook):
-    """SubagentStart binds a child to the oldest waiting spawn of its type; SubagentStop marks it done."""
+    """SubagentStart binds a child to the oldest waiting spawn of its type; SubagentStop marks it done. An agent that is
+    resumed starts again under the same id: it gets its own record back, counted from now, and takes no waiting spawn.
+    Returns the record a new child was bound to, or None."""
     session, child = hook.get('session_id'), hook.get('agent_id')
     if not session or not child:
-        return
-    now = time.time()
+        return None
+    now, bound = time.time(), None
     with SpawnLog(session) as log:
+        spawns = log.data['spawns']
         if hook['hook_event_name'] == 'SubagentStart':
-            waiting = [s for s in log.data['spawns']
-                       if not s.get('child') and agent_type(s['type']) == agent_type(hook.get('agent_type'))
-                       and running(s, now)]
-            if waiting:
-                bound = min(waiting, key=lambda s: s['t'])
-                bound['child'] = child
-                try:
-                    import handoff
-                    bound['log'] = handoff.own_transcript(hook)  # its stat keeps a long orchestrator's slot
-                except Exception:
-                    pass
+            ended = log.data.get('ended') or []
+            known = next((s for s in spawns + ended[::-1] if s.get('child') == child), None)
+            if known:
+                if known not in spawns:
+                    log.data['ended'] = [s for s in ended if s.get('child') != child]
+                    known.pop('stopped', None)
+                    spawns.append(known)
+                known.update(t=now, woke=now)
+            else:
+                waiting = [s for s in spawns
+                           if not s.get('child') and agent_type(s['type']) == agent_type(hook.get('agent_type'))
+                           and running(s, now)]
+                if waiting:
+                    alive = [id(s) for s in live(spawns)]   # a spawn of a stopped agent most likely never starts
+                    bound = min(waiting, key=lambda s: (id(s) not in alive, s['t']))
+                    bound['child'] = child
+            try:
+                import handoff
+                record = known or bound
+                if record:
+                    record['log'] = handoff.own_transcript(hook) or record.get('log')  # it keeps a long orchestrator's slot
+            except Exception:
+                pass
         else:
             for s in log.data['spawns']:
                 if s.get('child') == child:
                     s['stopped'] = now
+    return bound
 
 
 def config_dir():

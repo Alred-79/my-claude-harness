@@ -1292,6 +1292,180 @@ class Spawns(unittest.TestCase):
         with unittest.mock.patch('time.time', return_value=time.time() + route.RUN_TTL + 1):
             self.assertFalse(self.denied(self.orchestrator(sid=self.sid + 'c')))
 
+    STOPPED = {'type': 'user', 'message': {'role': 'user', 'content': [
+        {'type': 'text', 'text': '[Request interrupted by user for tool use]'}]}}   # the last row TaskStop leaves
+    CALL = {'type': 'assistant', 'message': {'role': 'assistant', 'content': [{'type': 'tool_use', 'name': 'Agent'}]}}
+    WOKEN = {'type': 'user', 'message': {'role': 'user', 'content': 'Carry on.'}}
+
+    def says(self, path, *rows):
+        """Rows added to an agent's transcript, as Claude Code writes them."""
+        with open(path, 'a') as f:
+            f.write(''.join(json.dumps(r) + '\n' for r in rows))
+
+    def record(self, sid=None):
+        with open(os.path.join(route.STATE, f'spawns-{sid or self.sid}.json')) as f:
+            return json.load(f)
+
+    def children(self, sid=None):
+        """The child of each spawn in the log, None for one that waits for its start."""
+        return [s.get('child') for s in self.record(sid)['spawns']]
+
+    def head_with_workers(self, sid=None):
+        """A started orchestrator o0 with a started worker w0, w0's own worker x0 and a spawn that waits. Returns o0's transcript."""
+        sid = sid or self.sid
+        self.assertIsNone(self.orchestrator(sid=sid))
+        path = self.started('o0', sid)
+        self.says(path, self.WOKEN, self.CALL)
+        self.assertIsNone(self.spawn(parent='o0', parent_type='orchestrator', sid=sid))
+        self.started('w0', sid, 'worker-sonnet')
+        self.assertIsNone(self.spawn('Explore', parent='w0', parent_type='worker-sonnet', sid=sid))
+        self.started('x0', sid, 'Explore')
+        self.assertIsNone(self.spawn(parent='o0', parent_type='orchestrator', sid=sid))
+        return path
+
+    def test_a_stopped_head_frees_its_slot_and_everything_under_it(self):
+        path = self.head_with_workers(self.sid + 'a')
+        for _ in range(route.ORCHESTRATORS_AT_ONCE - 1):
+            self.assertIsNone(self.orchestrator(sid=self.sid + 'b'))
+        self.assertEqual(len(burst.subagents()), 9)
+        self.assertEqual(len(burst.subagents(route.KEEP)), 3)   # the started ones
+        self.assertTrue(self.denied(self.orchestrator(sid=self.sid + 'c')))
+        self.says(path, self.STOPPED)
+        self.assertEqual(len(burst.subagents()), 5)
+        self.assertEqual(burst.subagents(route.KEEP), [])
+        self.assertFalse(self.denied(self.orchestrator(sid=self.sid + 'c')))
+        self.assertTrue(self.denied(self.orchestrator(sid=self.sid + 'a')))   # one slot, in its own chat too
+
+    def test_any_stopped_main_agent_frees_its_slot(self):
+        for _ in range(route.MAIN_AGENTS_AT_ONCE):
+            self.assertIsNone(self.spawn())
+        path = self.started('c0', self.sid, 'worker-sonnet')
+        self.assertTrue(self.denied(self.spawn()))
+        self.says(path, self.WOKEN, self.STOPPED)
+        self.assertFalse(self.denied(self.spawn()))
+        self.assertTrue(self.denied(self.spawn()))
+
+    def test_a_stopped_worker_frees_its_parents_slot_and_its_brief_may_be_sent_again(self):
+        brief = 'Fix the failing test in src/app.py.'
+        for prompt in (brief, 'Another part.'):
+            self.assertIsNone(self.spawn(prompt=prompt, parent='w1', parent_type='engineering-worker'))
+        path = self.started('c0', self.sid, 'worker-sonnet')
+        self.assertIn('Already delegated', self.reason(self.spawn(prompt=brief, parent='w1', parent_type='engineering-worker')))
+        self.says(path, self.STOPPED)
+        self.assertIsNone(self.spawn(prompt=brief, parent='w1', parent_type='engineering-worker'))
+
+    def test_a_head_waiting_on_a_child_still_counts(self):
+        self.head_with_workers()
+        self.assertEqual(len(burst.subagents()), 4)
+        self.assertEqual({s['child'] for s in burst.subagents(route.KEEP)}, {'o0', 'w0', 'x0'})
+        for _ in range(route.ORCHESTRATORS_AT_ONCE - 1):
+            self.assertIsNone(self.orchestrator())
+        self.assertTrue(self.denied(self.orchestrator()))
+
+    def test_an_agent_whose_stop_cannot_be_read_still_counts(self):
+        quoted = {'type': 'user', 'message': {'content': [
+            {'type': 'tool_result', 'content': [{'type': 'text', 'text': '[Request interrupted by user]'}]}]}}
+        typed = {'type': 'user', 'message': {'content': '[Request interrupted by user] is the text to look for.'}}
+        long = {'type': 'assistant', 'message': {'content': [{'type': 'text', 'text': 'x' * 200_000}]}}
+        self.assertIsNone(self.spawn())
+        path = self.started('c0', self.sid, 'worker-sonnet')
+        for name, rows in (('quoted', [quoted]), ('typed', [typed]), ('longer than the tail', [self.STOPPED, long]),
+                           ('resumed', [self.STOPPED, self.WOKEN]), ('no rows', []), ('not a row', [self.STOPPED, [1]]),
+                           ('odd message', [self.STOPPED, {'type': 'user', 'message': 'x'}])):
+            open(path, 'w').close()
+            self.says(path, *rows)
+            self.assertEqual(len(burst.subagents()), 1, name)
+        with open(path, 'w') as f:
+            f.write(json.dumps(self.STOPPED) + '\n{"type": "user", "mess')   # a row still being written
+        self.assertEqual(len(burst.subagents()), 1)
+        os.remove(path)
+        self.assertEqual(len(burst.subagents()), 1)
+        os.mkdir(path)   # there, but no file
+        self.assertEqual(len(burst.subagents()), 1)
+
+    def test_a_stop_is_seen_behind_a_long_transcript_and_later_rows_of_other_types(self):
+        self.assertIsNone(self.spawn())
+        path = self.started('c0', self.sid, 'worker-sonnet')
+        self.says(path, {'type': 'assistant', 'message': {'content': 'x' * 200_000}}, self.STOPPED, {'type': 'system'})
+        self.assertEqual(burst.subagents(), [])
+
+    def test_a_resume_after_a_stop_counts_again_and_binds_no_waiting_spawn(self):
+        path = self.head_with_workers()
+        self.says(path, self.STOPPED)
+        os.utime(path, (time.time() - 5, time.time() - 5))
+        self.assertIsNone(self.orchestrator())   # waits for its own start
+        self.assertEqual(len(burst.subagents()), 1)
+        self.started('o0', self.sid)   # the message that woke it is not in its transcript yet
+        self.assertEqual(self.children(), ['o0', 'w0', 'x0', None, None])
+        self.assertEqual(len(burst.subagents()), 5)
+        self.says(path, self.WOKEN)
+        self.assertEqual(len(burst.subagents()), 5)
+        self.started('o1', self.sid)
+        self.assertEqual(self.children(), ['o0', 'w0', 'x0', None, 'o1'])
+        self.says(path, self.STOPPED)   # stopped once more
+        self.assertEqual([s.get('child') for s in burst.subagents()], ['o1'])
+
+    def test_a_resumed_agent_counts_from_its_resume(self):
+        self.assertIsNone(self.orchestrator())
+        self.started('o0', self.sid)
+        later = time.time() + route.RUN_TTL + 60
+        with unittest.mock.patch('time.time', return_value=later):
+            self.started('o0', self.sid)
+            os.utime(os.path.join(route.STATE, f'spawns-{self.sid}.json'), (later, later))   # written at that time
+            self.assertEqual(len(burst.subagents()), 1)
+
+    def test_a_resume_after_a_normal_finish_gets_its_own_record_back(self):
+        self.assertIsNone(self.spawn('orchestrator', prompt='The first brief.', description='Build the form'))
+        self.started('o0', self.sid)
+        self.event('SubagentStop', 'o0', 'orchestrator')
+        self.assertEqual(burst.subagents(), [])
+        self.assertIsNone(self.spawn('orchestrator', prompt='The second brief.', description='Fix the page'))
+        self.started('o0', self.sid)
+        found = {s.get('child'): s for s in burst.subagents()}
+        self.assertEqual({c: s['desc'] for c, s in found.items()}, {'o0': 'Build the form', None: 'Fix the page'})
+        self.assertEqual(found['o0']['parent'], 'main')
+        for _ in range(route.ORCHESTRATORS_AT_ONCE - 2):
+            self.assertIsNone(self.orchestrator())
+        self.assertTrue(self.denied(self.orchestrator()))
+        self.event('SubagentStop', 'o0', 'orchestrator')
+        self.assertFalse(self.denied(self.orchestrator()))
+
+    def test_the_log_keeps_the_last_two_hundred_ended_agents_without_their_briefs(self):
+        for i in range(205):
+            self.assertIsNone(self.spawn(prompt=f'brief {i}'))
+            self.event('SubagentStart', f'c{i}')
+            self.event('SubagentStop', f'c{i}')
+        ended = self.record()['ended']
+        self.assertEqual([s['child'] for s in ended], [f'c{i}' for i in range(5, 205)])
+        self.assertEqual({s['prompt'] for s in ended}, {''})
+        self.assertEqual(self.record()['spawns'], [])
+
+    def test_a_new_agent_does_not_take_the_waiting_spawn_of_a_stopped_head(self):
+        path = self.head_with_workers()   # its last spawn waits, and never starts
+        self.says(path, self.STOPPED)
+        self.assertIsNone(self.spawn(description='Look up the port'))
+        self.started('c1', self.sid, 'worker-sonnet')
+        self.assertEqual([(s['child'], s['parent']) for s in burst.subagents()], [('c1', 'main')])
+
+    def test_a_log_that_is_no_object_lifts_no_limit(self):
+        for text in ('[1, 2]', '{"spawns": 5}', '{"spawns": [{"t": "soon", "parent": "main"}]}', '7'):
+            own_state(self)
+            with open(os.path.join(route.STATE, 'spawns-odd.json'), 'w') as f:
+                f.write(text)
+            for w in range(burst.AT_ONCE):
+                self.assertIsNone(self.spawn(parent=f'w{w}', parent_type='worker-sonnet'))
+            self.assertTrue(self.denied(self.spawn(parent='w99', parent_type='worker-sonnet')), text)
+
+    def test_a_chat_whose_own_log_is_no_object_is_still_limited(self):
+        for text in ('[1, 2]', '{"spawns": 5}', '{"spawns": []}'):
+            own_state(self)
+            with open(os.path.join(route.STATE, f'spawns-{self.sid}.json'), 'w') as f:
+                f.write(text)
+            for _ in range(route.MAIN_AGENTS_AT_ONCE):
+                self.assertIsNone(self.spawn())
+            self.assertTrue(self.denied(self.spawn()), text)
+
+
 class OrchestratorHandoff(unittest.TestCase):
     """Only the main chat starts an orchestrator. One near its limit ends on a HANDOFF and main starts the next."""
     setUp, spawn, event, denied, reason = Spawns.setUp, Spawns.spawn, Spawns.event, Spawns.denied, Spawns.reason
