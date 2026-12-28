@@ -1773,6 +1773,128 @@ class AutosaveQueue(ProjectCase):
             self.assertIn(said, autosave.NOW)
 
 
+class Compactions(ProjectCase):
+    """One chat compacted several times, through the real entry points: each hook a process with JSON on stdin, each save
+    command a process. Only the model's part (the summary, the worker's edits) is written by the test."""
+    ROUNDS = [('Use Redis for jobs. Why: speed. Not: cron.', 'Postgres against SQLite for the queue'),
+              ('Ship every Friday. Why: a steady pace.', 'The daily report against the weekly one'),
+              ('Log in with a passkey. Why: no passwords.', 'A free plan against a paid only launch'),
+              ('Keep logs for 30 days. Why: disk space.', 'One region against two')]
+
+    def setUp(self):
+        super().setUp()
+        self.repo()
+        self.notes()
+
+    def fire(self, script, event, *args, **hook):
+        """What Claude Code would add from this hook: its text, or None."""
+        r = subprocess.run([sys.executable, os.path.join(HERE, script), *args], capture_output=True, text=True, input=json.dumps(dict(
+            hook_event_name=event, session_id='S1', transcript_path=self.transcript, cwd=self.root, **hook)))
+        self.assertEqual((r.returncode, r.stderr), (0, ''))
+        if event == 'PreCompact' or not r.stdout:
+            return r.stdout or None
+        out = json.loads(r.stdout)
+        return out.get('reason') or out['hookSpecificOutput']['additionalContext']
+
+    def reply(self, tokens):
+        self.entry(type='assistant', message={'model': 'claude-x', 'content': [], 'usage': {'input_tokens': tokens}})
+
+    def compacted(self, *unsaved):
+        """An automatic compaction whose summary lists `unsaved`. Returns what the chat is told after it."""
+        self.assertIn("'Agreed but not saved'", self.fire('project.py', 'PreCompact', trigger='auto'))
+        self.entry(type='system', subtype='compact_boundary')
+        self.entry(type='user', isCompactSummary=True, message={'content': 'Agreed but not saved\n' + '\n'.join(unsaved)})
+        return self.fire('project.py', 'SessionStart', source='compact')
+
+    def record(self, line, headline='Record it'):
+        """The `Save:` worker's record of one decision."""
+        at = self.draft('docs/PROJECT.md', '--record')
+        self.edit(at, 'docs/PROJECT.md', lambda t: t.replace('\n\n## Later', f'\n- {line}\n\n## Later'))
+        return self.cli('--record', self.root, headline)
+
+    def decisions(self):
+        return re.findall(r'(?m)^- .*', self.read('docs/PROJECT.md').partition('## Later')[0])
+
+    def queued(self):
+        return self.cli('--asks', self.root)[1].splitlines()
+
+    def test_each_compaction_asks_for_the_record_and_loses_nothing(self):
+        lines, waits = self.decisions(), []
+        for n, (choice, clash) in enumerate(self.ROUNDS, 1):
+            with self.subTest(compaction=n):
+                self.type(choice)
+                self.reply(200_000)
+                self.assertIsNone(self.fire('autosave.py', 'PostToolUse'))
+                self.reply(360_000)  # the reminder is due again, once in a turn and at each prompt
+                self.assertIn(autosave.NOW, self.fire('autosave.py', 'PostToolUse'))
+                self.assertIsNone(self.fire('autosave.py', 'Stop'))
+                self.assertIn(autosave.NOW, self.fire('autosave.py', 'UserPromptSubmit', prompt='go on'))
+                told = self.compacted(choice, clash)
+                self.assertIn("If the summary lists anything under 'Agreed but not saved', save it before going on.", told)
+                for line in lines:  # the notes loaded again hold all that was recorded before
+                    self.assertIn(line, told)
+                self.assertEqual('in the save queue' in told, bool(waits))
+                code, out = self.record(f'{choice} (you, 2026-12-28)', f'Record {n}')
+                self.assertEqual(code, 0, out)
+                lines.append(f'- {choice} (you, 2026-12-28)')
+                waits.append(f'{n}. Clash: {clash}.')
+                for _ in range(2):  # a later summary carries it again
+                    self.assertEqual(self.cli('--ask', self.root, 'clash', clash), (0, f'Queued {n}: Clash: {clash}\n'))
+                self.assertEqual((self.decisions(), self.queued()), (lines, waits))
+                self.reply(40_000)
+                self.assertNotIn(autosave.NOW, self.fire('autosave.py', 'UserPromptSubmit', prompt='go on') or '')
+                self.assertNotIn('autosave-S1.json', os.listdir(self.state))  # the reminder starts over
+                logs = [self.read(f'docs/work/save-log/{f}') for f in os.listdir(os.path.join(self.root, 'docs/work/save-log'))]
+                self.assertEqual(len(logs), n)
+                log, = (t for t in logs if f': Record {n}\n' in t)
+                self.assertIn(f'\n+{lines[-1]}\n', log)
+                self.assertRegex(log, r'\nApplied .* \(' + self.git('log', '-n1', '--format=%h').strip() + r'\)\n$')
+        self.assertEqual(self.git('log', '--format=%s').splitlines()[:4], ['Record 4', 'Record 3', 'Record 2', 'Record 1'])
+
+    def test_an_item_carried_again_is_not_recorded_twice(self):
+        self.assertEqual(self.record('Use C++ for the parser. Why: speed. (you, 2026-12-26)')[0], 0)
+        before = self.decisions()
+        for again in ('Use C++ for the parser. Why: speed. (you, 2026-12-26)', 'use  C++ for the **parser**, why: Speed (you, 2026-12-28)'):
+            with self.subTest(again=again):
+                self.compacted(again)
+                code, out = self.record(again)
+                self.assertEqual(code, 1, out)
+                self.assertIn('docs/PROJECT.md: already recorded, so take this second copy out and ask nothing: ', out)
+                self.assertEqual(self.decisions(), before)
+                self.assertEqual(self.cli('--discard', self.root)[0], 0)
+        self.assertEqual(self.record('Use C for the parser. Why: speed. (you, 2026-12-28)')[0], 0)  # a sign can be the difference
+
+    def test_an_item_carried_again_is_not_queued_twice(self):
+        self.cli('--ask', self.root, 'clash', 'C++ against Rust, for the parser')
+        for again in ('C++ against Rust, for the parser', 'c++  against rust for the Parser.'):
+            self.compacted(again)
+            self.assertEqual(self.cli('--ask', self.root, 'clash', again), (0, 'Queued 1: Clash: C++ against Rust, for the parser\n'))
+        self.cli('--ask', self.root, 'clash', 'C against Rust, for the parser')
+        self.assertEqual(self.queued(), ['1. Clash: C++ against Rust, for the parser.', '2. Clash: C against Rust, for the parser.'])
+
+    def test_a_paraphrase_is_taken_as_new(self):
+        """Known limit: only the worker, which reads the notes first, can tell that these say the same."""
+        for line in ('Use Redis for jobs. Why: speed. (you, 2026-12-26)', 'Jobs run on Redis as it is fast. (you, 2026-12-28)'):
+            self.compacted(line)
+            self.assertEqual(self.record(line)[0], 0)
+        self.assertEqual(len(self.decisions()), 4)
+
+    def test_a_record_refused_after_one_compaction_does_not_stop_the_next(self):
+        self.compacted('Use Postgres')
+        at = self.draft('docs/PROJECT.md', '--record')
+        self.edit(at, 'docs/PROJECT.md', lambda t: t.replace('Use SQLite', 'Use Postgres'))
+        code, out = self.cli('--record', self.root, 'Reversal')
+        self.assertEqual(code, 1)
+        self.assertIn('Use SQLite', self.read('docs/PROJECT.md'))
+        self.compacted('Ship every Friday')
+        at = self.draft('docs/PROJECT.md', '--record')  # the draft left open, with its edit
+        self.edit(at, 'docs/PROJECT.md', lambda t: t.replace('Use Postgres', 'Use SQLite').replace(
+            '\n\n## Later', '\n- Ship every Friday. (you, 2026-12-28)\n\n## Later'))
+        self.assertEqual(self.cli('--record', self.root, 'Friday')[0], 0)
+        self.assertEqual(len(self.decisions()), 3)
+        self.assertIn('Use SQLite', self.read('docs/PROJECT.md'))
+
+
 class HandsOffSave(ProjectCase):
     """What the save hooks tell a chat under hands off: a waiting list or queue item is named in the wrap-up, never asked about."""
     ASKS = re.compile(r'(?i)show it again|and ask, as|mention it once|only mention it|ask the user|still waits for the user')

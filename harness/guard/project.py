@@ -25,11 +25,12 @@ Commands for the save worker. ROOT is any folder in the project, or the draft fo
                               in any character but runs of spaces, a link definition changed beside one, or a line there that
                               scan() is not sure of; and if a spec is taken out, an Agreed spec goes back to Draft
                               or its requirements change, an invariant ADR changes, or the draft has a list.md or was this
-                              chat's /save list. It never tidies docs/work/removed/.
+                              chat's /save list. A list item already there, by case, spacing and punctuation, is refused too. It never tidies docs/work/removed/.
                               Notes or a headline that hold what looks like a secret are refused too (invariants.py)
                               An `assumed` line retagged, reworded or moved so it reads as the user's or as recorded is held
   --ask ROOT KIND TEXT [--rec TEXT]  queues what needs the user for /save: KIND is clash, reversal, assumed or shrink.
-                              Paraphrase only: a quote is refused. Prints `Queued <id>: <Kind>: <text>`
+                              Paraphrase only: a quote is refused. One that waits already is not queued again, by case,
+                              spacing and punctuation. Prints `Queued <id>: <Kind>: <text>`
   --asks ROOT [--drop ID,...] the queue, one numbered line per item; --drop closes items the user turned down
   --progress ROOT SPEC TEXT   sets an Agreed spec's line under Progress in docs/STATE.md; it does not commit
   --trust ROOT                records the project, once the user says the notes in it are theirs
@@ -719,14 +720,14 @@ def ask(start, kind, text, rec=None):
     root = queue_root(start)
     with locked():
         q = queue(root)
-        same = next((i for i in q['items'] if i['kind'] == kind and i['text'] == text), None)
+        same = next((i for i in q['items'] if i['kind'] == kind and same_text(i['text']) == same_text(text)), None)
         if not same:
             same = {'id': q['next'], 'kind': kind, 'text': text, 'rec': rec or None, 'made': time.time(),
                     'session': os.environ.get('CLAUDE_CODE_SESSION_ID', '')}
             q['items'].append(same)
             q['next'] += 1
             keep_queue(root, q)
-    return f'Queued {same["id"]}: {kind.capitalize()}: {text}'
+    return f'Queued {same["id"]}: {kind.capitalize()}: {same["text"]}'
 
 
 def shown_item(i):
@@ -889,6 +890,14 @@ def check(root, texts, bases):
 def words(text):
     """The words alone, so that markdown and wrapping do not count as a difference."""
     return ' '.join(re.findall(r'[^\W_]+', unicodedata.normalize('NFC', html.unescape(text)).casefold()))
+
+
+def same_text(text):
+    """The text less case, spacing, emphasis and the punctuation around words. Unlike words() it keeps a sign that is part
+    of one, so C++ is not C and .env is not env."""
+    text = re.sub(r'(?<=\w)[-\u2010-\u2015](?=\w)', ' ', unicodedata.normalize('NFC', html.unescape(text)).casefold())
+    found = (w.lstrip('*`\'"([').rstrip('*`\'")].,;:!?') for w in text.split())
+    return ' '.join(w for w in found if w.strip('-\u2010\u2011\u2012\u2013\u2014\u2015'))
 
 
 def last_tag(line):
@@ -1174,6 +1183,19 @@ def changes(root, files, was):
     moved = moved_in(files)
     return [(name, d) for name, f in files.items() if name != 'docs/STATE.md'
             for d in dict.fromkeys(items(f['base']) + items(was[name])) if bare(d) not in now[name] | moved]
+
+
+def repeated(files):
+    """A problem for each list item --record would add under headings that hold it already, but for its tag and what
+    same_text() leaves out: a later compaction's summary can carry an item that was recorded after an earlier one."""
+    found = []
+    for name, f in files.items():
+        old, new = ([((e.heads, same_text(untagged(plain_text(e.raw)))), e) for e in entries(text) if ITEM.match(e.raw)]
+                    for text in (f['base'], f['new']))
+        had, now = collections.Counter(k for k, _ in old), collections.Counter(k for k, _ in new)
+        twice = {k: e for k, e in new if now[k] > max(1, had[k])}
+        found += [f'{name}: already recorded, so take this second copy out and ask nothing: {cut(plain_text(e.raw))}' for e in twice.values()]
+    return found
 
 
 def cut(line, at=CUT):
@@ -1877,6 +1899,7 @@ def ready(start, headline, closes=(), record=False):
         notes = other_notes(root, rec)
         inv, top = invariant_changes(files, was), max(map(int, numbers), default=0)
         if record:  # no list, so nothing is owed one; a new line or a spec made Agreed goes through
+            problems += repeated(files)
             held = inv + record_holds(files, was, notes) + spec_changes(files, was)
             if held or problems:
                 return 1, ['Needs the user: nothing was recorded. Each of these needs a list the user sees (/save), or the '
