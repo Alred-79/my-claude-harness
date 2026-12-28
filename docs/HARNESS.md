@@ -313,6 +313,7 @@ It has no setting to turn it off. It is a safety net, not a sandbox. A push hidd
 - A relative write after `cd` to a variable folder is placed in the wrong folder. A later `cd` and commit in the same command can miss it.
 - In-place `sed` or `perl` and `git --output` writes before a commit are missed by the secret scan.
 - A command name built from a variable has a shorter list of risky words, so `$X install`, `$X run` and `$X start` pass.
+- Other spellings of a forced flag or command pass, such as `prisma db push --accept-data-loss=true`, `drizzle-kit push:pg --force` and `npx @aws-amplify/cli push`.
 
 ### pushguard.py
 
@@ -338,6 +339,8 @@ It has no setting to turn it off. It is a safety net, not a sandbox. A push hidd
 - Small fix: queue items and `--asks` output have no cap (r1 P2-9).
 - Small fix: the superseded warning misses ADR links written docs/decisions/ or ../decisions/ (reversed_without_adr_line).
 - Save warnings miss a file name the save itself leaves dead, since note_warnings runs before the move.
+- An assumed choice that is moved and reworded in the same save, so that it shares half or fewer of its telling words with the old line, can be recorded as a decision without a hold.
+- Dropping or rewording an assumed line and adding an unrelated decision under the same heading is held, since code can't tell the two apart. The message then names the wrong line. Save it through `/save`.
 
 ### route.py
 
