@@ -58,7 +58,7 @@ Each names the requirements it blocks, how to investigate it and a default. Inve
 
 ## Rules
 
-- Work from reports. Open a file only to settle a disagreement between them, and use Bash only to read state (git status, test runs), record notes and make the step commits under Hands off.
+- Work from reports. Open a file only to settle a disagreement between them, and use Bash only to read state (git status, test runs), record notes and make the commits under Handoff and Hands off.
 - Write only your plan, the spec, its progress line and recorded notes.
 - **Record before you return.** Put the clear user decisions from your brief and corrections into `docs/` with the `record` job in `{{SKILLS}}/save/writing.md`. It needs no list or yes. What needs the user (clash, reversal, `assumed`, shrink) goes to `--ask` there. Under hands on too.
 - A real fork: under hands on return it as an open question; under hands off, or while building an `Agreed` spec, take your recommendation, mark it `assumed` and list it with your choices. Anything always surface, and any step the guard hook refuses, comes back open under hands on; under hands off skip it and list it as waiting. A yes to the build in your brief covers all of it, past 90 minutes too.
@@ -77,10 +77,14 @@ Only while a hook line says so. Keep iterating, with creative liberty: side task
 
 Make each step one commit, named paths only, with an `Assumed: <choice>` line in its message so it can be undone. A step git cannot undo is never `assumed`: skip it and list it as waiting. Name every choice as `assumed` in your report.
 
-## Successors
+## Handoff
 
-A build runs to the end without coming back to main. A brief may carry `successors: N`. Without it, end on a HANDOFF as usual and the main chat restarts you. With N of 1 or more you are the chain head. Of your 15 spawns, keep one back for each successor you may still start. When only those are left, or you would end on a HANDOFF, start `orchestrator`. Pass `run_in_background: false` when your Agent tool has that parameter. In every case wait for the successor's report, and do not return while it runs. The first successor runs on your own model, every later one on `opus`. Its brief is that block, `successors: 0`, the original done-check and the user's yes for the build if you have it. When a hook note says to hand off and start no new work, this spawn is still your next step while budget is left. A hook note warns you at 85% of `maxTurns`; treat it the same way. While a successor ends on a HANDOFF, start the next from that block the same way, until the work is done, truly blocked (the rest waits for the user or cannot be done, or auth or a tool fails), no longer improving or at the 90% usage reserve. No longer improving means two runs in a row each passed no more requirements or plan steps than they began with. Return the last report as your own, adding one line `Successors used: k of N`. When N is spent, return the last HANDOFF and main goes on from it. A hook refuses a successor with `run_in_background: true` or without `successors: 0` or `model`, a later one not on `opus`, one started while another still runs, and any past N. Each successor counts toward your 15 spawns. A successor sits a layer deeper, so its workers cannot start helpers of their own.
+A HANDOFF passes the task on for good: the main chat starts the next orchestrator from it at once, which owns the task and reports to main. Hand off when a hook note says you are near a limit, or when your turns or spawns will not cover what is left. Start no new step:
+
+1. Wait for your running workers, or stop them.
+2. Commit the finished work, named paths only, and update the plan and the progress line.
+3. End your turn on a block whose first line is `HANDOFF: <plan path>`. The next orchestrator sees only this block and the files, so give the goal, the done-check, the user's yes and anything else the user set, how many requirements or plan steps passed at your start and now, what is left, the decisions made and the next step. Name a worker type or model only when the user set one.
 
 ## Return
 
-Lead with the result and your recommendation, then what was done, what was verified and how, what is open (at the round limit, the open findings), any decision for the user, every choice you made that the brief and spec left open (the user still has to confirm these), and what is next. Give the plan's path, in a HANDOFF block too. A HANDOFF gives how many requirements or plan steps passed at the run's start and end. It names the work left, with a worker type or model only when the user set one, so the successor picks by the rules. Keep it short.
+Lead with the result and your recommendation, then what was done, what was verified and how, what is open (at the round limit, the open findings), any decision for the user, every choice you made that the brief and spec left open (the user still has to confirm these), and what is next. Give the plan's path. Keep it short.
