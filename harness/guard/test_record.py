@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Save as conflict management: --record, the queue of what needs the user (--ask, --asks), invariant ADRs."""
-import json, os, subprocess, sys, tempfile, unittest
+import json, os, re, subprocess, sys, tempfile, unittest
 from unittest import mock
 
 from tests import ProjectCase, project, autosave, wrapup, TMP, HERE
@@ -69,15 +69,17 @@ class Record(ProjectCase):
         self.assertIn('- Use Redis for jobs. Why: speed. (you, 2026-12-26)', self.read('docs/PROJECT.md'))
         self.assertEqual(self.git('status', '--porcelain', 'docs/PROJECT.md'), '')
 
-    def test_a_move_prose_and_state_are_recorded(self):
+    def test_prose_and_state_are_recorded_and_a_move_is_not(self):
         at = self.draft('docs/PROJECT.md', 'docs/STATE.md', 'docs/notes/storage.md')
         line = '- Use SQLite for storage. Why: one user. (2026-12-01)'
         self.edit(at, 'docs/PROJECT.md', lambda t: t.replace(line, '- Storage: [notes](notes/storage.md)')
                   .replace('## Decisions', '## Vision\nFor one user.\n\n## Decisions'))
         self.edit(at, 'docs/notes/storage.md', f'# Storage\n\n## Decisions\n{line}\n')
         self.edit(at, 'docs/STATE.md', lambda t: t + '- Next task.\n')
+        self.refused('docs/PROJECT.md: a recorded decision is moved out of its place', 'Use SQLite')
+        self.edit(at, 'docs/PROJECT.md', lambda t: t.replace('- Storage: [notes](notes/storage.md)', line))
+        self.edit(at, 'docs/notes/storage.md', '# Storage\n\nProse.\n')
         self.recorded_ok()
-        self.assertIn(line, self.read('docs/notes/storage.md'))
         self.assertIn('For one user.', self.read('docs/PROJECT.md'))
 
     def test_an_agreed_spec_and_a_new_adr_go_through(self):
@@ -192,10 +194,10 @@ class Record(ProjectCase):
                     self.edit(at, name, change)
                 self.refused('docs/PROJECT.md', 'Use SQLite for storage')
                 self.cli('--discard', self.root)
-        at = self.draft('docs/PROJECT.md', 'docs/specs/db.md')  # into a spec's Decisions stays recorded
+        at = self.draft('docs/PROJECT.md', 'docs/specs/db.md')  # into a spec's Decisions is a move too
         self.edit(at, 'docs/PROJECT.md', out)
         self.edit(at, 'docs/specs/db.md', f'# Db\n\nStatus: Draft\n\nWhy.\n\n## Decisions\n{line}\n')
-        self.recorded_ok()
+        self.refused('docs/PROJECT.md', 'Use SQLite for storage')
 
     def test_a_decision_moved_under_a_heading_that_only_starts_with_decision_is_refused(self):  # r3 F1, (h)
         line = '- Use SQLite for storage. Why: one user. (2026-12-01)'
@@ -235,7 +237,7 @@ class Record(ProjectCase):
         at = self.draft('docs/PROJECT.md', 'docs/notes/later.md')
         self.edit(at, 'docs/PROJECT.md', out)
         self.edit(at, 'docs/notes/later.md', f'# Later\n\n## Decisions\n{line}\n')
-        self.recorded_ok()
+        self.refused('docs/PROJECT.md', 'Use SQLite for storage')
 
     def test_a_heading_inside_code_or_a_comment_sets_no_place_and_every_heading_form_counts(self):  # r4 F1, F2
         line = '- Use SQLite for storage. Why: one user. (2026-12-01)'
@@ -281,7 +283,7 @@ class Record(ProjectCase):
                 self.refused('docs/PROJECT.md: line ', 'Use SQLite for storage')
                 self.cli('--discard', self.root)
 
-    def test_an_exact_decision_heading_in_any_case_or_spacing_still_records(self):  # r3 F1
+    def test_a_heading_over_a_decision_may_change_only_its_spaces(self):  # r3 F1
         line = '- Use SQLite for storage. Why: one user. (2026-12-01)'
         for case, change in (
                 ('##   DECISIONS   ', lambda t: t.replace('## Decisions', '##   DECISIONS   ')),
@@ -294,6 +296,10 @@ class Record(ProjectCase):
                 at = self.draft('docs/PROJECT.md', 'docs/STATE.md')
                 self.edit(at, 'docs/PROJECT.md', change)
                 self.edit(at, 'docs/STATE.md', lambda t: t + f'- step {len(case)}\n')
+                if case != 'a tab after ##':
+                    self.refused('docs/PROJECT.md', 'Use SQLite for storage')
+                    self.cli('--discard', self.root)
+                    continue
                 self.recorded_ok()
                 self.assertIn(line, self.read('docs/PROJECT.md'))
                 self.git('reset', '-q', '--hard', 'HEAD~1')
@@ -350,10 +356,6 @@ class Record(ProjectCase):
                 self.recorded_ok()  # the original stays in its place
                 at = self.draft('docs/PROJECT.md')
                 self.edit(at, 'docs/PROJECT.md', lambda t: t.replace(f'{original}\n', f'\n{demoted}\n', 1))
-                if case.endswith('keeping its tag as a paragraph'):
-                    self.recorded_ok()  # still a recorded line in its place, so nothing is taken out
-                    at = self.draft('docs/PROJECT.md')  # then moved below the copy
-                    self.edit(at, 'docs/PROJECT.md', lambda t: t.replace(f'\n{demoted}\n', '\n', 1) + f'\n{demoted}')
                 self.refused('docs/PROJECT.md', original[2:22])
                 self.cli('--discard', self.root)
 
@@ -981,10 +983,12 @@ class Record(ProjectCase):
                 at = self.draft('docs/PROJECT.md')
                 self.edit(at, 'docs/PROJECT.md', lambda t: t.replace(old, new, 1))
                 self.refused('docs/PROJECT.md: a recorded decision is taken out or reworded')
-        self.fresh(start)  # only the spaces and the wrapping change
-        at = self.draft('docs/PROJECT.md')
-        self.edit(at, 'docs/PROJECT.md', lambda t: t.replace('a year,\n  then', 'a  year, then').replace('nightly (you', 'nightly\n  (you'))
-        self.recorded_ok()
+        self.fresh(start)
+        self.decisions('- Keep a year,\n  then purge (you, 2026-12-21)')
+        self.put('docs/PROJECT.md', re.sub(r'<(/?b|https:[^>]*)>', '', self.read('docs/PROJECT.md')))
+        self.commit('no tags')
+        self.recorded_all([('spaces', {'docs/PROJECT.md': lambda t: t.replace('Keep a year', 'Keep  a year')})])
+        self.held([('wrapping', {'docs/PROJECT.md': lambda t: t.replace('a year,\n  then', 'a year, then')})])
 
     def test_a_url_or_sign_change_shows_in_a_save_list_too(self):
         self.decisions('- Follow [the policy](https://a.example/v1). (you, 2026-12-20)', '- Retry while status != 200. (you, 2026-12-20)')
@@ -1040,7 +1044,7 @@ class Record(ProjectCase):
         out = lambda t: t.replace(line + '\n', '')
         at = self.draft('docs/PROJECT.md', 'docs/notes/db.md')
         self.edit(at, 'docs/PROJECT.md', out)
-        self.refused('docs/PROJECT.md: a recorded decision is moved out', 'Use SQLite for storage')
+        self.refused('docs/PROJECT.md: a recorded decision is moved out of its place', 'Use SQLite for storage')
 
     def test_a_decision_moved_into_a_fence_or_under_a_note_heading_is_refused(self):
         line = '- Use SQLite for storage. Why: one user. (2026-12-01)'
@@ -1053,8 +1057,186 @@ class Record(ProjectCase):
                 at = self.draft(*edits)
                 for name, change in edits.items():
                     self.edit(at, name, change)
-                self.refused('docs/PROJECT.md: a recorded decision is moved out of its decision section', 'Use SQLite for storage')
+                self.refused('docs/PROJECT.md: a recorded decision is moved out of its place', 'Use SQLite for storage')
                 self.cli('--discard', self.root)
+
+    # ---- whole raw entries in fixed places (r6)
+    SQLITE = '- Use SQLite for storage. Why: one user. (2026-12-01)'
+
+    def held(self, cases, start=None):
+        """Each case is one --record save, (name, {file: edit}), that must need the user and name PROJECT.md or its own file."""
+        start = start or self.git('rev-parse', 'HEAD').strip()
+        for case, edits in cases:
+            with self.subTest(case):
+                self.fresh(start)
+                at = self.draft(*edits)
+                for name, change in edits.items():
+                    self.edit(at, name, change)
+                self.refused(f'- {next(iter(edits))}: ')
+
+    def recorded_all(self, cases):
+        start = self.git('rev-parse', 'HEAD').strip()
+        for case, edits in cases:
+            with self.subTest(case):
+                self.fresh(start)
+                at = self.draft(*edits)
+                for name, change in edits.items():
+                    self.edit(at, name, change)
+                self.recorded_ok()
+
+    def above(self, text):
+        return {'docs/PROJECT.md': lambda t: t.replace(self.SQLITE, f'{text}\n{self.SQLITE}')}
+
+    def instead(self, text):
+        return {'docs/PROJECT.md': lambda t: t.replace(self.SQLITE, text)}
+
+    def test_a_setext_underline_with_blanks_or_quote_marks_is_unsure(self):  # M1
+        self.held((repr(text), self.above(f'\n{text}\n')) for text in (
+            'Reversed\n- ', 'Reversed\n-\t', 'Reversed\n - ', '> Reversed\n> - ', '> Reversed\n>-', 'Reversed\n=  '))
+
+    def test_html_anywhere_in_a_line_is_unsure_but_not_in_plain_code(self):  # M2
+        self.held((text, self.above(f'\n{text}\n')) for text in (
+            'Old: <h2>Reversed</h2>', '\u00a0<h2>Reversed</h2>', 'Old ones <details>', 'Old ones <style>', 'Reversed: <s>',
+            'x <!-- y', 'x <?y', 'x </li>', '### Old <s>', '``a` <s> `b``', '\\`a <s> b`', '`a\n<s> b`', 'a `b\nc` <s> `d\ne`',
+            '| a ` | `b` <s> `c |', '`a``b <s> c`'))
+        self.recorded_all((text, self.above(f'\n{text}\n')) for text in ('Run `cp <file> <to>` first.', 'Under 5 < 6 and a <- b.'))
+
+    def test_a_decision_pulled_into_the_text_above_it_is_held(self):  # M3
+        two = self.SQLITE.replace('- ', '2. ', 1)
+        self.held([(text, self.instead(text)) for text in (
+            f'Note\n{two}\n3. y', f'~~Old:\n{two}\n3. y~~', f'Old `x\n{two}\n3. y`', two, self.SQLITE.replace('- ', '* ', 1),
+            f'Reversed:\n{self.SQLITE}', f'| Reversed |\n|---|\n{self.SQLITE}', f'Reversed:\n- x\n{self.SQLITE}', f' {self.SQLITE}')])
+
+    def test_an_item_of_a_list_that_already_followed_text_stays_free_to_follow_it(self):  # M3, ordinary use
+        line = '- Sync to a phone. (you, 2026-12-20)'
+        self.put('docs/PROJECT.md', self.read('docs/PROJECT.md') + f'{line}\n')
+        self.commit('a tagged idea')
+        self.recorded_all([('the first idea out', {'docs/PROJECT.md': lambda t: t.replace('- Dark mode. Parked 2026-12-01: no demand.\n', '')}),
+                           ('a new first idea', {'docs/PROJECT.md': lambda t: t.replace('- Dark', '- Light mode.\n- Dark')})])
+
+    def test_text_that_joins_a_decision_is_held(self):  # M4
+        texts = ('| until May, then Postgres', '      - reverted, use Postgres.', '-\u00a0reverted, use Postgres.',
+                 '\u00a0\nwas reverted, use Postgres.', '1234567890. reverted.', '\u0661. reverted.', 'R9. or not, use Postgres.',
+                 '\n  reverted.', '```\nreverted\n```')
+        self.held((repr(text), {'docs/PROJECT.md': lambda t, text=text: t.replace(self.SQLITE, f'{self.SQLITE}\n{text}')}) for text in texts)
+        spec = f'# Db\n\nStatus: Draft\n\nWhy.\n\n## Decisions\n{self.SQLITE}\n'
+        self.put('docs/specs/db.md', spec)
+        self.commit('spec')
+        self.held([('R9 in a spec', {'docs/specs/db.md': spec + 'R9. or not, use Postgres.\n'})])
+        start = self.decisions('- Use Go (you, 2026-12-01)\n| for the desktop build only')
+        self.held([('the second line taken out', {'docs/PROJECT.md': lambda t: t.replace('\n| for the desktop build only', '')})], start)
+
+    def test_a_table_is_one_entry_with_its_header(self):  # M5
+        start = self.decisions('', '| Topic | Chosen | Rejected | Tag |', '|---|---|---|---|', '| Store | SQLite | Postgres | (you, 2026-12-01) |')
+        self.held([('header swapped', {'docs/PROJECT.md': lambda t: t.replace('Chosen | Rejected', 'Rejected | Chosen')}),
+                   ('header cut', {'docs/PROJECT.md': lambda t: t.replace('| Topic | Chosen | Rejected | Tag |\n|---|---|---|---|', '| Topic |\n|---|')}),
+                   ('a decision made a cell', self.instead(f'\n| Reversed |\n|---|\n{self.SQLITE[2:]}\n'))], start)
+
+    def test_a_link_definition_in_a_file_with_decisions_is_held(self):  # M6
+        self.decisions('- Follow [the policy][p]. (you, 2026-12-01)')
+        self.put('docs/PROJECT.md', self.read('docs/PROJECT.md') + '\n[p]: https://a.example/v1\n\n[q]:\n  https://a.example/q\n')
+        self.commit('definitions')
+        end = lambda text: {'docs/PROJECT.md': lambda t: t + text}
+        self.held([('changed', {'docs/PROJECT.md': lambda t: t.replace('/v1', '/v2')}),
+                   ('changed on its second line', {'docs/PROJECT.md': lambda t: t.replace('example/q', 'example/r')}),
+                   ('an earlier one', self.above('\n> - [p]: https://b.example\n')), ('a footnote', end('\n[^1]: Reversed.\n')),
+                   ('a label over two lines', end('\n[the\npolicy]: https://b.example\n')),
+                   ('taken out', {'docs/PROJECT.md': lambda t: t.replace('\n[p]: https://a.example/v1\n', '')})])
+
+    def test_a_title_heading_or_file_name_over_a_decision_is_its_place(self):  # M7
+        self.put('docs/notes/db.md', f'# Db\n\n{self.SQLITE.replace("SQLite", "WAL")}\n')
+        self.commit('note')
+        out = lambda t: t.replace(self.SQLITE + '\n', '')
+        to = lambda name, title, over='': {'docs/PROJECT.md': out, name: f'# {title}\n\n{over}{self.SQLITE}\n'}
+        self.held([('the title', {'docs/PROJECT.md': lambda t: t.replace('# Title', '# Reversed')}),
+                   ("a note's title", {'docs/notes/db.md': lambda t: t.replace('# Db', '# Reversed decisions')}),
+                   ("a note's title taken out", {'docs/notes/db.md': lambda t: t.replace('# Db\n\n', '')}),
+                   ('a heading over it', {'docs/notes/db.md': lambda t: t.replace('# Db\n', '# Db\n\n## Decisions\n')}),
+                   ('a heading in other letters', {'docs/PROJECT.md': lambda t: t.replace('## Decisions', '## DECISIONS')}),
+                   ('a renamed file', {'docs/notes/db.md': None, 'docs/notes/store.md': f'# Db\n\n{self.SQLITE.replace("SQLite", "WAL")}\n'}),
+                   ('to a new note', to('docs/notes/reversed.md', 'Reversed decisions')),
+                   ('to an archive', to('docs/archive/reversed.md', 'Reversed', '## Decisions\n')),
+                   ('to Later.md', to('docs/notes/Later.md', 'Later')), ('to a text file', to('docs/notes/db.txt', 'Db')),
+                   ('to a plain note', to('docs/notes/storage.md', 'Storage', '## Decisions\n')),
+                   ('to a sub heading', {'docs/PROJECT.md': lambda t: out(t).replace('\n\n## Later', f'\n\n### Decisions\n{self.SQLITE}\n\n## Later')})])
+
+    def test_a_decision_moved_over_two_saves_is_held(self):  # M7
+        at = self.draft('docs/notes/db.md')
+        self.edit(at, 'docs/notes/db.md', f'# Db\n\n## Decisions\n{self.SQLITE}\n')
+        self.recorded_ok()  # a copy, while the first stays
+        self.held([('then the first out', {'docs/PROJECT.md': lambda t: t.replace(self.SQLITE + '\n', '')}),
+                   ('then the copy retitled', {'docs/notes/db.md': lambda t: t.replace('# Db', '# Reversed, do not follow')})])
+
+    def test_any_you_or_agreed_tag_in_an_entry_protects_it(self):  # M8
+        start = self.decisions('- Cap at 5 (you, 2026-12-01), was 3 (assumed, 2026-11-20).', '- Use Go (2026-12-01)\n  - and gofmt (assumed, 2026-12-01)',
+                               '- Ship weekly (You, 2026-12-01), was daily (assumed, 2026-11-20)')
+        self.held([('reworded', {'docs/PROJECT.md': lambda t: t.replace('Cap at 5 ', 'Cap at 50 ')}),
+                   ('taken out', {'docs/PROJECT.md': lambda t: re.sub('- Cap at 5 .*\n', '', t)}),
+                   ('an assumed item inside a dated one', {'docs/PROJECT.md': lambda t: t.replace('Use Go', 'Use C')}),
+                   ('a capital', {'docs/PROJECT.md': lambda t: t.replace('Ship weekly', 'Ship yearly')})], start)
+
+    def test_plain_front_matter_records_and_is_part_of_the_place(self):  # M9
+        adr = '---\nstatus: accepted\ntags:\n  - db\n---\n# Db\n\n## Decision\n- Use WAL. (you, 2026-12-01)\n\nProse.\n'
+        at = self.draft('docs/decisions/0001-db.md')
+        self.edit(at, 'docs/decisions/0001-db.md', adr)
+        self.recorded_ok()
+        self.recorded_all([('prose', {'docs/decisions/0001-db.md': lambda t: t.replace('Prose', 'Words')})])
+        self.put('docs/notes/db.md', '# Db\n\n- Use WAL. (you, 2026-12-01)\n')
+        self.put('docs/notes/tag.md', '---\nowner: x (you, 2026-12-01)\n---\n\nProse.\n')
+        self.commit('notes')
+        self.held([('the status', {'docs/decisions/0001-db.md': lambda t: t.replace('accepted', 'reversed')}),
+                   ('taken out', {'docs/decisions/0001-db.md': lambda t: t.split('---\n')[2]}),
+                   ('new, over a decision', {'docs/notes/db.md': lambda t: f'---\nstatus: reversed\n---\n{t}'}),
+                   ('around the decision', {'docs/notes/db.md': lambda t: '---\n' + t.split('\n\n')[1] + '---\n'}),
+                   ('around the file, with a blank line', {'docs/notes/db.md': lambda t: f'---\n{t}\n---\n'}),
+                   ('never closed', {'docs/notes/db.md': lambda t: f'---\n\n{t}'}),
+                   ('a tagged key', {'docs/notes/tag.md': lambda t: t.replace('owner: x', 'owner: y')})])
+
+    def test_a_byte_that_is_not_utf8_and_crlf_do_not_hold_an_untouched_decision(self):  # M11, M12
+        path = os.path.join(self.root, 'docs/PROJECT.md')
+        with open(path, 'rb') as f:
+            text = f.read()
+        with open(path, 'wb') as f:
+            f.write(text.replace(b'one user', b'one caf\xe9').replace(b'\n', b'\r\n'))
+        self.commit('latin-1')
+        at = self.draft('docs/PROJECT.md')
+        copy = os.path.join(at, 'new/docs/PROJECT.md')
+        with open(copy, 'rb') as f:
+            text = f.read()
+        with open(copy, 'wb') as f:
+            f.write(text.replace(b'\r\n\r\n## Later', b'\r\n- Use Go. (you, 2026-12-28)\r\n\r\n## Later'))
+        self.recorded_ok()
+
+    def test_a_save_list_shows_an_unsure_heading_over_a_decision(self):  # /save
+        start = self.decisions(*(f'- Rule {n}. (you, 2026-12-01)' for n in range(5)))
+        for text, shown in (('Later\n---', '"Later / ---"'), ('Reversed\n- ', '"Reversed / -"'), ('  ## Later', '"## Later"'),
+                            ('<h2>Reversed</h2>', '"<h2>Reversed</h2>"'), ('Old: <h2>Later</h2>', '"Old: <h2>Later</h2>"')):
+            with self.subTest(text):
+                self.fresh(start)
+                at = self.draft('docs/PROJECT.md')
+                self.edit(at, 'docs/PROJECT.md', lambda t: t.replace('- Rule 3', f'\n{text}\n\n- Rule 3'))
+                at = self.read('docs/PROJECT.md').split('\n').index('- Rule 3. (you, 2026-12-01)') + 2 + text.count('\n')
+                out = self.ready('1. Tidied.')
+                self.assertIn(f'{project.RECORDED}\n2. docs/PROJECT.md: line {at}, {shown}', out)
+                self.assertIn('Rule 3. (you, 2026-12-01)', out)
+        self.fresh(start)  # the same list for a file with no such line shows nothing more
+        at = self.draft('docs/PROJECT.md')
+        self.edit(at, 'docs/PROJECT.md', lambda t: t.replace('Dark mode', 'Dim mode'))
+        self.assertNotIn(project.RECORDED, self.ready('1. Tidied.'))
+
+    def test_ordinary_edits_beside_decisions_record(self):
+        self.decisions('- Ship weekly. (you, 2026-12-20)')
+        project_md = lambda change: {'docs/PROJECT.md': change}
+        self.put('docs/PROJECT.md', self.read('docs/PROJECT.md') + '\n## How we work\n- Test first.\n- Review it. (you, 2026-12-20)\n- Ask.\n')
+        self.commit('work')
+        self.recorded_all([
+            ('a first decision', project_md(lambda t: t.replace('## Decisions\n', '## Decisions\n- Use Go. (you, 2026-12-28)\n'))),
+            ('a last decision', project_md(self.add('Use Go. (you, 2026-12-28)'))),
+            ('neighbours reworded', project_md(lambda t: t.replace('Test first', 'Test before').replace('- Ask.', '- Ask early.'))),
+            ('a neighbour out', project_md(lambda t: t.replace('- Test first.\n', ''))),
+            ('a new section and prose', project_md(lambda t: t.replace('## Decisions', '## Vision\nFor one user.\n\n## Decisions'))),
+            ('the lists in another order', project_md(lambda t: t.replace(self.SQLITE + '\n', '').replace(
+                '- Ship weekly', f'{self.SQLITE}\n- Ship weekly')))])
 
     # ---- a session start
     def test_load_shows_invariant_titles_and_the_queue_count(self):
