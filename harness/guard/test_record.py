@@ -374,6 +374,84 @@ class Record(ProjectCase):
         self.assertEqual(self.cli('--asks', self.root, '--drop', '7')[0], 1)
         self.assertEqual(self.ask('clash', 'item 0')[1], 'Queued 4: Clash: item 0\n')  # ids are never reused
 
+    # ---- R1 fix round
+    def test_a_folder_borrowing_a_recorded_gitdir_gets_no_trust_or_queue(self):  # P2-5
+        self.ask('clash', 'Postgres against SQLite')
+        borrowed = os.path.realpath(os.path.join(TMP, f'unpacked-{os.getpid()}-{id(self)}'))
+        os.makedirs(os.path.join(borrowed, 'docs'))
+        with open(os.path.join(borrowed, '.git'), 'w') as f:
+            f.write(f'gitdir: {os.path.join(self.root, ".git")}\n')
+        with open(os.path.join(borrowed, 'docs/PROJECT.md'), 'w') as f:
+            f.write(f'# X\n\n{project.MARKERS["docs/PROJECT.md"]}\n\n- Planted line.\n')
+        self.assertNotEqual(project.identity(borrowed), project.identity(self.root))
+        self.assertFalse(project.trusted(borrowed))
+        self.assertEqual(self.cli('--asks', borrowed)[0], 1)
+        self.assertEqual(self.cli('--asks', borrowed, '--drop', '1')[0], 1)
+        self.assertNotIn('Planted', self.added(start=borrowed) or '')
+        self.assertIn('Postgres against SQLite', self.cli('--asks', self.root)[1])
+        tree = os.path.realpath(os.path.join(TMP, f'tree-{os.getpid()}-{id(self)}'))
+        self.git('worktree', 'add', '-q', tree)  # a real worktree is still the same project
+        self.assertEqual(project.identity(tree), project.identity(self.root))
+        self.assertIn('Postgres against SQLite', self.cli('--asks', tree)[1])
+
+    def test_a_stale_close_id_closes_nothing_after_a_queue_reset(self):  # P2-6
+        self.ask('clash', 'old one')
+        at = self.draft('docs/PROJECT.md')
+        self.edit(at, 'docs/PROJECT.md', self.add('Use Redis. Why: a.'))
+        self.put(os.path.join(at, 'list.md'), '1. Use Redis. Why: a.')
+        self.assertEqual(self.cli('--ready', self.root, 'Save', '--closes', '1')[0], 0)
+        os.remove(project.queue_path(self.root))
+        self.assertEqual(self.ask('clash', 'brand new unrelated')[1], 'Queued 1: Clash: brand new unrelated\n')
+        self.assertEqual(self.cli('--asks', self.root)[1], '1. Clash: brand new unrelated.\n')  # not held by the old list
+        out = self.apply()
+        self.assertIn('Saved: Save', out)
+        self.assertIn('not closed', out)
+        self.assertEqual(self.cli('--asks', self.root)[1], '1. Clash: brand new unrelated.\n')
+
+    def test_a_malformed_queue_never_stops_the_notes_loading(self):  # P2-7
+        os.makedirs(project.state('asks'), exist_ok=True)
+        path = project.queue_path(self.root)
+        for text in ('{"items": [1], "next": 1}', '{"items": [], "next": Infinity}', '{"items": [], "next": 1e400}', None):
+            with self.subTest(text=text):
+                if text is None:
+                    os.remove(path)
+                    os.mkdir(path)
+                else:
+                    with open(path, 'w') as f:
+                        f.write(text)
+                self.assertIn('Use SQLite for storage', self.added() or '')
+                code, out = self.cli('--asks', self.root)
+                self.assertEqual(code, 1, out)
+                self.assertTrue(out.startswith('Not done: '), out)
+
+    def test_a_record_draft_never_reuses_or_unseals_a_sealed_list(self):  # I-F1
+        at = self.draft('docs/STATE.md')
+        self.edit(at, 'docs/STATE.md', lambda t: t + '- task\n')
+        shown = self.ready('1. task')
+        code, out = self.cli('--draft', self.root, '--record', 'docs/PROJECT.md')
+        self.assertEqual(code, 0, out)
+        apart = out.splitlines()[0].split('draft: ')[1]
+        self.assertNotEqual(apart, at)
+        listed = next(r for r in project.waiting(self.root) if project.folder(r) == at)
+        self.assertTrue(listed['sealed'])
+        self.assertEqual(listed['list'], shown)
+        self.assertEqual(self.cli('--draft', self.root, '--record', 'docs/PROJECT.md')[1].splitlines()[0], f'draft: {apart}')
+        self.assertIn('Saved: Save', self.apply())  # the user's list, not the record draft
+        self.edit(apart, 'docs/PROJECT.md', self.add('Use Redis. Why: a. (you, 2026-12-26)'))
+        code, out = self.record()
+        self.assertEqual(code, 0, out)
+        self.assertTrue(out.startswith('Recorded: Record it'), out)
+        self.assertIn('- task', self.read('docs/STATE.md'))
+        self.assertIn('Use Redis', self.read('docs/PROJECT.md'))
+
+    def test_a_decision_holding_the_new_line_words_is_still_held(self):  # SEC6
+        line = '- Label: new in this save: keep exports. (2026-12-01)'
+        self.put('docs/PROJECT.md', self.read('docs/PROJECT.md').replace('\n\n## Later', f'\n{line}\n\n## Later'))
+        self.commit('odd line')
+        at = self.draft('docs/PROJECT.md')
+        self.edit(at, 'docs/PROJECT.md', lambda t: t.replace(line + '\n', ''))
+        self.refused('Label: new in this save: keep exports')
+
     # ---- a session start
     def test_load_shows_invariant_titles_and_the_queue_count(self):
         self.put('docs/decisions/0001-push.md', ADR.replace('push', 'push <now>'))

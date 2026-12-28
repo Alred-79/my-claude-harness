@@ -8,6 +8,7 @@ Hook (JSON on stdin):
                  other compaction goes on; its summary carries what is not saved yet.
 Commands for the save worker. ROOT is any folder in the project, or the draft folder itself:
   --draft ROOT NAME...        copies of these files (such as docs/STATE.md) to edit; run again, it keeps the edits
+  --draft ROOT --record NAME... the same for --record, in a draft of its own: never this chat's /save list
   --ready ROOT HEADLINE       checks the copies and list.md, seals both and prints the list to show: list.md, then only the
                               recorded decisions the save takes out, rewords or retags. Everything else it changes (prose,
                               STATE.md, new lines, files moved aside) is not shown but written to docs/work/save-log/<id>.md.
@@ -149,9 +150,22 @@ def record_file():
 
 
 def identity(root):
-    """The repository's shared .git folder, so every branch and worktree is one project; without git, the folder."""
-    code, common, _ = git(root, 'rev-parse', '--git-common-dir')
-    return os.path.realpath(root if code else os.path.join(root, common))
+    """The repository's shared .git folder, so every branch and worktree is one project; without git, the folder. A
+    folder whose .git file points at another repository's git folder, and which that repository does not know as one of
+    its worktrees, is a project of its own: the folder."""
+    code, out, _ = git(root, 'rev-parse', '--show-toplevel', '--git-common-dir')
+    if code or len(out.split('\n')) != 2:
+        return os.path.realpath(root)
+    top, common = out.split('\n')
+    top, common = os.path.realpath(top), os.path.realpath(os.path.join(root, common))
+    if os.path.isdir(os.path.join(top, '.git')) and os.path.realpath(os.path.join(top, '.git')) == common:
+        return common
+    listed = git(common, 'worktree', 'list', '--porcelain')[1]
+    trees = {os.path.realpath(line[len('worktree '):]) for line in listed.split('\n') if line.startswith('worktree ')}
+    code, tree, _ = git(common, 'config', 'core.worktree')  # a submodule's
+    if top in trees or not code and os.path.realpath(os.path.join(common, tree)) == top:
+        return common
+    return top
 
 
 def trusted(root):
@@ -235,7 +249,11 @@ def load(root, attended=True, source=None):
         if source != 'compact' and re.search(r'^- specs/\S+\.md:.*\bbuilding\b', read(os.path.join(root, 'docs/STATE.md')), re.M):
             notes.append("A spec is marked building, but a closed chat's agents are gone: check before saying it is running.")
     if trusted(root):  # a clone's ADR titles and queue are not loaded, notes or none
-        notes += [invariant_titles(root), queue_line(root)]
+        notes.append(invariant_titles(root))
+        try:  # a queue file gone wrong costs only its line
+            notes.append(queue_line(root))
+        except Exception:
+            notes.append('The save queue cannot be read: /save says why.')
     return parts + [n for n in notes if n]
 
 
@@ -296,18 +314,20 @@ def folder(rec):
     return os.path.join(rec['root'], draft_name(rec)).rstrip(os.sep)
 
 
-def pick(start, root):
-    """The save meant: the one whose draft folder was given, else this chat's in this worktree. Never another chat's."""
+def pick(start, root, record=False):
+    """The save meant: the one whose draft folder was given, else this chat's in this worktree, a record draft (made by
+    --draft --record) first for --record and last for the rest. Never another chat's."""
     start, open_ = os.path.realpath(start) + os.sep, waiting(root)
     for rec in open_:
         if start.startswith(os.path.realpath(folder(rec)) + os.sep):
             return rec
-    return next((r for r in open_ if r['session'] == os.environ.get('CLAUDE_CODE_SESSION_ID', '')
-                 and os.path.realpath(r['root']) == os.path.realpath(root)), None)
+    mine = [r for r in open_ if r['session'] == os.environ.get('CLAUDE_CODE_SESSION_ID', '')
+            and os.path.realpath(r['root']) == os.path.realpath(root)]
+    return next(iter([r for r in mine if bool(r.get('record')) == record] + mine), None)
 
 
-def picked(start, root):
-    rec = pick(start, root)
+def picked(start, root, record=False):
+    rec = pick(start, root, record)
     if rec:
         return rec
     others = [f'"{r["headline"] or "still being prepared"}" in {folder(r)}' for r in waiting(root) if r['project'] == identity(root)]
@@ -538,6 +558,8 @@ def queue(root):
         text = read(queue_path(root))
     except FileNotFoundError:
         return {'project': identity(root), 'next': 1, 'items': []}
+    except OSError as e:
+        raise No(f'the save queue {queue_path(root)} cannot be read ({e}); fix or remove it')
     try:
         q = json.loads(text)
         q['items'], q['next'] = list(q['items']), int(q['next'])
@@ -546,7 +568,7 @@ def queue(root):
                                                    and isinstance(i.get('rec'), (str, type(None))))), None)
         if bad is not None:
             raise ValueError(f'an item is not one: {str(bad)[:80]}')
-    except (ValueError, KeyError, TypeError) as e:
+    except (ValueError, KeyError, TypeError, OverflowError, RecursionError) as e:
         raise No(f'the save queue {queue_path(root)} cannot be read ({e}); fix or remove it')
     return q
 
@@ -627,24 +649,41 @@ def asks(start, drop=()):
                 raise No(f'no item {", ".join(map(str, gone))} waits in the save queue')
             q['items'] = [i for i in q['items'] if i['id'] not in drop]
             keep_queue(root, q)
-        held = held_items(root)
+        held = held_items(root, q)
     return [shown_item(i) for i in q['items'] if i['id'] not in held] or ['No items wait for the user.']
 
 
-def held_items(root):
+def item_key(i):
+    """What ties a closed id to the item the user was shown: a queue made again reuses its ids."""
+    return hashlib.sha256(json.dumps([i['kind'], i['text'], i.get('rec')]).encode('utf-8', 'surrogateescape')).hexdigest()[:16]
+
+
+def matching(q, closes):
+    """The ids of `closes` ({id, key} each, as --ready stores them) whose item still waits as it was."""
+    now = {i['id']: item_key(i) for i in q['items']}
+    return {c['id'] for c in closes or () if isinstance(c, dict) and c.get('id') in now and now[c['id']] == c.get('key')}
+
+
+def held_items(root, q):
     """The ids a sealed list waiting for the user's yes closes: not shown again, and back if that list is turned down."""
     me = identity(root)
-    return {n for r in waiting(root) if r.get('sealed') and r.get('project') == me for n in r.get('closes') or ()}
+    return {n for r in waiting(root) if r.get('sealed') and r.get('project') == me for n in matching(q, r.get('closes'))}
 
 
-def close_items(root, ids):
-    """Called from apply() after the commit (already under locked()). Never fails the save."""
-    if not ids:
-        return
-    with contextlib.suppress(No, OSError):
+def close_items(root, closes):
+    """Called from apply() after the commit (already under locked()). Never fails the save. Returns the ids not closed,
+    as their item changed or went since the list was made."""
+    if not closes:
+        return []
+    ids = [c.get('id') if isinstance(c, dict) else c for c in closes]
+    try:
         q = queue(root)
-        q['items'] = [i for i in q['items'] if i['id'] not in ids]
+        done = matching(q, closes)
+        q['items'] = [i for i in q['items'] if i['id'] not in done]
         keep_queue(root, q)
+    except (No, OSError):
+        done = set()
+    return [n for n in ids if n not in done]
 
 
 def waiting_items(root):
@@ -974,7 +1013,8 @@ def stated(own, line):
 
 
 def recorded_changes(files, was, own=''):
-    """(shown, problems). shown: the lines under RECORDED, unnumbered. Each recorded() line of the old text (on disk at the
+    """(shown, problems). shown: (kind, text) for each line under RECORDED, unnumbered; kind 'new' is a line new in this
+    save, which --record lets through. Each recorded() line of the old text (on disk at the
     draft, or last saved) whose bare() text lands recorded in no file of the save, as when it is taken out, reworded, or put
     under a heading or in a file where it is not recorded; each line whose tag() changes, recorded or not; a spec that
     goes from Agreed to Draft; and, for a spec that becomes Agreed, each requirement new since the last save. A file taken
@@ -1011,7 +1051,7 @@ def recorded_changes(files, was, own=''):
         was_agreed, now_agreed = agreed[name]
         down = was_agreed and not now_agreed and f['new'] is not None
         if down:
-            found.append(f'{name}: Agreed to Draft')
+            found.append(('down', f'{name}: Agreed to Draft'))
             if not replaced(own, name=name):
                 problems.append(f'{name}: this save turns the Agreed spec back to Draft and no list item says Replaces: {name}. '
                                 'Keep it Agreed in the copies, or, if the user changed it in this chat, add Replaces: to that item')
@@ -1022,7 +1062,7 @@ def recorded_changes(files, was, own=''):
                 at = [False, at[1], False]
             tags = at[1].get(name, set()) if at else set()
             if rec and not (at and at[0]) and tags and tag(line) not in tags:  # retagged down: a loss, as a removal is
-                found.append(f'{name}: tag {tag(line)} to {sorted(tags)[0]}: {cut(line)}')
+                found.append(('retag', f'{name}: tag {tag(line)} to {sorted(tags)[0]}: {cut(line)}'))
                 if not replaced(own, line):
                     problems.append(f'{name}: this save retags the recorded decision "{cut(line, 200)}" from {tag(line)} to '
                                     f'{sorted(tags)[0]} and no list item says Replaces: {opening(line)}. Keep its tag in the '
@@ -1033,10 +1073,10 @@ def recorded_changes(files, was, own=''):
                     if f['new'] is not None:
                         reword = [n for n, r in new[name].items() if r and bare(n) not in had and opening(n) == opening(line)]
                         if reword and replaced(own, line):  # whole, so that the user sees what a yes stores
-                            found.append(f'{name}: was {line} / now {reword[0]}')
+                            found.append(('reword', f'{name}: was {line} / now {reword[0]}'))
                             nows.add(reword[0])
                         else:
-                            found.append(f'{name}: {cut(line)}')
+                            found.append(('out', f'{name}: {cut(line)}'))
                         if not replaced(own, line) and not (down and replaced(own, name=name)):
                             problems.append(f'{name}: this save takes out the recorded decision "{cut(line, 200)}" and no list '
                                             f'item says Replaces: {opening(line)}. Keep it in the copies, or, if the user '
@@ -1045,11 +1085,11 @@ def recorded_changes(files, was, own=''):
                 now = at[1].get(name) or set().union(*at[1].values())
                 if tag(line) not in now:  # a line made recorded by no you or agreed tag is not a retag down
                     to = 'recorded' if not rec and at[0] and not now & {'you', 'agreed'} else sorted(now)[0]
-                    found.append(f'{name}: tag {tag(line)} to {to}: {cut(line)}')
+                    found.append(('tag', f'{name}: tag {tag(line)} to {to}: {cut(line)}'))
         if f['new'] is None and out:
             k, s = len(out), '' if len(out) == 1 else 's'
-            found.append(f'{name}: removed whole, with {k} recorded decision{s}: ' + '; '.join(cut(line, 80) for line in out[:3])
-                         + (f'; and {k - 3} more' if k > 3 else ''))
+            found.append(('whole', f'{name}: removed whole, with {k} recorded decision{s}: '
+                          + '; '.join(cut(line, 80) for line in out[:3]) + (f'; and {k - 3} more' if k > 3 else '')))
             if not replaced(own, name=name) and not all(replaced(own, line) for line in out):
                 problems.append(f'{name}: this save takes out the whole file with {k} recorded decision{s}, such as '
                                 f'"{cut(out[0], 200)}" and no list item says Replaces: {name}. Keep it in the copies, or, if '
@@ -1061,7 +1101,7 @@ def recorded_changes(files, was, own=''):
                             f'"{short}: Draft to Agreed", or keep it Draft in the copies')
         elif up:
             last = {bare(line) for _, line, _ in lines_in(was[name], name)}
-            found += [f'{name}: new in this save: {cut(line)}' for line, rec in new[name].items()
+            found += [('new', f'{name}: new in this save: {cut(line)}') for line, rec in new[name].items()
                       if rec and REQ.match(line) and bare(line) not in last]
         for line, rec in new[name].items():
             # a retag up, each copy now tagged you or agreed and none keeping an old tag, is listed and needs no item
@@ -1071,7 +1111,7 @@ def recorded_changes(files, was, own=''):
                 continue
             said = stated(own, line)
             if said == 'opening' and line not in nows:  # the item gives only the opening: show what a yes stores
-                found.append(f'{name}: new in this save: {line}')
+                found.append(('new', f'{name}: new in this save: {line}'))
             elif not said:
                 problems.append(f'{name}: "{cut(line, 200)}" would be recorded as a decision no list item states: '
                                 f'{opening(line)}. State it in a Decided or Already approved item, or, only if the user has not '
@@ -1235,14 +1275,16 @@ def in_head(root, name):
     return not (code or out) and git(root, 'ls-files', '--error-unmatch', '--', name)[0] == 0
 
 
-def draft(start, names):
+def draft(start, names, record=False):
     root = project_root(start)
     if not os.path.isdir(root):
         raise No(f'{root} is gone. Give the folder the project is in now')
     if unconfirmed(root):
         return 1, ["draft: none, the project notes here are not confirmed as the user's"] + [f'foreign\t{n}' for n in names]
     with locked():
-        rec = pick(start, root)
+        rec = pick(start, root, record)
+        if record and rec and not (rec.get('record') and rec['list'] is None):  # never a list's draft: one of its own
+            rec = None
         root = rec['root'] if rec else root
         names = [safe(root, n) for n in names]
         trust(root)  # no notes yet, or already recorded: then this adds the repository made since by `git init`
@@ -1260,7 +1302,7 @@ def draft(start, names):
         else:
             rec = {'id': time.strftime('%Y%m%d-%H%M%S-') + secrets.token_hex(2), 'root': root, 'made': time.time(), 'files': {},
                    'headline': None, 'list': None, 'own': None}
-        rec.update(session=os.environ.get('CLAUDE_CODE_SESSION_ID', ''), project=identity(root), sealed=None)
+        rec.update(session=os.environ.get('CLAUDE_CODE_SESSION_ID', ''), project=identity(root), sealed=None, record=record)
         lines = [f'draft: {folder(rec)}']
         for name in dict.fromkeys(names):
             status = status_of(root, name)
@@ -1331,7 +1373,7 @@ def ready(start, headline, closes=(), record=False):
     root = project_root(start)
     headline = (headline.strip().split('\n') or [''])[0].strip()
     with locked():
-        rec = picked(start, root)
+        rec = picked(start, root, record)
         root, files = rec['root'], {}
         for name, text in copies(rec).items():
             base, new = onto_disk(rec, name, text)
@@ -1372,21 +1414,23 @@ def ready(start, headline, closes=(), record=False):
         (found, owed), top = recorded_changes(files, was, own), max(map(int, numbers), default=0)
         # An invariant ADR changed or removed is one more line, which the user's yes or keep answers
         inv = invariant_changes(files, was)
-        found = inv + found  # on top of its own lines, which stay shown and owed
+        found = [('invariant', line) for line in inv] + found  # on top of its own lines, which stay shown and owed
         if record:  # with no list, owed asks only for list items; a new line or a spec made Agreed goes through
-            held = [line for line in found if ': new in this save: ' not in line] + spec_changes(files, was)
+            held = [line for kind, line in found if kind != 'new'] + spec_changes(files, was)
             if held or problems:
                 return 1, ['Needs the user: nothing was recorded. Each of these needs a list the user sees (/save), or the '
                            'copies fixed:'] + [f'- {p}' for p in dict.fromkeys(held + problems)]
             found, owed = [], []
         problems += owed
-        final = own + (f'\n\n{RECORDED}' + ''.join(f'\n{top + n}. {line}' for n, line in enumerate(found, 1)) if found else '')
+        final = own + (f'\n\n{RECORDED}' + ''.join(f'\n{top + n}. {line}' for n, (_, line) in enumerate(found, 1)) if found else '')
         if len(final) > SHOWN_MAX:
             problems.append(f'{len(found)} recorded decisions taken out, reworded or retagged, too many to show: do it in two saves')
         if closes:
-            gone = missing(queue(root), closes)
+            q = queue(root)
+            gone = missing(q, closes)
             if gone:
                 problems.append(f'--closes: no item {", ".join(map(str, gone))} waits in the save queue (see --asks)')
+            closes = [{'id': i['id'], 'key': item_key(i)} for i in q['items'] if i['id'] in closes]
         if problems:
             return 1, list(dict.fromkeys(problems))
         for name, f in files.items():
@@ -1488,13 +1532,15 @@ def apply(rec, session=None, tidy=True):
         raise No(failed)
     where = f' ({git(root, "log", "-n1", "--format=%h", "--", *names)[1]})' if names else ''
     close(rec, True, session)
-    close_items(root, rec.get('closes'))
+    stale = close_items(root, rec.get('closes'))
     log_end(root, rec, f'Applied {time.strftime("%Y-%m-%d %H:%M")}{where}')
     if tidy:  # a --record deletes nothing: the tidy is a /save's, on the user's yes
         tidy_removed(root)
     shown = [n for n, _ in moved]
     return f'Saved: {rec["headline"]}{where}' + (f'. Moved aside: {", ".join(shown[:5])}' + (f' and {len(shown) - 5} more' if len(shown) > 5 else '')
-                                                 if shown else '') + (f'. Not committed: {why}' if why else '')
+                                                 if shown else '') + (f'. Not committed: {why}' if why else '') + \
+        (f'. Queue item{"s" if len(stale) > 1 else ""} {", ".join(map(str, stale))} not closed: changed or gone since the '
+         'list was made' if stale else '')
 
 
 def discard(start):
@@ -1694,8 +1740,8 @@ def command(args):
     try:
         if name == '--trust':
             return 0, [f'recorded {trust(project_root(start))}']
-        if name == '--draft':
-            return draft(start, rest)
+        if name == '--draft':  # no name in docs/ is --record
+            return draft(start, [n for n in rest if n != '--record'], '--record' in rest)
         if name == '--ready':
             return ready(start, rest[0], opts.get('--closes', ()))
         if name == '--record':
