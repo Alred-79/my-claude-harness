@@ -107,7 +107,7 @@ A hands level the hook cannot read counts as hands on.
 - A form the hook cannot read, such as `$x push`, is asked about or refused like a guarded step. A call that makes the hook itself fail is refused.
 - The commit message is scanned for secrets too. A commit is refused when the same command writes to a path that still holds a `$`.
 
-Script files and aliases set elsewhere do pass. The hook does not see deleted data or every other irreversible step.
+A deploy also counts when a package script or shell script has deploy, publish or release in its name, such as `npm run deploy` or `bash deploy.sh`. So does `prisma migrate deploy`. The file itself is never read. Aliases set elsewhere do pass. The hook does not see deleted data or every other irreversible step.
 
 ### /quick and /think
 
@@ -279,8 +279,8 @@ It has no setting to turn it off. It is a safety net, not a sandbox. A push hidd
 - Variables aren't followed, so `$A $B` passes. A HOME or PWD reassigned in the same command is read as the real one.
 - Text given to a shell through `bash -c`, `env -S`, `watch`, `trap` or a here-string is read less strictly than `eval`. `bash -c "$CMD"` passes, while `eval "$CMD"` is asked about or refused.
 - A command name built from braces or a glob inside a compound command isn't read.
-- Script files aren't read or judged by name, so `bash deploy.sh`, `npm run deploy` and `make deploy` pass.
-- Deploy tools not on its list pass. So do database migration and push commands (`npx prisma migrate deploy`) and curl or wget posts.
+- Script files aren't read. Only the names of package scripts, shell scripts and files run by path are matched, so a deploy inside a script with an ordinary name isn't seen. `make deploy`, `python3 deploy.py` and `node deploy.js` pass.
+- Deploy tools not on its list pass. So do database migration and push commands other than `prisma migrate deploy`, and curl or wget posts.
 - `git config help.autocorrect` or an alias set in an earlier call, then a misspelled verb, passes.
 - `gh` aliases set with `gh alias set` are not read.
 - `git notes push` and other unlisted git verbs that reach a remote pass.
@@ -293,6 +293,9 @@ It has no setting to turn it off. It is a safety net, not a sandbox. A push hidd
 - The commit secret scan reads UTF-8 and UTF-16 only, so base64 or other encodings carry a key past it.
 - A `git commit -F` file isn't scanned.
 - A file a build writes before a commit in the same command isn't noticed.
+- A relative write after `cd` to a variable folder is placed in the wrong folder. A later `cd` and commit in the same command can miss it.
+- In-place `sed` or `perl` and `git --output` writes before a commit are missed by the secret scan.
+- A command name built from a variable has a shorter list of risky words, so `$X install`, `$X run` and `$X start` pass.
 
 ### pushguard.py
 
