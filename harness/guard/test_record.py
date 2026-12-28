@@ -1,0 +1,323 @@
+#!/usr/bin/env python3
+"""Save as conflict management: --record, the queue of what needs the user (--ask, --asks), invariant ADRs."""
+import json, os, subprocess, sys, unittest
+
+from tests import ProjectCase, project, autosave, wrapup, TMP, HERE
+
+ADR = '# Never push without a yes\n\nStatus: Accepted\nInvariant: yes (you, 2026-12-20)\n\n## Decision\nAsk before every push.\n'
+
+
+class Record(ProjectCase):
+    def setUp(self):
+        super().setUp()
+        self.repo()
+        self.notes()
+
+    def add(self, line):
+        return lambda t: t.replace('\n\n## Later', f'\n- {line}\n\n## Later')
+
+    def record(self, headline='Record it'):
+        return self.cli('--record', self.root, headline)
+
+    def refused(self, *needs):
+        before = (self.read('docs/PROJECT.md'), self.git('rev-parse', 'HEAD'))
+        code, out = self.record()
+        self.assertEqual(code, 1, out)
+        self.assertTrue(out.startswith('Needs the user: '), out)
+        for said in needs:
+            self.assertIn(said, out)
+        self.assertEqual((self.read('docs/PROJECT.md'), self.git('rev-parse', 'HEAD')), before)
+        rec, = project.waiting(self.root)
+        self.assertIsNone(rec['sealed'])  # left for /save to carry
+        return out
+
+    def recorded_ok(self, headline='Record it'):
+        code, out = self.record(headline)
+        self.assertEqual(code, 0, out)
+        sha = self.git('log', '-n1', '--format=%h').strip()
+        self.assertEqual(out.strip(), f'Recorded: {headline} ({sha})')
+        self.assertEqual(self.git('log', '-n1', '--format=%s').strip(), headline)
+        self.assertEqual(project.waiting(self.root), [])
+        self.assertGreater(project.saved_at('S1'), 0)
+        return out
+
+    def ask(self, kind, text, *more):
+        return self.cli('--ask', self.root, kind, text, *more)
+
+    # ---- the old path still works
+    def test_draft_ready_apply_and_compact_yes(self):
+        at = self.draft('docs/PROJECT.md')
+        self.edit(at, 'docs/PROJECT.md', self.add('Use Redis. Why: a.'))
+        self.ready('1. Use Redis. Why: a.')
+        self.assertIn('Saved: Save', self.apply())
+        self.assertIn('Use Redis', self.read('docs/PROJECT.md'))
+        at = self.draft('docs/PROJECT.md')
+        self.edit(at, 'docs/PROJECT.md', self.add('Ship weekly. Why: b.'))
+        self.ready('1. Ship weekly. Why: b.')
+        self.say(self.shown)
+        code, out, err = self.compact('yes')
+        self.assertEqual((code, err), (0, ''))
+        self.assertIn('Saved: Save', out)
+        self.assertIn('Ship weekly', self.read('docs/PROJECT.md'))
+
+    # ---- what --record lets through
+    def test_a_new_line_is_recorded(self):
+        at = self.draft('docs/PROJECT.md', 'docs/STATE.md')
+        self.edit(at, 'docs/PROJECT.md', self.add('Use Redis for jobs. Why: speed. (you, 2026-12-26)'))
+        self.recorded_ok('Record Redis')
+        self.assertIn('- Use Redis for jobs. Why: speed. (you, 2026-12-26)', self.read('docs/PROJECT.md'))
+        self.assertEqual(self.git('status', '--porcelain', 'docs/PROJECT.md'), '')
+
+    def test_a_move_prose_and_state_are_recorded(self):
+        at = self.draft('docs/PROJECT.md', 'docs/STATE.md', 'docs/notes/storage.md')
+        line = '- Use SQLite for storage. Why: one user. (2026-12-01)'
+        self.edit(at, 'docs/PROJECT.md', lambda t: t.replace(line, '- Storage: [notes](notes/storage.md)')
+                  .replace('## Decisions', '## Vision\nFor one user.\n\n## Decisions'))
+        self.edit(at, 'docs/notes/storage.md', f'# Storage\n\n## Decisions\n{line}\n')
+        self.edit(at, 'docs/STATE.md', lambda t: t + '- Next task.\n')
+        self.recorded_ok()
+        self.assertIn(line, self.read('docs/notes/storage.md'))
+        self.assertIn('For one user.', self.read('docs/PROJECT.md'))
+
+    def test_an_agreed_spec_and_a_new_adr_go_through(self):
+        at = self.draft('docs/specs/login.md', 'docs/decisions/0002-tests.md')
+        self.edit(at, 'docs/specs/login.md', '# Login\n\nStatus: Agreed 2026-12-26\n\nWhy.\n\n## Requirements\n- R1. WHEN x, THEN y.\n')
+        self.edit(at, 'docs/decisions/0002-tests.md', ADR)
+        self.recorded_ok()
+        self.assertIn('Invariant: yes', self.read('docs/decisions/0002-tests.md'))
+
+    # ---- what --record refuses
+    def test_removed_reworded_or_retagged_lines_are_refused_and_listed_by_ready(self):
+        old = '- Not doing a mobile app: no demand. (2026-12-01)'
+        self.put('docs/PROJECT.md', self.read('docs/PROJECT.md').replace(
+            '\n\n## Later', '\n- Cache in memory. Why: fast. (assumed, 2026-12-20)\n\n## Later'))
+        self.commit('assumed')
+        mobile, sqlite = 'Replaces: Not doing a mobile app: no demand.', 'Replaces: Use SQLite for storage. Why: one user.'
+        for name, change, item in (
+                ('removed', lambda t: t.replace(old + '\n', ''), f'1. Mobile is back. {mobile}'),
+                ('reworded', lambda t: t.replace('one user.', 'one user, offline.'),
+                 f'1. Use SQLite for storage. Why: one user, offline. {sqlite}'),
+                ('retagged', lambda t: t.replace(old, old.replace('(2026-12-01)', '(you, 2026-12-26)')), f'1. Retag. {mobile}'),
+                ('assumed to you', lambda t: t.replace('(assumed, 2026-12-20)', '(you, 2026-12-26)'), '1. Confirmed.')):
+            with self.subTest(name):
+                at = self.draft('docs/PROJECT.md')
+                self.edit(at, 'docs/PROJECT.md', change)
+                self.refused('docs/PROJECT.md')
+                self.put(os.path.join(at, 'list.md'), item)
+                code, out = self.cli('--ready', self.root, 'Save')
+                self.assertEqual(code, 0, out)
+                self.assertIn(f'{project.RECORDED}\n2. docs/PROJECT.md: ', out)
+                self.cli('--discard', self.root)
+
+    def test_a_list_in_the_draft_is_refused(self):
+        at = self.draft('docs/STATE.md')
+        self.edit(at, 'docs/STATE.md', lambda t: t + '- task\n')
+        self.put(os.path.join(at, 'list.md'), '1. task')
+        self.refused('list.md')
+
+    def test_ready_problems_still_refuse(self):
+        at = self.draft('docs/STATE.md')
+        self.refused('the copies hold no change')
+        self.edit(at, 'docs/STATE.md', lambda t: t.replace(project.MARKERS['docs/STATE.md'], ''))
+        self.refused('no marker line')
+
+    def test_an_invariant_adr_change_is_refused_and_listed(self):
+        self.put('docs/decisions/0001-push.md', ADR)
+        self.commit('adr')
+        for change, said in ((lambda t: t.replace('every push', 'a force push'), 'invariant ADR changed'),
+                             (None, 'invariant ADR removed')):
+            with self.subTest(said):
+                at = self.draft('docs/decisions/0001-push.md')
+                self.edit(at, 'docs/decisions/0001-push.md', change)
+                self.refused(f'docs/decisions/0001-push.md: {said}')
+                self.put(os.path.join(at, 'list.md'), '1. x')
+                code, out = self.cli('--ready', self.root, 'Save')
+                self.assertEqual(code, 0, out)
+                self.assertIn(f'{project.RECORDED}\n2. docs/decisions/0001-push.md: {said}', out)
+                self.cli('--discard', self.root)
+
+    def test_invariant_marks(self):
+        for text, want in (('# A\n\nInvariant: yes\n', True), ('# A\n\n**Invariant:** yes (you, 2026-12-20)\n', True),
+                           ('# A\n\nInvariant: no\n', False), ('# A\n' + 'x\n' * 12 + 'Invariant: yes\n', False),
+                           ('# A\n\nSay Invariant: yes here\n', False)):
+            self.assertEqual(project.invariant(text), want, text)
+
+    # ---- the queue
+    def test_ask_and_asks(self):
+        self.assertEqual(self.cli('--asks', self.root), (0, 'No items wait for the user.\n'))
+        code, out = self.ask('clash', 'Postgres against SQLite (2026-12-01).', '--rec', 'keep SQLite')
+        self.assertEqual((code, out), (0, 'Queued 1: Clash: Postgres against SQLite (2026-12-01).\n'))
+        self.assertEqual(self.ask('clash', 'Postgres against SQLite (2026-12-01).', '--rec', 'other'), (0, out))  # a duplicate
+        self.assertEqual(self.ask('assumed', 'Cache in memory')[1], 'Queued 2: Assumed: Cache in memory\n')
+        self.assertEqual(self.cli('--asks', self.root)[1],
+                         '1. Clash: Postgres against SQLite (2026-12-01). Recommended: keep SQLite.\n2. Assumed: Cache in memory.\n')
+        path = project.queue_path(self.root)
+        self.assertTrue(path.startswith(project.state('asks')))
+        q = json.load(open(path))
+        self.assertEqual((q['project'], q['next'], [i['session'] for i in q['items']]), (project.identity(self.root), 3, ['S1'] * 2))
+
+    def test_ask_text_is_cleaned_and_refused_when_unfit(self):
+        code, out = self.ask('shrink', 'Keep  the\nlog line\x07 about cafe\u0301 \u2713')
+        self.assertEqual((code, out), (0, 'Queued 1: Shrink: Keep the log line about caf\u00e9 \u2713\n'))
+        for kind, text, more in (('clash', '   ', ()), ('clash', 'x' * 301, ()), ('clash', 'ok', ('--rec', 'y' * 201)),
+                                 ('clash', 'He said "use Redis"', ()), ('clash', 'He said \u201cuse Redis\u201d', ()),
+                                 ('clash', "the user said 'use Redis' today", ()), ('clash', '> use Redis', ()),
+                                 ('clash', 'ok', ('--rec', 'say \u2018yes\u2019')), ('bogus', 'ok', ())):
+            with self.subTest(text=text[:20], more=more):
+                code, out = self.ask(kind, text, *more)
+                self.assertEqual(code, 1, out)
+                self.assertTrue(out.startswith('Not done: '), out)
+        self.assertEqual(self.ask('clash', "the user's own call, don't ask")[0], 0)  # apostrophes are no quotes
+        self.assertEqual(self.cli('--ask', os.path.join(TMP, 'gone'), 'clash', 'x')[0], 1)
+
+    def test_an_unconfirmed_project_is_refused(self):
+        os.remove(project.record_file())
+        code, out = self.ask('clash', 'x')
+        self.assertEqual(code, 1)
+        self.assertIn('not recorded', out)
+
+    def test_misspelt_or_incomplete_commands_exit_2_without_reading_stdin(self):
+        for args in (['--recrod', self.root, 'x'], ['--aks', self.root], ['--ask', self.root, 'clash', 'x', '--rex', 'y'],
+                     ['--ask', self.root, 'clash'], ['--asks', self.root, '--dorp', '1'], ['--asks', self.root, '--drop', 'a'],
+                     ['--record', self.root], ['--ready', self.root, 'x', '--closes'], ['--ready', self.root, 'x', '--close', '1'],
+                     ['--ask']):
+            with self.subTest(args=args):
+                p = subprocess.Popen([sys.executable, project.__file__, *args], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                     stderr=subprocess.PIPE, text=True)
+                try:
+                    p.wait(timeout=20)
+                except subprocess.TimeoutExpired:
+                    p.kill(), p.wait()
+                    self.fail(f'{args} waits for input')
+                finally:
+                    out, err = p.stdout.read(), p.stderr.read()
+                    p.stdin.close(), p.stdout.close(), p.stderr.close()
+                self.assertEqual((p.returncode, out), (2, ''))
+                self.assertTrue(err.strip(), args)
+
+    def test_two_writers_at_once_lose_nothing(self):
+        runs = [subprocess.Popen([sys.executable, project.__file__, '--ask', self.root, 'clash', f'item {n}'],
+                                 stdout=subprocess.PIPE, stderr=subprocess.PIPE, stdin=subprocess.DEVNULL, text=True)
+                for n in range(8)]
+        outs = [r.communicate(timeout=60) for r in runs]
+        self.assertEqual([r.returncode for r in runs], [0] * 8, outs)
+        items = json.load(open(project.queue_path(self.root)))['items']
+        self.assertEqual(sorted(i['text'] for i in items), [f'item {n}' for n in range(8)])
+        self.assertEqual(sorted(i['id'] for i in items), list(range(1, 9)))
+        self.assertEqual([n for n in os.listdir(project.state('asks')) if n.endswith('.tmp')], [])
+
+    def test_closes_on_apply_and_on_compact_yes(self):
+        for n in range(3):
+            self.ask('clash', f'item {n}')
+        at = self.draft('docs/PROJECT.md')
+        self.edit(at, 'docs/PROJECT.md', self.add('Use Redis. Why: a.'))
+        self.put(os.path.join(at, 'list.md'), '1. Use Redis. Why: a.')
+        self.assertIn('no item 9 waits', self.cli('--ready', self.root, 'Save', '--closes', '1,9')[1])
+        self.put(os.path.join(at, 'list.md'), '1. Use Redis. Why: a.')
+        code, out = self.cli('--ready', self.root, 'Save', '--closes', '1,3')
+        self.assertEqual(code, 0, out)
+        self.assertEqual(self.cli('--asks', self.root)[1], '2. Clash: item 1.\n')  # held until the yes
+        self.apply()
+        self.assertEqual(self.cli('--asks', self.root)[1], '2. Clash: item 1.\n')
+        at = self.draft('docs/PROJECT.md')
+        self.edit(at, 'docs/PROJECT.md', self.add('Ship weekly. Why: b.'))
+        self.put(os.path.join(at, 'list.md'), '1. Ship weekly. Why: b.')
+        self.shown = self.cli('--ready', self.root, 'Save', '--closes', '2')[1].rstrip('\n')
+        self.say(self.shown)
+        self.assertEqual(self.compact('yes')[0], 0)
+        self.assertEqual(self.cli('--asks', self.root)[1], 'No items wait for the user.\n')
+
+    def test_drop(self):
+        for n in range(3):
+            self.ask('clash', f'item {n}')
+        self.assertEqual(self.cli('--asks', self.root, '--drop', '1,3'), (0, '2. Clash: item 1.\n'))
+        self.assertEqual(self.cli('--asks', self.root, '--drop', '7')[0], 1)
+        self.assertEqual(self.ask('clash', 'item 0')[1], 'Queued 4: Clash: item 0\n')  # ids are never reused
+
+    # ---- a session start
+    def test_load_shows_invariant_titles_and_the_queue_count(self):
+        self.put('docs/decisions/0001-push.md', ADR.replace('push', 'push <now>'))
+        self.put('docs/decisions/0002-plain.md', '# Plain\n\nStatus: Accepted\n')
+        self.put('docs/decisions/0003-untitled.md', 'Invariant: yes\n')
+        got = self.added()
+        self.assertIn('Never push &lt;now> without a yes', got)
+        self.assertIn('0003-untitled', got)
+        self.assertNotIn('Plain', got)
+        self.assertNotIn('save queue', got)
+        self.ask('assumed', 'Cache in memory')
+        self.ask('clash', 'Postgres against SQLite')
+        self.assertIn('2 items wait for the user in the save queue (1 clash). Mention it once, in one line; /save shows them.',
+                      self.added())
+        for n in range(40):
+            self.put(f'docs/decisions/1{n:03}-x.md', f'# Invariant number {n} with a long title to fill the cap\n\nInvariant: yes\n')
+        got = self.added()
+        self.assertRegex(got, r'and \d+ more')
+        line = next(l for l in got.split('\n') if 'Invariant number' in l)
+        self.assertLessEqual(len(line), 900)
+
+
+class AutosaveQueue(ProjectCase):
+    def setUp(self):
+        super().setUp()
+        self.repo()
+        self.notes()
+        self.path = os.path.join(TMP, f'auto-{os.getpid()}-{id(self)}.jsonl')
+        open(self.path, 'w').close()
+
+    def prompt(self, session='A1'):
+        out = autosave.decide(dict(hook_event_name='UserPromptSubmit', session_id=session, transcript_path=self.path,
+                                   cwd=self.root, prompt='go on'), {})
+        return out and out['hookSpecificOutput']['additionalContext']
+
+    def test_the_count_is_told_once_and_again_when_it_grows(self):
+        self.assertIsNone(self.prompt())
+        for n in range(4):
+            self.cli('--ask', self.root, 'assumed', f'choice {n}')
+        self.assertIsNone(self.prompt())  # under 5, no clash
+        self.cli('--ask', self.root, 'assumed', 'choice 4')
+        self.assertEqual(self.prompt(), '5 items wait for /save')
+        self.assertIsNone(self.prompt())
+        self.cli('--ask', self.root, 'clash', 'a clash')
+        self.assertEqual(self.prompt(), '6 items wait for /save')
+        self.assertEqual(self.prompt('A2'), '6 items wait for /save')  # per chat
+        self.cli('--asks', self.root, '--drop', '1,2,3,4,5')
+        self.assertIsNone(self.prompt())  # 1 clash, fewer than told
+        self.cli('--ask', self.root, 'clash', 'another')
+        self.assertEqual(self.prompt(), '2 items wait for /save')
+
+    def test_the_save_reminder_sends_a_background_worker(self):
+        for said in ('Save: <headline>', '--record', '--ask', 'do not run /save'):
+            self.assertIn(said, autosave.NOW)
+
+
+class WrapupRecord(unittest.TestCase):
+    PROMPT = {'type': 'user', 'origin': {'kind': 'human'}, 'message': {'content': 'build it'}}
+
+    def stop(self, entries, **extra):
+        path = os.path.join(TMP, f'wr-{id(self)}.jsonl')
+        with open(path, 'w') as f:
+            f.writelines(json.dumps(e) + '\n' for e in entries)
+        data = dict(hook_event_name='Stop', stop_hook_active=False, background_tasks=[],
+                    last_assistant_message='ok', transcript_path=path, session_id=f'wr{id(self)}')
+        return wrapup.decide(dict(data, **extra))
+
+    @staticmethod
+    def agent(what, kind='worker-sonnet'):
+        return {'type': 'assistant', 'message': {'content': [{'type': 'tool_use', 'name': 'Agent', 'input': {
+            'description': what, 'subagent_type': kind, 'run_in_background': True}}]}}
+
+    @staticmethod
+    def done(what):
+        return {'type': 'user', 'origin': {'kind': 'task-notification'}, 'message': {
+            'content': f'<task-notification>\n<summary>Agent "{what}" finished</summary>'}}
+
+    def test_a_record_worker_returning_mid_round(self):
+        relay = {'type': 'assistant', 'message': {'content': [{'type': 'text', 'text': 'Recorded. The build still runs.'}]}}
+        log = [self.PROMPT, self.agent('Build it'), self.agent('Save: Redis', 'worker-haiku'), self.done('Save: Redis'), relay]
+        self.assertIsNone(self.stop(log, background_tasks=[{'type': 'local_agent', 'status': 'running'}]))
+        log += [self.done('Build it'), relay]
+        self.assertEqual(self.stop(log)['decision'], 'block')
+
+
+if __name__ == '__main__':
+    unittest.main()

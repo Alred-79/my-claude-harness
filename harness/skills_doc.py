@@ -11,7 +11,7 @@ sys.path.insert(0, HERE)
 import menus
 
 SOURCE = {
-    'this repo': '3d-ui-optimizer adversarial-verify agentview better-tools cost-optimizer explain-changes fix-issue '
+    'this repo': '3d-ui-optimizer adr adversarial-verify agentview better-tools cost-optimizer explain-changes fix-issue '
                  'handsoff handson heavy pause productionize quick revamp-ui save skill-sourcer statistician think unpause',
     'superpowers (four of its skills, in skills/third-party/)': 'brainstorming test-driven-development '
                    'verification-before-completion writing-plans',
@@ -22,7 +22,8 @@ SOURCE = {
 }
 MAIN_CHAT = {
     'brainstorming': 'Before designing something new. It needs your answers.',
-    'save': 'When you type /save. The main chat also suggests it in one line when choices pile up. A reminder at 350k tokens or a compaction summary listing "Agreed but not saved" brings it up too. It shows you a list first.',
+    'save': 'When you type /save, for what needs you. Clear decisions are recorded in the background without it. The main chat suggests it in one line when items pile up.',
+    'adr': 'Only when you type /adr: records an invariant as a decision record that no level changes without you.',
     'quick': 'Only when you type /quick or say "quick question": the main chat does this one prompt itself, without subagents. Low effort only when /quick starts the prompt.',
     'think': 'Only when you type /think: three different directions at once, compared, one recommended.',
     'agentview': 'Only when you type /agentview: one screen of every running agent, with warnings and what to cut.',

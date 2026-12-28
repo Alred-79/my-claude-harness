@@ -15,8 +15,17 @@ Commands for the save worker. ROOT is any folder in the project, or the draft fo
                               orphan note, an ADR not marked superseded)
   --apply ROOT                puts the sealed copies in place and commits those files and nothing else; never pushes
   --discard ROOT              the user turned the list down
+  --ready ... --closes ID,... also closes these items of the save queue once the list is applied
+  --record ROOT HEADLINE      a save with no list and no yes: runs the --ready checks with no list.md, then applies at
+                              once and prints `Recorded: HEADLINE (<commit>)`. It refuses (exit 1, `Needs the user: ...`,
+                              nothing written, the draft kept) if a recorded decision is taken out, reworded or retagged,
+                              an Agreed spec goes back to Draft, an invariant ADR changes, or the draft has a list.md
+  --ask ROOT KIND TEXT [--rec TEXT]  queues what needs the user for /save: KIND is clash, reversal, assumed or shrink.
+                              Paraphrase only: a quote is refused. Prints `Queued <id>: <Kind>: <text>`
+  --asks ROOT [--drop ID,...] the queue, one numbered line per item; --drop closes items the user turned down
   --progress ROOT SPEC TEXT   sets an Agreed spec's line under Progress in docs/STATE.md; it does not commit
   --trust ROOT                records the project, once the user says the notes in it are theirs
+A wrong option or a missing argument exits 2 with the usage, and never reads stdin.
 
 Notes are loaded only if both hold. One of a file's first lines is its marker, so an unrelated docs/PROJECT.md is left
 alone. And its project is recorded on this machine, by its first save or by --trust, because a cloned repo can carry the
@@ -40,7 +49,12 @@ MARKERS = {'docs/PROJECT.md': 'What is true now; anything reversed is taken out.
 LIMITS = {'docs/PROJECT.md': 6000, 'docs/STATE.md': 2500}
 LATER = 'Not agreed work. Do not build or design for these.'
 LATER_MAX = 7
-COMMANDS = ('--draft', '--ready', '--apply', '--discard', '--progress', '--trust')
+COMMANDS = ('--draft', '--ready', '--apply', '--discard', '--record', '--ask', '--asks', '--progress', '--trust')
+KINDS = ('clash', 'reversal', 'assumed', 'shrink')  # what the save queue holds for the user
+ASK_MAX, REC_MAX, INVARIANTS_MAX = 300, 200, 800  # characters: a queued item, its recommendation, invariant titles loaded
+# A quoted span: the queue holds paraphrase only. An apostrophe inside a word is no quote.
+QUOTE = re.compile(r'["\u201c\u201d\u201e\u00ab\u00bb]|\u2018[^\u2019]*\u2019|(?<!\w)\'[^\']+\'(?!\w)|^\s*>', re.M)
+INVARIANT = re.compile(r'[\s>*_-]*invariant[*_]*\s*:[*_]*\s*yes\b', re.I)
 STALE_COMMITS = 10  # commits outside docs/ since STATE.md was last committed; one task often takes several
 LIST_MAX, SHOWN_MAX = 2500, 9000  # characters: what the worker writes, and with the recorded decisions added below it
 
@@ -218,6 +232,7 @@ def load(root, attended=True, source=None):
         notes.append(stale(root))
         if source != 'compact' and re.search(r'^- specs/\S+\.md:.*\bbuilding\b', read(os.path.join(root, 'docs/STATE.md')), re.M):
             notes.append("A spec is marked building, but a closed chat's agents are gone: check before saying it is running.")
+    notes += [invariant_titles(root), queue_line(root)]
     return parts + [n for n in notes if n]
 
 
@@ -492,6 +507,167 @@ def spec_status(text):
         del lines[0]
     m = re.fullmatch(r'Status: (Draft|Agreed)( \d{4}-\d\d-\d\d)?', lines[0]) if lines else None
     return m[1] if m and (m[1] == 'Agreed') == bool(m[2]) else None
+
+
+# ---- the save queue: what needs the user, for /save. In the guard's state, outside the repo
+class Usage(Exception):
+    """A wrong option or a missing argument: exit 2."""
+
+
+def queue_path(root):
+    return state(os.path.join('asks', hashlib.sha256(identity(root).encode('utf-8', 'surrogateescape')).hexdigest()[:16] + '.json'))
+
+
+def queue(root):
+    try:
+        text = read(queue_path(root))
+    except FileNotFoundError:
+        return {'project': identity(root), 'next': 1, 'items': []}
+    try:
+        q = json.loads(text)
+        q['items'], q['next'] = list(q['items']), int(q['next'])
+    except (ValueError, KeyError, TypeError) as e:
+        raise No(f'the save queue {queue_path(root)} cannot be read ({e}); fix or remove it')
+    return q
+
+
+def keep_queue(root, q):
+    path = queue_path(root)
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    tmp = f'{path}.{os.getpid()}-{secrets.token_hex(4)}.tmp'
+    try:
+        with open(tmp, 'w', encoding='utf-8') as f:
+            json.dump(q, f)
+        os.replace(tmp, path)
+    finally:
+        with contextlib.suppress(OSError):
+            os.remove(tmp)
+
+
+def one_line(text):
+    text = unicodedata.normalize('NFC', str(text))
+    return ' '.join(''.join(c if unicodedata.category(c) not in ('Cc', 'Cf') or c.isspace() else '' for c in text).split())
+
+
+def fit(what, text, limit):
+    text = '' if text is None else str(text)
+    if QUOTE.search(unicodedata.normalize('NFC', text)):
+        raise No(f'the {what} holds a quote: paraphrase it, the queue keeps no quotes')
+    text = one_line(text)
+    if not text and what == 'text':
+        raise No('the text is empty')
+    if len(text) > limit:
+        raise No(f'the {what} is {len(text):,} characters, over its limit of {limit}: say it shorter')
+    return text
+
+
+def queue_root(start):
+    if not os.path.isdir(start):
+        raise No(f'{start} does not exist')
+    root = project_root(start)
+    if unconfirmed(root):
+        raise No(UNRECORDED)
+    return root
+
+
+def ask(start, kind, text, rec=None):
+    if kind not in KINDS:
+        raise No(f'the kind must be one of {", ".join(KINDS)}')
+    text, rec = fit('text', text, ASK_MAX), fit('recommendation', rec, REC_MAX)
+    root = queue_root(start)
+    with locked():
+        q = queue(root)
+        same = next((i for i in q['items'] if i['kind'] == kind and i['text'] == text), None)
+        if not same:
+            same = {'id': q['next'], 'kind': kind, 'text': text, 'rec': rec or None, 'made': time.time(),
+                    'session': os.environ.get('CLAUDE_CODE_SESSION_ID', '')}
+            q['items'].append(same)
+            q['next'] += 1
+            keep_queue(root, q)
+    return f'Queued {same["id"]}: {kind.capitalize()}: {text}'
+
+
+def shown_item(i):
+    rec = f' Recommended: {i["rec"].rstrip(".")}.' if i.get('rec') else ''
+    return f'{i["id"]}. {i["kind"].capitalize()}: {i["text"].rstrip(".")}.{rec}'
+
+
+def missing(q, ids):
+    have = {i['id'] for i in q['items']}
+    return [n for n in ids if n not in have]
+
+
+def asks(start, drop=()):
+    root = queue_root(start)
+    with locked():
+        q = queue(root)
+        if drop:
+            gone = missing(q, drop)
+            if gone:
+                raise No(f'no item {", ".join(map(str, gone))} waits in the save queue')
+            q['items'] = [i for i in q['items'] if i['id'] not in drop]
+            keep_queue(root, q)
+        held = held_items(root)
+    return [shown_item(i) for i in q['items'] if i['id'] not in held] or ['No items wait for the user.']
+
+
+def held_items(root):
+    """The ids a sealed list waiting for the user's yes closes: not shown again, and back if that list is turned down."""
+    me = identity(root)
+    return {n for r in waiting(root) if r.get('sealed') and r.get('project') == me for n in r.get('closes') or ()}
+
+
+def close_items(root, ids):
+    """Called from apply() after the commit (already under locked()). Never fails the save."""
+    if not ids:
+        return
+    with contextlib.suppress(No, OSError):
+        q = queue(root)
+        q['items'] = [i for i in q['items'] if i['id'] not in ids]
+        keep_queue(root, q)
+
+
+def waiting_items(root):
+    if not os.path.isdir(state('asks')):
+        return 0, 0
+    try:
+        items = queue(root)['items']
+    except No:
+        return 0, 0
+    return len(items), sum(i.get('kind') == 'clash' for i in items)
+
+
+def invariant(text):
+    return any(INVARIANT.match(line) or words(line) == 'invariant yes' for line in (text or '').split('\n')[:10])
+
+
+def invariant_titles(root):
+    titles = []
+    for path in sorted(glob.glob(os.path.join(glob.escape(root), 'docs', 'decisions', '*.md'))):
+        with contextlib.suppress(OSError):
+            text = read(path)
+            if invariant(text):
+                title = next((l[2:].strip() for l in text.split('\n') if l.startswith('# ')), '')
+                titles.append(cut(title or os.path.basename(path)[:-3]).replace('<', '&lt;'))
+    if not titles:
+        return None
+    head, shown = 'Invariants in docs/decisions/, which nothing changes without the user: ', []
+    for n, t in enumerate(titles):
+        rest = len(titles) - n - 1
+        if len(head + '; '.join(shown + [t])) + (len(f'; and {rest} more') if rest else 0) > INVARIANTS_MAX and shown:
+            break
+        shown.append(t)
+    more = len(titles) - len(shown)
+    return head + '; '.join(shown) + (f'; and {more} more' if more else '') + '.'
+
+
+def queue_line(root):
+    n, k = waiting_items(root)
+    if not n:
+        return None
+    clashes = f' ({k} clash{"es" if k > 1 else ""})' if k else ''
+    return (f'{n} item{"s wait" if n > 1 else " waits"} for the user in the save queue{clashes}. Mention it once, in one line; '
+            '/save shows them.')
 
 
 def check(root, texts, bases):
@@ -1070,7 +1246,25 @@ def note_check(root, files, removed):
     return [f'- {w}' for w in found[:WARNED_MAX]] + ([f'- and {len(found) - WARNED_MAX} more'] if len(found) > WARNED_MAX else [])
 
 
-def ready(start, headline):
+def invariant_changes(files, was):
+    """'<path>: invariant ADR changed' or '... removed' for each ADR of the save that was an invariant (on disk at the
+    draft, or last saved) and now holds other text. A new invariant ADR is none."""
+    found = []
+    for name, f in files.items():
+        if not name.startswith('docs/decisions/'):
+            continue
+        olds = [t for t in (f['base'], was[name]) if t is not None and invariant(t)]
+        if f['new'] is None and olds:
+            found.append(f'{name}: invariant ADR removed')
+        elif any(t.strip() != f['new'].strip() for t in olds):
+            found.append(f'{name}: invariant ADR changed')
+    return found
+
+
+def ready(start, headline, closes=(), record=False):
+    """--ready, or with record --record: the same checks with no list.md, then applied at once. --record refuses each
+    recorded decision change and invariant ADR change that --ready would list for a yes, and needs no list item for a new
+    line or a spec made Agreed."""
     root = project_root(start)
     headline = (headline.strip().split('\n') or [''])[0].strip()
     with locked():
@@ -1084,6 +1278,9 @@ def ready(start, headline):
             if os.path.relpath(path, new) not in files:
                 raise No(f'{os.path.relpath(path, new)} is not in the draft yet: run --draft with it, which keeps your copy')
         own = (raw(folder(rec), 'list.md') or '').strip()
+        if record and raw(folder(rec), 'list.md') is not None:
+            return 1, [f'Needs the user: the draft holds a list.md, so it is a list for the user: show it with --ready, or '
+                       f'take out {draft_name(rec, "list.md")} to --record']
         was = {name: last_saved(root, name, f['base']) for name, f in files.items()}
         removed = changes(root, files, was)
         problems = check(root, {name: f['new'] for name, f in files.items()}, {name: f['base'] for name, f in files.items()})
@@ -1096,7 +1293,7 @@ def ready(start, headline):
         if not headline or CREDIT.search(headline):
             problems.append('the headline must say what is saved, without crediting an author or tool')
         numbers = re.findall(r'^(\d+)\. ', own, re.M)
-        if not numbers or len(set(numbers)) < len(numbers):
+        if not record and (not numbers or len(set(numbers)) < len(numbers)):
             problems.append('list.md needs numbered items (`1. `), each number once')
         if len(own) > LIST_MAX:
             problems.append(f'list.md is {len(own):,} characters, {len(own) - LIST_MAX:,} over its limit of {LIST_MAX:,}')
@@ -1108,10 +1305,26 @@ def ready(start, headline):
         moved = aside(root, old, {name: f['new'] for name, f in files.items()}, committable(root, list(files))[0])
         # Shown: list.md, then the recorded decisions this save takes out, rewords or retags. The rest is in the log.
         (found, owed), top = recorded_changes(files, was, own), max(map(int, numbers), default=0)
+        # An invariant ADR changed or removed is one line, in place of its recorded lines, and needs no Replaces: item;
+        # the user's yes or keep answers it
+        inv = invariant_changes(files, was)
+        mine = tuple(line.split(': invariant ADR ')[0] + ':' for line in inv)
+        found = inv + [line for line in found if not line.startswith(mine)] if inv else found
+        owed = [p for p in owed if not p.startswith(mine)] if inv else owed
+        if record:  # with no list, owed asks only for list items; a new line or a spec made Agreed goes through
+            held = [line for line in found if ': new in this save: ' not in line]
+            if held or problems:
+                return 1, ['Needs the user: nothing was recorded. Each of these needs a list the user sees (/save), or the '
+                           'copies fixed:'] + [f'- {p}' for p in dict.fromkeys(held + problems)]
+            found, owed = [], []
         problems += owed
         final = own + (f'\n\n{RECORDED}' + ''.join(f'\n{top + n}. {line}' for n, line in enumerate(found, 1)) if found else '')
         if len(final) > SHOWN_MAX:
             problems.append(f'{len(found)} recorded decisions taken out, reworded or retagged, too many to show: do it in two saves')
+        if closes:
+            gone = missing(queue(root), closes)
+            if gone:
+                problems.append(f'--closes: no item {", ".join(map(str, gone))} waits in the save queue (see --asks)')
         if problems:
             return 1, list(dict.fromkeys(problems))
         for name, f in files.items():
@@ -1120,8 +1333,16 @@ def ready(start, headline):
         write_log(root, rec, headline, files, was, moved, warnings)
         notes = other_notes(root, rec)
         rec.update(files=files, headline=headline, own=own, list=final, sealed=time.time(), others=others(root, rec, notes),
-                   other_files=file_hashes(notes))
+                   other_files=file_hashes(notes), closes=list(closes))
         keep(rec)
+        if record:
+            try:
+                done = apply(rec)
+            except No:
+                rec['sealed'] = None  # an empty list would match any message, so no /compact yes may apply it
+                keep(rec)
+                raise
+            return 0, ['Recorded: ' + done[len('Saved: '):]]
     return 0, [final] + (['', 'Note warnings (not part of the list; fix what this save caused, return the rest):'] + warnings if warnings else [])
 
 
@@ -1200,6 +1421,7 @@ def apply(rec, session=None):
         raise No(failed)
     where = f' ({git(root, "log", "-n1", "--format=%h", "--", *names)[1]})' if names else ''
     close(rec, True, session)
+    close_items(root, rec.get('closes'))
     log_end(root, rec, f'Applied {time.strftime("%Y-%m-%d %H:%M")}{where}')
     tidy_removed(root)
     shown = [n for n, _ in moved]
@@ -1356,16 +1578,64 @@ def decide(data, env=os.environ, waiting_only=False):
     return json.dumps({'hookSpecificOutput': {'hookEventName': event, 'additionalContext': text}}) if text else None
 
 
+# Each command: its fewest and most arguments after the command (None: no most), and the options it takes, each with one
+# value. The older commands take their arguments as they come, so a name or a text may start with --.
+SHAPES = {'--draft': (1, None, None), '--progress': (2, None, None), '--trust': (1, None, None), '--apply': (1, None, None),
+          '--discard': (1, None, None), '--ready': (2, 2, ('--closes',)), '--record': (2, 2, ()), '--ask': (3, 3, ('--rec',)),
+          '--asks': (1, 1, ('--drop',))}
+IDS = ('--closes', '--drop')
+
+
+def usage():
+    doc = __doc__.split('Commands for the save worker.', 1)[1].split('\n\nNotes are loaded', 1)[0]
+    return 'usage: project.py COMMAND ROOT ...' + doc.split('\n', 1)[1].rstrip()
+
+
+def parse(args):
+    """(command, positional arguments, options). Raises Usage on anything else."""
+    if not args or args[0] not in SHAPES:
+        raise Usage(f'unknown option {args[0] if args else "(none)"}; commands: {", ".join(COMMANDS)}')
+    name, rest = args[0], list(args[1:])
+    least, most, allowed = SHAPES[name]
+    plain, opts = [], {}
+    while rest:
+        arg = rest.pop(0)
+        if allowed is not None and arg.startswith('--') and plain:  # ROOT itself is never an option
+            if arg not in allowed:
+                raise Usage(f'{name} takes no option {arg}' + (f'; it takes {", ".join(allowed)}' if allowed else ''))
+            if not rest or arg in opts:
+                raise Usage(f'{arg} needs one value' if not rest else f'{arg} is given twice')
+            value = rest.pop(0)
+            if arg in IDS:
+                if not re.fullmatch(r'[1-9]\d{0,8}(,[1-9]\d{0,8})*', value):
+                    raise Usage(f'{arg} takes item numbers such as 1,3, not {value}')
+                value = sorted({int(n) for n in value.split(',')})
+            opts[arg] = value
+        else:
+            plain.append(arg)
+    if len(plain) < least or most is not None and len(plain) > most:
+        raise Usage(f'{name} takes {least}' + ('' if most == least else ' or more' if most is None else f' to {most}')
+                    + f' arguments, not {len(plain)}')
+    return name, plain, opts
+
+
 def command(args):
-    """(exit code, lines)"""
-    name, start, rest = args[0], os.path.abspath(args[1]), args[2:]
+    """(exit code, lines). Raises Usage on a wrong option or a missing argument."""
+    name, plain, opts = parse(args)
+    start, rest = os.path.abspath(plain[0]), plain[1:]
     try:
         if name == '--trust':
             return 0, [f'recorded {trust(project_root(start))}']
         if name == '--draft':
             return draft(start, rest)
         if name == '--ready':
-            return ready(start, rest[0])
+            return ready(start, rest[0], opts.get('--closes', ()))
+        if name == '--record':
+            return ready(start, rest[0], record=True)
+        if name == '--ask':
+            return 0, [ask(start, rest[0], rest[1], opts.get('--rec'))]
+        if name == '--asks':
+            return 0, asks(start, opts.get('--drop', ()))
         if name == '--apply':
             with locked():
                 return 0, [apply(picked(start, project_root(start)))]
@@ -1377,14 +1647,15 @@ def command(args):
 
 
 def main(args):
-    if args and args[0] in COMMANDS:
-        code, lines = command(args)
+    # An old, mistyped or incomplete command must not fall through to the hook, which waits on stdin for its JSON.
+    if set(args) - {'--waiting'}:
+        try:
+            code, lines = command([a for a in args if a != '--waiting'] if args[0] not in COMMANDS else args)
+        except Usage as e:
+            print(f'{e}\n\n{usage()}', file=sys.stderr)
+            return 2
         print('\n'.join(lines))
         return code
-    if set(args) - {'--waiting'}:  # an old or mistyped command must not fall through to the hook, which waits on stdin for its JSON
-        unknown = [a for a in args if a != '--waiting']
-        print(f'unknown option {unknown[0]}; commands: {", ".join(COMMANDS)}', file=sys.stderr)
-        return 2
     try:
         data = json.load(sys.stdin)
         if data.get('hook_event_name') == 'PreCompact':

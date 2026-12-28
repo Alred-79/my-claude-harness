@@ -4,8 +4,9 @@
 From ASK tokens every prompt the user types carries a reminder to run the `save` skill, until the chat compacts.
 Worker reports carry none. A turn that passes ASK with no prompt is reminded once, at a tool call or its end, if the
 user wrote anything since the list of the last save that went through was made. It never holds a compaction up. Below
-ASK nothing happens.
+ASK no reminder is sent.
 The size is the token usage of the last reply in the transcript; it leaves out the tool result that came after it.
+A typed prompt also carries one line when items wait for /save (`queued`), at any size.
 Fails open: on any error it does nothing.
 """
 import json, os, re, sys
@@ -16,9 +17,11 @@ import guard, project, wrapup
 ASK = 350_000  # tokens; install.py sets the window so that compaction comes at about 400,000
 USAGE = ('input_tokens', 'cache_read_input_tokens', 'cache_creation_input_tokens', 'output_tokens')
 NOW = ('If this message answers a waiting save list, act on the answer. If a list is waiting and the message is about '
-       'something else, do not reprint it, only mention it in one line. With no list waiting, run the `save` skill now for '
-       'anything settled or in progress that is not in docs/. If a save is being prepared or nothing is missing, carry on '
-       'without mentioning this.')
+       'something else, do not reprint it, only mention it in one line. With no list waiting and something settled or in '
+       'progress not in docs/, send a background save worker now, described `Save: <headline>`, briefed as the `save` '
+       'skill says for a record. It records with `project.py --record ROOT HEADLINE` and queues what needs the user with '
+       '`project.py --ask ROOT KIND TEXT`. You do not run /save yourself. If a save worker is already running or nothing '
+       'is missing, carry on without mentioning this.')
 
 
 def last_reply(path):
@@ -63,26 +66,52 @@ def unsaved(path, saved=0):
     return wrote
 
 
-def decide(hook, env=os.environ):
-    event, session = hook.get('hook_event_name'), re.sub(r'[^\w-]', '', str(hook.get('session_id') or ''))[:100]
-    if hook.get('agent_id') or env.get('CLAUDE_UNATTENDED') or not session:
-        return None
+def queued(hook, session):
+    """The line on what waits for /save: at 5 items or any clash, once per chat and again when the count grows."""
+    try:
+        items = project.queue(project.project_root(hook['cwd']))['items']
+        n, path = len(items), os.path.join(wrapup.STATE, f'queued-{session}')
+        told = int(project.read(path)) if os.path.exists(path) else 0
+        tell = n > told and (n >= 5 or any(i['kind'] == 'clash' for i in items))
+        now = n if tell else min(n, told)  # follows the queue down, so the next growth is told
+        if now != told:
+            os.makedirs(wrapup.STATE, exist_ok=True)
+            with open(path, 'w') as f:
+                f.write(str(now))
+        return f'{n} item{"s wait" if n > 1 else " waits"} for /save' if tell else None
+    except Exception:
+        return None  # an unreadable queue must not cost the save reminder
+
+
+def reminder(hook, session):
+    """The save reminder due from ASK tokens on, or None."""
+    event = hook.get('hook_event_name')
     tokens = last_reply(hook['transcript_path'])
     path = os.path.join(wrapup.STATE, f'autosave-{session}.json')
     if tokens < ASK:
         if os.path.exists(path):
             os.remove(path)  # compacted since: start over
         return None
-    if event == 'UserPromptSubmit':
-        if guard.is_report(hook.get('prompt')):
-            return None
-    else:
+    if event != 'UserPromptSubmit':
         # the mark says this chat was reminded already; skip reading the whole transcript at every step
         if os.path.exists(path) or unsaved(hook['transcript_path'], project.saved_at(hook['session_id'])) is None:
             return None
     os.makedirs(wrapup.STATE, exist_ok=True)
     open(path, 'w').close()
-    text = f'This chat is at about {tokens // 1000},000 tokens and is compacted at about 400,000. ' + NOW
+    return f'This chat is at about {tokens // 1000},000 tokens and is compacted at about 400,000. ' + NOW
+
+
+def decide(hook, env=os.environ):
+    event, session = hook.get('hook_event_name'), re.sub(r'[^\w-]', '', str(hook.get('session_id') or ''))[:100]
+    if hook.get('agent_id') or env.get('CLAUDE_UNATTENDED') or not session:
+        return None
+    if event == 'UserPromptSubmit' and guard.is_report(hook.get('prompt')):
+        return None
+    text = reminder(hook, session)
+    if event == 'UserPromptSubmit':
+        text = '\n'.join(filter(None, (text, queued(hook, session))))
+    if not text:
+        return None
     if event == 'Stop':
         return {'decision': 'block', 'reason': text}
     return {'hookSpecificOutput': {'hookEventName': event, 'additionalContext': text}}
