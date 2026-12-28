@@ -125,21 +125,27 @@ SURFACE_SCRIPTS = ['npm run deploy', 'npm run-script deploy', 'npm run deploy:pr
                    'npm run prisma -- migrate deploy', 'pnpm run prisma -- migrate deploy',
                    'yarn run prisma -- migrate deploy', 'yarn prisma -- migrate deploy', 'bun run prisma -- migrate deploy',
                    'npm run -- prisma migrate deploy', 'npm run -- deploy', 'pnpm run -- deploy', 'yarn run -- release',
-                   'bun run -- publish', 'npm run -w api -- deploy', 'yarn workspace web run -- deploy']
-ALLOWED_SCRIPTS = ['npm run build', 'npm test', 'npm run dev', 'npm run lint', 'npm start', 'yarn build',
-                   'pnpm test', 'bun run test', 'npm run', 'npm test -- deploy.test.ts',
-                   'npm run build -- --env release', 'pnpm test deploy.test.ts', 'bun test deploy.test.ts',
-                   'vitest run deploy.test.ts', 'yarn vitest run deploy.test.ts', 'npm -w deploy-pkg run build',
+                   'bun run -- publish', 'npm run -w api -- deploy', 'yarn workspace web run -- deploy',
+                   # for a package runner the word counts wherever it sits
+                   'npm run prisma -w api -- migrate deploy', 'npm run --loglevel silent -- deploy',
+                   'yarn workspace deploy deploy', 'npx release-it', 'npm run lint -- deploy',
+                   'npm test -- deploy.test.ts', 'npm run build -- --env release', 'pnpm test deploy.test.ts',
+                   'bun test deploy.test.ts', 'yarn vitest run deploy.test.ts', 'npm -w deploy-pkg run build',
                    'pnpm --filter release-tools build', 'npm --prefix publish-site run build',
-                   'npm install release-it', 'pnpm -r add release-it', 'yarn add x', 'yarn add release-it',
+                   'npx prisma migrate dev --name deploy', 'npm run test -- deploy.test.ts',
+                   'npm run build -- --mode release', 'npm run --silent lint -- deploy',
+                   'sudo env A=1 npx release-it', 'pnpm --filter web add release-it']
+ALLOWED_SCRIPTS = ['npm run build', 'npm test', 'npm run dev', 'npm run lint', 'npm start', 'yarn build',
+                   'pnpm test', 'bun run test', 'npm run', 'vitest run deploy.test.ts', 'npm install release-it', 'pnpm -r add release-it', 'yarn add x',
+                   'yarn add release-it',
                    'yarn publish --dry-run', 'pnpm publish --dry-run', 'cat deploy.sh', 'git add deploy.sh',
                    'grep x deploy.sh', 'chmod +x deploy.sh', 'bash -n deploy.sh', 'bash -o noexec deploy.sh',
                    'ls ./scripts/release.sh', 'git commit -m "add deploy script"', 'echo "npm run deploy"',
-                   'release-notes', 'npx prisma migrate dev', 'npx prisma migrate dev --name deploy',
-                   'npx prisma migrate status', 'npx prisma generate', 'pnpm prisma generate',
-                   'npm run prisma -- migrate dev', 'npm run prisma -- generate', 'npm run test -- deploy.test.ts',
-                   'npm run build -- --mode release', 'npm run dev -- --port 3000', 'npm run lint -- --fix',
-                   'npm run --silent lint -- deploy']
+                   'release-notes', 'npx prisma migrate dev', 'npx prisma migrate status', 'npx prisma generate',
+                   'pnpm prisma generate', 'npm run prisma -- migrate dev', 'npm run prisma -- generate',
+                   'npm run dev -- --port 3000', 'npm run lint -- --fix',
+                   'npm install semantic-release', 'npm i -D release-it', 'yarn add x-deploy', 'pnpm remove release-it',
+                   'npm ci', 'npx vitest run', 'npm publish --dry-run']
 
 MCP_SURFACE = ['mcp__claude_ai_Gmail__send_email', 'mcp__slack__post_message', 'mcp__slack__slack_post_message',
                'mcp__github__create_pull_request', 'mcp__claude_ai_Google_Drive__trash_file',
@@ -1594,10 +1600,11 @@ class Regressions(unittest.TestCase):
         for command in ('npx -y firebase-tools deploy', 'yarn vercel deploy', 'yarn workspace web vercel --prod',
                         'npx lerna publish', 'npx @changesets/cli publish', 'npx sst deploy --stage prod', 'pnpm sst deploy',
                         'npx convex deploy', 'npx eas-cli submit', 'npx supabase functions deploy f', 'npx gh-pages -d dist',
-                        'yarn gh-pages -d dist', 'npx semantic-release', 'npx np', 'supabase functions deploy f'):
+                        'yarn gh-pages -d dist', 'npx semantic-release', 'npx np', 'supabase functions deploy f',
+                        'npx semantic-release --dry-run'):
             surfaces(self, command, '')
         allows(self, 'npx sst dev', 'npx convex dev', 'npx changeset', 'npx changeset version', 'npx lerna run build',
-               'npx supabase start', 'npx eas-cli build', 'npx semantic-release --dry-run', 'npx gh-pages --help')
+               'npx supabase start', 'npx eas-cli build', 'npx gh-pages --help')
 
     def test_git_behind_a_variable_folder_is_git(self):
         for command in ('$X/git reset --hard', '${X}/bin/git reset --hard', '"$X"/git add -A',
