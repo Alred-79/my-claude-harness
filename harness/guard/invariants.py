@@ -154,7 +154,8 @@ MUTATING = {'deploy', 'publish', 'up', 'apply', 'destroy', 'create', 'delete', '
             'rollout', 'expose', 'edit', 'annotate', 'label', 'taint', 'drain', 'cordon', 'allocate', 'terminate',
             'purge', 'push', 'update', 'bootstrap', 'mb', 'rb'}
 CLOUD = {'vercel', 'netlify', 'fly', 'flyctl', 'firebase', 'wrangler', 'railway', 'heroku', 'terraform', 'tofu', 'pulumi',
-         'cdk', 'kubectl', 'helm', 'aws', 'gcloud', 'az', 'doctl', 'sam', 'serverless', 'sls', 'eb'}
+         'cdk', 'kubectl', 'helm', 'aws', 'gcloud', 'az', 'doctl', 'sam', 'serverless', 'sls', 'eb',
+         'gsutil', 'bq'}
 CLOUD_LOCAL = {'config', 'configure', 'auth', 'login', 'logout', 'help', 'version', 'components', 'completion',
                'extension', 'plugins', 'plugin', 'emulators', 'dev'}
 AWS_LOCAL = {'configure', 'login', 'logout', 'help', 'sso'}   # aws config is the AWS Config service
@@ -162,17 +163,12 @@ AWS_LOCAL = {'configure', 'login', 'logout', 'help', 'sso'}   # aws config is th
 AWS_READ = re.compile(r'(?:batch-)?(?:get|describe|list|check)-|(?:head|lookup|search|query|scan|filter|tail|wait|validate|'
                       r'estimate|simulate|preview|select|decode|download)(?:-|$)|(?:ls|presign|help|login|start-query|'
                       r'stop-query|assume-role|update-kubeconfig)$')
-# Changing verbs of gcloud and az that MUTATING lacks, matched whole or before a hyphen (add-iam-policy-binding).
+# Changing verbs of gcloud, az, gsutil and bq that MUTATING lacks, matched whole or before a hyphen (add-iam-policy-binding).
 CLOUD_MORE = {'submit', 'enable', 'disable', 'reset', 'resize', 'suspend', 'resume', 'restore', 'assign', 'deallocate',
               'regenerate', 'renew', 'rotate', 'invoke', 'execute', 'call', 'failover', 'move', 'clone', 'cancel', 'grant',
-              'revoke', 'swap', 'config-zip'}
+              'revoke', 'swap', 'config-zip', 'rewrite', 'setmeta', 'compose', 'ch', 'mk', 'load', 'insert', 'extract',
+              'truncate', 'undelete'}
 AZ_RUNS = {('acr', 'build'), ('acr', 'run'), ('pipelines', 'run')}   # verbs that change something only in these groups
-# gsutil and bq verbs that MUTATING lacks, and the gsutil groups with a verb of their own.
-GSUTIL_MORE = {'rewrite', 'setmeta', 'compose'}
-GSUTIL_GROUPS = {'acl', 'autoclass', 'bucketpolicyonly', 'cors', 'defacl', 'defstorageclass', 'iam', 'kms', 'label', 'lifecycle',
-                 'logging', 'notification', 'pap', 'requesterpays', 'retention', 'rpo', 'ubla', 'versioning', 'web'}
-BQ_MORE = {'mk', 'load', 'insert', 'extract', 'cancel', 'truncate', 'undelete', 'set-iam-policy', 'add-iam-policy-binding',
-           'remove-iam-policy-binding'}
 CLOUD_READ = re.compile(r'(?:list|describe|show|get|read|tail)(?:-|$)')
 VERCEL_LOCAL = {'dev', 'ls', 'list', 'logs', 'inspect', 'whoami', 'login', 'logout', 'link', 'pull', 'env', 'help',
                 'build', 'init', 'switch', 'teams', 'projects', 'project', 'domains', 'dns', 'certs', 'secrets', 'git',
@@ -1148,7 +1144,7 @@ def simple(words, redirects, bodies, ctx, depth, piped=None, fed=False):
                 guided(os.path.basename(started[0]).lower(), started[1:], ctx, words, f'find {a}')
                 simple(inner, [], bodies, ctx, depth + 1)
         return
-    if is_parsed(name):   # what a verb slot holds must be plain to read
+    if is_parsed(name) and name not in ('gsutil', 'bq'):   # what a verb slot holds must be plain to read
         slots = [w for w, sure in verb_words(gh_words(args) if name == 'gh' else args, 2, marked=True) if sure]
         held = next((w for w in slots[:2 if name in ('gh', 'aws') and slots[:1] != ['api'] else 1] if '$' in w), None)
         if held and name != 'git':
@@ -1207,8 +1203,6 @@ def simple(words, redirects, bodies, ctx, depth, piped=None, fed=False):
             real(ctx, f'{name} push')
     elif name in CLOUD:
         cloud(name, args, ctx)
-    elif name in ('gsutil', 'bq'):
-        bucket_tool(name, args, ctx)
     elif name == 'gh':
         gh(args, ctx)
     if name == 'dd':
@@ -1648,25 +1642,6 @@ def to_bucket(args):
     return not after or (after[0].startswith('-') and after != ['-'])
 
 
-def bucket_tool(name, args, ctx):
-    """gsutil and bq, by their verb."""
-    if name == 'bq':
-        verb = next((w for w in verb_words(args, 1) if w in MUTATING | BQ_MORE), None)
-    else:
-        while args and args[0].startswith('-'):
-            args = args[2 if args[0] in ('-o', '-h', '-i', '-u') else 1:]
-        verb = args[0] if args else ''
-        if verb in ('cp', 'rsync'):
-            dry = verb == 'rsync' and any(short(a) and 'n' in a for a in args)
-            verb = verb if to_bucket(args[1:]) and not dry else None
-        elif verb in GSUTIL_GROUPS:   # gsutil iam ch, gsutil label get
-            verb = ' '.join(args[:2]) if args[1:2] and args[1] in ('set', 'ch', 'create', 'delete') else None
-        elif verb not in MUTATING | GSUTIL_MORE:
-            verb = None
-    if verb:
-        real(ctx, f'{name} {verb}')
-
-
 def cloud(name, args, ctx):
     words = [a for a in args if not a.startswith('-')][:4]
     if name == 'vercel':
@@ -1690,21 +1665,28 @@ def cloud(name, args, ctx):
         return
     outward = lambda w: any(part in MUTATING or (part == 'run' and name in ('kubectl', 'fly', 'flyctl'))
                             for part in w.lower().split(':'))
+    changes = lambda w: {w, w.split('-')[0]} & (MUTATING | CLOUD_MORE)
     if name == 'firebase' and words[:1] and words[0].startswith('emulators:'):
         return
     if name == 'gcloud' and ('storage', 'rsync') in zip(words, words[1:]):
         if to_bucket(args[args.index('rsync') + 1:]) and '--dry-run' not in args:
             real(ctx, 'gcloud storage rsync')
         return
+    copy = next((w for w in words if w == 'rsync' or w in MUTATING | CLOUD_MORE), None) if name == 'gsutil' else None
+    if copy in ('cp', 'rsync'):
+        dry = copy == 'rsync' and any(short(a) and 'n' in a for a in args)
+        if to_bucket(args[args.index(copy) + 1:]) and not dry:
+            real(ctx, f'gsutil {copy}')
+        return
     first = next((k for k, (w, sure) in enumerate(marked) if sure), None)
     if first is not None and (words[first].lower() in CLOUD_LOCAL or (name == 'helm' and words[first] == 'repo')) \
-            and not any(outward(w) for w in words[:first]):
+            and not any(outward(w) or (name in ('gsutil', 'bq') and changes(w)) for w in words[:first]):
         return   # a local group, with no outward verb among the option values before it
     for k, (w, sure) in enumerate(marked):
-        more = sure and name in ('gcloud', 'az')
-        if more and CLOUD_READ.match(w):
+        more = name in ('gsutil', 'bq') or (sure and name in ('gcloud', 'az'))   # -m and --quiet take no value
+        if (more and sure and CLOUD_READ.match(w)) or (name == 'gsutil' and words[k:k + 2] == ['label', 'get']):
             return   # what follows is a resource's name
-        if outward(w) or (more and {w, w.split('-')[0]} & (MUTATING | CLOUD_MORE)) or \
+        if outward(w) or (more and changes(w)) or \
                 (name == 'az' and tuple(words[max(k - 1, 0):k + 1]) in AZ_RUNS):
             real(ctx, f'{name} {" ".join(words[:k + 1])}')
             return

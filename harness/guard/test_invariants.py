@@ -1962,6 +1962,13 @@ class HandsOffReview(unittest.TestCase):
              'gsutil rsync -n dist gs://b', 'gsutil du -s gs://b', 'gsutil iam get gs://b', 'gsutil label get gs://b', 'gsutil version', 'bq ls', 'bq ls d',
              'bq show d.t', 'bq --format json show d.t', "bq query --use_legacy_sql=false 'select * from d.rm'", 'bq head -n 5 d.t'))
 
+    def test_f3_a_bucket_verb_after_an_option_with_no_value_surfaces(self):
+        self.check_each(
+            ('gsutil -m rewrite -k gs://b/x', 'gsutil -m setmeta help gs://b', 'gsutil label set f.json gs://b',
+             'gsutil -m mv get-x gs://b', 'bq --quiet load d.t x.csv', 'bq --quiet set-iam-policy help', 'bq --nosync mk d',
+             'gsutil -m rsync -d . gs://b/config'),
+            ('gsutil -m cp "$F" ./x gs://b/y .', 'gsutil -m label get gs://b', 'bq --quiet show "$T"', 'bq help load'))
+
     def test_f4_the_value_of_a_test_filter_is_no_publish_verb(self):
         self.check_each(
             ('npm publish', 'npm publish --tag next', 'npm --silent publish', 'npm --env publish', 'npm -- publish',
