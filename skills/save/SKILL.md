@@ -26,7 +26,7 @@ Start a new `worker-haiku` with `model: haiku` for each job, or `worker-sonnet` 
 
 ## 3. Show the list
 
-A save's turn (`/save`, an answer to its list, `/compact yes`, a save worker's return, a background record) ends on its own output, with no wrap-up. Only a `/save` has a list. Show the returned list word for word. Then say: answer `yes`, or by number (`2 yes, drop 6, keep 7, explain 1`), or type `/compact yes` to save and compact. Background work goes on. Show it again, whole, only after a question about it, a compaction, or a session start saying it waits.
+A save's turn (`/save`, an answer to its list, `/compact yes`, a save worker's return, a background record) ends on its own output, with no wrap-up. Only a `/save` has a list. Show the returned list word for word. Then say: answer `yes`, or by number (`2 yes, drop 6, keep 7, explain 1`), or type `/compact yes` to save and compact. Background work goes on. Show it again, whole, only after a question about it, or when a session start (a compaction's too) says to.
 
 - **yes**: apply, with `assumed` calls as recommended. The user may confirm, change or reverse one. It starts, sends and spends nothing. With a clash open, a yes means its recommendation. Send a worker to revise with it, briefed to show the list first, and show its new list, since only a list shown whole is applied.
 - **Single items**: answer questions yourself. For any other answer, send a worker to revise, naming the approved, edited, denied and kept items. With none left open it also applies; else show the new list.

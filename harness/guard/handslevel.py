@@ -191,7 +191,8 @@ def forges(tool, args):
 def wrapup_line(data):
     """The level for the wrap-up's State now, or '' on any error."""
     try:
-        level = 'Hands off' if os.path.exists(state_file(data.get('session_id'))) else 'Hands on'
-        return f' State now also gives the level: "{level}".'
+        off = os.path.exists(state_file(data.get('session_id')))
+        return (f' State now also gives the level: "{"Hands off" if off else "Hands on"}".'
+                + (' Name any waiting save list or queue item as waiting and ask nothing.' if off else ''))
     except Exception:
         return ''

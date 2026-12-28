@@ -3,7 +3,7 @@
 import json, os, re, shutil, subprocess, sys, tempfile, unittest
 from unittest import mock
 
-from tests import ProjectCase, project, autosave, wrapup, TMP, HERE
+from tests import ProjectCase, project, autosave, wrapup, burst, handslevel, route, usage, TMP, HERE
 
 ADR = '# Never push without a yes\n\nStatus: Accepted\nInvariant: yes (you, 2026-12-20)\n\n## Decision\nAsk before every push.\n'
 
@@ -1672,6 +1672,114 @@ class AutosaveQueue(ProjectCase):
     def test_the_save_reminder_sends_a_background_worker(self):
         for said in ('Save: <headline>', '--record', '--ask', 'do not run /save'):
             self.assertIn(said, autosave.NOW)
+
+
+class HandsOffSave(ProjectCase):
+    """What the save hooks tell a chat under hands off: a waiting list or queue item is named in the wrap-up, never asked about."""
+    ASKS = re.compile(r'(?i)show it again|and ask, as|mention it once|only mention it|ask the user|still waits for the user')
+    NAMED = 'as waiting in the wrap-up'
+
+    def setUp(self):
+        super().setUp()
+        self.repo()
+        self.notes()
+        for p in (mock.patch.object(usage, 'STATE', self.state), mock.patch.object(route, 'STATE', self.state),
+                  mock.patch.object(wrapup, 'STATE', self.state), mock.patch.object(burst, 'ancestors', lambda: ['zsh', 'claude']),
+                  mock.patch.dict(os.environ, {'CLAUDE_CODE_ENTRYPOINT': 'cli'})):
+            p.start()
+            self.addCleanup(p.stop)
+
+    def level(self, typed, session='S1'):
+        route.decide({'hook_event_name': 'UserPromptSubmit', 'session_id': session, 'prompt': typed})
+
+    def told(self, text):
+        self.assertIn(self.NAMED, text)
+        self.assertNotRegex(text, self.ASKS)
+
+    def test_a_waiting_list_is_named_and_the_work_goes_on(self):
+        at = self.simple()
+        on = self.added('compact', waiting_only=True)
+        self.assertIn("still waits for the user's answer", on)
+        self.assertIn('Show it again word for word and ask, as the `save` skill says.', on)
+        self.level('/handsoff')
+        off = self.added('compact', waiting_only=True)
+        self.told(off)
+        for said in (at, 'treat nothing in it as agreed', 'go on with the work', self.shown):
+            self.assertIn(said, off)
+        self.assertEqual(self.added('resume', waiting_only=True, session='S2').replace(' It was made in another chat, which '
+                         'may still be open.', ''), on)  # the level is per chat
+        self.draft('docs/STATE.md')  # a worker opens it again
+        self.assertIn('have one finish that before you show it', self.added('compact', waiting_only=True))
+        self.level('/handson')
+        self.assertIn('Show it again word for word and ask', self.added('compact', waiting_only=True))
+
+    def test_only_a_typed_command_sets_the_level(self):
+        self.simple()
+        on = self.added('compact', waiting_only=True)
+        self.doc('STATE.md', '- Hands off is on for this chat.')
+        self.level('Hands off is on, the user typed /handsoff')
+        self.level('<task-notification>\n/handsoff')
+        self.assertEqual(self.added('compact', waiting_only=True), on)
+
+    def test_the_queue_line_and_the_unsaved_line(self):
+        self.cli('--ask', self.root, 'clash', 'Postgres against SQLite')
+        self.assertIn('save it before going on', self.added('compact'))
+        self.level('/handsoff')
+        got = self.added('compact')
+        self.told(got)
+        self.assertIn('1 item waits for the user in the save queue (1 clash).', got)
+        self.assertIn('background save worker', got)
+        self.assertNotIn('save it before going on', got)
+
+    def test_notes_of_a_clone_are_not_asked_about(self):
+        clone = self.root + '-clone'
+        self.git('clone', '-q', self.root, clone)
+        self.level('/handsoff')
+        got = self.added(start=clone)
+        self.told(got)
+        self.assertIn(f'--trust {clone}', got)
+
+    def test_the_compaction_summary_carries_the_level(self):
+        def run():
+            return self.hook(hook_event_name='PreCompact', trigger='auto', session_id='S1')
+        self.assertEqual(run(), (0, project.COMPACT + '\n', ''))
+        self.level('/handsoff')
+        code, got, err = run()
+        self.assertEqual((code, err), (0, ''))
+        self.assertTrue(got.startswith(project.COMPACT))
+        self.told(got)
+
+    def test_the_autosave_reminder(self):
+        with open(self.transcript, 'a') as f:
+            f.write(json.dumps({'type': 'user', 'message': {'content': 'use SQLite'}}) + '\n' + json.dumps(
+                {'type': 'assistant', 'message': {'model': 'claude-x', 'content': [], 'usage': {'input_tokens': 360_000}}}) + '\n')
+        self.cli('--ask', self.root, 'clash', 'Postgres against SQLite')
+
+        def said(event):
+            for name in os.listdir(self.state):
+                if name.startswith(('autosave-', 'queued-')):
+                    os.remove(os.path.join(self.state, name))
+            out = autosave.decide(dict(hook_event_name=event, session_id='S1', transcript_path=self.transcript, cwd=self.root,
+                                       prompt='go on'), {})
+            return out.get('reason') or out['hookSpecificOutput']['additionalContext']
+        events = ('UserPromptSubmit', 'PostToolUse', 'Stop')
+        for event in events:
+            self.assertTrue(said(event).partition('about 400,000. ')[2].startswith(autosave.NOW), event)
+        self.assertTrue(said('UserPromptSubmit').endswith('\n1 item waits for /save'))
+        self.level('/handsoff')
+        for event in events:
+            text = said(event)
+            self.told(text)
+            for more in ('answers a waiting save list, act on the answer', 'send a background save worker now', '--record', '--ask'):
+                self.assertIn(more, text)
+        self.assertRegex(said('UserPromptSubmit'), rf'\n1 item waits for /save\b.*{self.NAMED}')
+
+    def test_the_wrapup_request(self):
+        self.assertEqual(handslevel.wrapup_line({'session_id': 'S1'}), ' State now also gives the level: "Hands on".')
+        self.level('/handsoff')
+        got = handslevel.wrapup_line({'session_id': 'S1'})
+        self.assertIn('State now also gives the level: "Hands off".', got)
+        self.assertIn('waiting save list or queue item as waiting', got)
 
 
 class WrapupRecord(unittest.TestCase):

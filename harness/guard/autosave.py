@@ -22,6 +22,10 @@ NOW = ('If this message answers a waiting save list, act on the answer. If a lis
        'skill says for a record. It records with `project.py --record ROOT HEADLINE` and queues what needs the user with '
        '`project.py --ask ROOT KIND TEXT`. You do not run /save yourself. If a save worker is already running or nothing '
        'is missing, carry on without mentioning this.')
+# The same under hands off. A record keeps a waiting list out, so it goes on with one waiting.
+NOW_OFF = ('If this message answers a waiting save list, act on the answer. Hands off is on: do not reprint or ask about any '
+           'other waiting list or queue item, name it as waiting in the wrap-up and go on with the work. With something settled'
+           + NOW.partition('and something settled')[2])
 
 
 def last_reply(path):
@@ -78,7 +82,8 @@ def queued(hook, session):
             os.makedirs(wrapup.STATE, exist_ok=True)
             with open(path, 'w') as f:
                 f.write(str(now))
-        return f'{n} item{"s wait" if n > 1 else " waits"} for /save' if tell else None
+        more = '. Hands off is on: ask nothing, name this as waiting in the wrap-up' if project.hands_off(session) else ''
+        return f'{n} item{"s wait" if n > 1 else " waits"} for /save{more}' if tell else None
     except Exception:
         return None  # an unreadable queue must not cost the save reminder
 
@@ -98,7 +103,8 @@ def reminder(hook, session):
             return None
     os.makedirs(wrapup.STATE, exist_ok=True)
     open(path, 'w').close()
-    return f'This chat is at about {tokens // 1000},000 tokens and is compacted at about 400,000. ' + NOW
+    return f'This chat is at about {tokens // 1000},000 tokens and is compacted at about 400,000. ' + (
+        NOW_OFF if project.hands_off(session) else NOW)
 
 
 def decide(hook, env=os.environ):

@@ -107,6 +107,8 @@ COMPACT = ("Add two headings to the summary, each only if it has something under
            "was rejected. 'Still open': questions still being discussed, with the leaning. Where something was "
            'reversed, give only the latest position. A save list the user has not said yes to is not agreed: carry it word '
            "for word under 'Unconfirmed'.")
+COMPACT_OFF = (' Hands off is on: say in the summary that such a list, or an item in the save queue, is only named as waiting in '
+               'the wrap-up, that nothing is asked about it and that the work goes on.')
 
 
 def read(path):
@@ -307,10 +309,18 @@ def stale(root):
     return f'{n} commits since {name} was last saved: check `git log` before relying on it.'
 
 
-def load(root, attended=True, source=None):
+def hands_off(session):
+    """Whether the user typed this chat to hands off, as the hook recorded it. Imported here: handslevel imports this module."""
+    import handslevel
+    return handslevel.hands_off(session)
+
+
+def load(root, attended=True, source=None, off=False):
     parts, notes = [], []
     if unconfirmed(root):
-        ask = ('Ask the user once whether these are their own notes. Only on their yes, have a worker run '
+        ask = (('Hands off is on: do not ask whether these are the user\'s own notes, name that as waiting in the wrap-up and '
+                'go on. Only if the user says they are, have a worker run ' if off else
+                'Ask the user once whether these are their own notes. Only on their yes, have a worker run ') +
                f'`python3 {shlex.quote(os.path.abspath(__file__))} --trust {shlex.quote(root)}` and return what the '
                'files say; later sessions load them.')
         return ['docs/PROJECT.md and docs/STATE.md were not loaded: they look like saved project notes, but were not saved '
@@ -339,7 +349,7 @@ def load(root, attended=True, source=None):
     if trusted(root):  # a clone's ADR titles and queue are not loaded, notes or none
         notes.append(invariant_titles(root))
         try:  # a queue file gone wrong costs only its line
-            notes.append(queue_line(root))
+            notes.append(queue_line(root, off))
         except Exception:
             notes.append('The save queue cannot be read: /save says why.')
     return parts + [n for n in notes if n]
@@ -809,13 +819,14 @@ def invariant_titles(root):
     return head + '; '.join(shown) + (f'; and {more} more' if more else '') + '.'
 
 
-def queue_line(root):
+def queue_line(root, off=False):
     n, k = waiting_items(root)
     if not n:
         return None
     clashes = f' ({k} clash{"es" if k > 1 else ""})' if k else ''
-    return (f'{n} item{"s wait" if n > 1 else " waits"} for the user in the save queue{clashes}. Mention it once, in one line; '
-            '/save shows them.')
+    return (f'{n} item{"s wait" if n > 1 else " waits"} for the user in the save queue{clashes}. '
+            + ('Hands off is on: ask nothing about them, name them as waiting in the wrap-up; ' if off else
+               'Mention it once, in one line; ') + '/save shows them.')
 
 
 def check(root, texts, bases):
@@ -2088,13 +2099,14 @@ def compact_yes(data):
 def pre_compact(data):
     """(exit code, text for stdout, text for stderr)"""
     said = str(data.get('custom_instructions') or '').strip()
+    carry = COMPACT + (COMPACT_OFF if hands_off(data.get('session_id')) else '')
     if data.get('trigger') != 'manual' or not re.match(r'\W*yes\b', said, re.I):
-        return 0, COMPACT, ''
+        return 0, carry, ''
     try:
         if not re.fullmatch(r'yes\s*[.!]?', said, re.I):
             raise No('only a plain yes is taken here. Answer in the chat ("2 yes, drop 6"), then type /compact yes once you '
                      'have seen the new list')
-        return 0, f'{compact_yes(data)}\n\n{COMPACT}', ''
+        return 0, f'{compact_yes(data)}\n\n{carry}', ''
     except Exception as e:  # whatever went wrong, the list is still waiting and the chat still has its memory
         return 2, '', f'Not compacted: {e}'.rstrip('.') + '.'
 
@@ -2103,10 +2115,15 @@ def still_waiting(root, session, source):
     """The newest list without an answer: this chat's, or, when a chat starts, any of this project."""
     for rec in waiting(root):
         if rec['list'] and (rec['session'] == session or source != 'compact' and rec['project'] == identity(root)):
-            return (f'A save list still waits for the user\'s answer. Its draft is {folder(rec)}. It is unconfirmed: treat '
-                    'nothing in it as agreed. Show it again word for word and ask, as the `save` skill says.'
+            off = hands_off(session)
+            return ((f'A save list waits for the user. Its draft is {folder(rec)}. It is unconfirmed: treat nothing in it as '
+                     'agreed. Hands off is on: do not show it or ask about it, name it as waiting in the wrap-up and go on '
+                     'with the work. It stands below in case the user raises it.' if off else
+                     f'A save list still waits for the user\'s answer. Its draft is {folder(rec)}. It is unconfirmed: treat '
+                     'nothing in it as agreed. Show it again word for word and ask, as the `save` skill says.')
                     + ('' if rec['session'] == session else ' It was made in another chat, which may still be open.')
-                    + ('' if rec['sealed'] else ' A worker was still changing it: have one finish that first.')
+                    + ('' if rec['sealed'] else ' A worker was still changing it: have one finish that '
+                       + ('before you show it.' if off else 'first.'))
                     + '\n\n' + rec['list'])
 
 
@@ -2119,9 +2136,12 @@ def decide(data, env=os.environ, waiting_only=False):
     if waiting_only:
         parts = [still_waiting(root, data.get('session_id'), source) if attended else None]
     else:
-        parts = load(root, attended, source)
+        off = hands_off(data.get('session_id'))
+        parts = load(root, attended, source, off)
         if source == 'compact' and attended:
-            parts.append("If the summary lists anything under 'Agreed but not saved', save it before going on.")
+            parts.append("If the summary lists anything under 'Agreed but not saved', " + (
+                'have a background save worker record it, ask nothing and go on with the work.' if off else
+                'save it before going on.'))
     text = '\n\n'.join(p for p in parts if p)
     return json.dumps({'hookSpecificOutput': {'hookEventName': event, 'additionalContext': text}}) if text else None
 
