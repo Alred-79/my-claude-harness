@@ -224,7 +224,7 @@ A new chat is told how many items wait. A running chat is told in one line at 5 
 
 **Compacting.** `/compact yes` runs no model: the PreCompact hook applies and commits the list you were just shown, then lets the compaction go ahead. It blocks the compaction and says why when no list is waiting, you typed anything after the list, the save fails, or anything but a plain "yes" follows. Plain `/compact`, and automatic compaction at about 400,000 tokens, leave the list waiting and unconfirmed, and you are asked again afterwards. Under hands off a waiting list or queue item is only named as waiting and work goes on. Automatic compaction is never blocked. From 350,000 tokens `guard/autosave.py` adds a save reminder to every message you type until the chat compacts. Reports from workers get none. A turn that passes that size on its own is reminded once, at a tool call or at its end. The reminder asks the chat for a background record. Once a chat is compacted the reminders stop until it passes 350,000 again. Under hands off a save reminder does not ask about a waiting list or queue item. It is only named as waiting and work goes on.
 
-**Record on chat end.** When a chat closes, `guard/chatend.py` makes one Haiku call that reads what is new. It records the clear decisions through `--record`, which commits them, and queues the rest for `/save`. It never runs for headless or subagent runs, or in a project that has no harness notes or is not trusted. It scans for secrets and drops matches. It records only when every significant word was in your message or in the offer you accepted. A message holding a paste or code fence is never recorded automatically. It skips the call when it cannot use the same provider as the chat.
+**Record on chat end.** When a chat closes, `guard/chatend.py` makes one Haiku call that reads what is new. It records the clear decisions through `--record`, which commits them, and queues the rest for `/save`. It never runs for headless or subagent runs, or in a project that has no harness notes or is not trusted. It scans for secrets and drops matches. It records only when every significant word was in your message or in the offer you accepted. A message holding a paste or code fence is never recorded automatically. It skips the call when it cannot use the same provider as the chat, or cannot tell.
 
 Tested live endings are `/exit`, Ctrl-D, Ctrl-C twice, `/clear`, a closed terminal and SIGKILL, which is picked up at the next chat start in any project. The VS Code panel is not tested. A closing chat measured about 1,070 to 2,000 tokens. Those were short chats. A long one makes up to 4 calls.
 
@@ -339,6 +339,7 @@ It has no setting to turn it off. It is a safety net, not a sandbox. A push hidd
 - The check for an attended chat uses an undocumented Claude Code variable.
 - A chat opened before install and then killed is never picked up.
 - A job left waiting is retried only when some chat next starts or ends. It is dropped after 7 days.
+- When `ps` could not read the chat's command line at its start or its end, the job waits until that chat is reopened and ends again, or is dropped after 7 days.
 - Not tested live are a failed call, reboot, sleep, logout, `/resume`, chats with subagents and VS Code.
 
 ### pause.py

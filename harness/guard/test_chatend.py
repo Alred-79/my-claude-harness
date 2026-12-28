@@ -1,6 +1,7 @@
 """Tests for chatend.py: record what the user decided when a chat ends. The model is a fake `claude` on PATH."""
 import json
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -73,7 +74,7 @@ class Base(unittest.TestCase):
         os.chmod(os.path.join(fake, 'claude'), 0o755)
         self.env = {k: v for k, v in os.environ.items() if not k.startswith(('CLAUDE', 'AI_'))}
         self.env.update(PATH=fake + os.pathsep + self.env['PATH'], CLAUDE_GUARD_STATE=self.state, FAKE_DIR=self.tmp,
-                        CLAUDE_CODE_SESSION_ATTENDED='1', HOME=self.tmp, CLAUDE_CONFIG_DIR=os.path.join(self.tmp, 'cfg'),
+                        CLAUDE_CODE_SESSION_ATTENDED='1', CLAUDE_PID=str(os.getpid()), HOME=self.tmp, CLAUDE_CONFIG_DIR=os.path.join(self.tmp, 'cfg'),
                         CLAUDE_GUARD_PS=os.devnull, CLAUDE_LOCK_DIR=os.path.join(self.tmp, 'locks'), GIT_AUTHOR_NAME='t', GIT_AUTHOR_EMAIL='t@e.x', GIT_COMMITTER_NAME='t', GIT_COMMITTER_EMAIL='t@e.x')
         self.doc(DOC)
         for args in (['init', '-q'], ['add', '-A'], ['commit', '-qm', 'start']):
@@ -469,6 +470,41 @@ class Pasted(Base):
                 self.assertEqual(self.doc(), DOC)
         self.assertEqual(self.queue().count(f'Assumed: {line}'), 1)
 
+    def flag(self, content):
+        c = self.chat(f'f{time.time_ns()}')
+        c.user(content)
+        found, = chatend.messages(c.path)
+        self.assertIn(self.LINE, found['text'])
+        return found['pasted']
+
+    def test_a_paste_that_closes_and_reopens_its_tag_is_pasted(self):
+        line = self.LINE
+        for tag in ('system-reminder', 'ide_selection', 'browser_instruction'):
+            one = f'<{tag}>\nx\n</{tag}>'
+            for text in (f'<{tag}>\nx\n</{tag}>\n{line}\n<{tag}>\ny\n</{tag}>', f'{one}\n{line}\n{one}\nwhat is this?',
+                         f'<{tag} a="1">x</{tag} a="1">{line}<{tag}>y</{tag}>', f'{one}\n{line}'):
+                with self.subTest(text=text):
+                    self.assertTrue(self.flag(text))
+                    self.assertTrue(self.flag([{'type': 'text', 'text': text}, {'type': 'text', 'text': 'what is this?'}]))
+
+    def test_a_closed_and_reopened_paste_is_queued(self):
+        self.run_one(clear(self.LINE, self.LINE),
+                     ('user', f'<ide_selection>\nx\n</ide_selection>\n{self.LINE}\n<ide_selection>\ny\n</ide_selection>'))
+        self.assertIn(f'Assumed: {self.LINE}', self.queue())
+
+    def test_a_message_with_blocks_claude_code_added_is_still_recorded(self):
+        added = [{'type': 'text', 'text': f'<{tag}>\nsome <b>text</b>\n</{tag}>'}
+                 for tag in ('ide_opened_file', 'system-reminder', 'system-reminder')]
+        typed = {'type': 'text', 'text': self.LINE}
+        for content in ([added[0], typed], [typed, added[1]], [*added, typed]):
+            with self.subTest(content=content):
+                self.assertFalse(self.flag(content))
+        c = self.chat()
+        c.user([added[1], typed])
+        self.reply(clear(self.LINE, self.LINE))
+        self.hook(c)
+        self.assertIn(self.LINE, self.doc())
+
     def test_a_long_message_keeps_the_mark_in_every_piece(self):
         c = self.chat()
         c.user('```\nx\n```\n' + 'word ' * 700 + f'\n{self.LINE}')
@@ -553,6 +589,84 @@ class Provider(Base):
         login('b')
         self.hook(self.chat('later'), 'SessionStart', env={'CLAUDE_PID': str(os.getpid())})
         self.skipped()
+
+    def ps(self, does=None):
+        """A ps that does this when asked for a command line; None takes it away."""
+        path = os.path.join(self.tmp, 'bin', 'ps')
+        if does is None:
+            return os.remove(path)
+        with open(path, 'w') as f:
+            f.write(f'#!/bin/sh\ncase "$*" in *command=*) {does};; esac\nexec {shutil.which("ps")} "$@"\n')
+        os.chmod(path, 0o755)
+
+    def test_a_command_line_that_cannot_be_read_skips_the_call(self):
+        for does in ('exit 1', 'echo claude; exit 1', 'exit 0', 'echo; exit 0', 'echo "(claude)"; exit 0', 'exec sleep 3'):
+            with self.subTest(does=does):
+                self.ps(does)
+                self.one()
+                self.skipped()
+                self.ps()
+        for pid in ('', 'x', '99999999'):
+            with self.subTest(pid=pid):
+                self.one(env={'CLAUDE_PID': pid})
+                self.skipped()
+
+    def test_only_a_command_line_that_was_read_has_no_settings(self):
+        plain = subprocess.Popen(['sleep', '60'])
+        given = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)', '--settings', '/no/such/file'])
+        for p in (plain, given):
+            self.addCleanup(p.wait)
+            self.addCleanup(p.kill)
+        self.assertEqual(chatend.parent_settings(plain.pid), [])
+        self.assertTrue(chatend.parent_settings(given.pid))
+        self.assertIsNone(chatend.parent_settings(None))
+
+    def test_a_chat_read_at_its_start_is_recorded_later(self):
+        chat = subprocess.Popen(['sleep', '60'])
+        self.addCleanup(chat.wait)
+        self.addCleanup(chat.kill)
+        me = {'CLAUDE_PID': str(chat.pid)}
+        c = self.one(env=me, event='SessionStart')
+        self.ps('exit 1')
+        self.hook(c, env=me)
+        self.assertEqual(self.calls(), [])
+        self.ps()
+        chat.kill()
+        chat.wait()
+        self.hook(self.chat('later'), 'SessionStart')
+        self.assertEqual((len(self.calls()), self.spooled()), (1, []))
+        self.hook(self.chat('later'), 'SessionStart')
+        self.assertEqual(len(self.calls()), 1)
+
+    def test_the_start_does_not_stand_in_when_more_changed(self):
+        for change in ({'env': {'CLAUDE_CODE_USE_BEDROCK': '1'}}, {'env': {'CLAUDE_PID': '1'}}, 'helper'):
+            with self.subTest(change=change):
+                c = self.one(event='SessionStart')
+                self.ps('exit 1')
+                if change == 'helper':
+                    self.settings({'apiKeyHelper': 'get-key'})
+                self.hook(c, env={} if change == 'helper' else change['env'])
+                self.skipped()
+                self.ps()
+
+    def test_a_chat_never_read_waits_until_it_is_reopened_or_too_old(self):
+        self.ps('exit 1')
+        c = self.one()
+        for _ in range(4):  # more starts than a failed call gets
+            self.hook(self.chat('later'), 'SessionStart')
+        self.skipped()
+        self.ps()
+        self.hook(c, 'SessionStart')
+        self.hook(c)
+        self.assertEqual((len(self.calls()), self.spooled()), (1, []))
+        self.ps('exit 1')
+        self.one('old')
+        path = os.path.join(self.state, 'chatend', 'spool', 'old.json')
+        with open(path) as f:
+            job = json.load(f)
+        self.settings({**job, 'made': time.time() - chatend.JOB_AGE - 1}, path)
+        self.hook(self.chat('later'), 'SessionStart')
+        self.assertEqual((len(self.calls()), self.spooled()), (1, []))
 
     def test_no_key_is_stored(self):
         key = 'not-a-real-' + 'key-value'

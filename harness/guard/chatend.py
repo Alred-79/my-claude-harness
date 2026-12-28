@@ -81,6 +81,8 @@ MASK = '[SECRET]'
 KEY_BLOCK = re.compile(r'-----BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY(?: BLOCK)?-----.*?(?:-----END [A-Z0-9 ]*-----|\Z)', re.S)
 FENCED = re.compile(r'```|~~~|<\s*/?\s*pasted|\[pasted text', re.I)
 ADDED = re.compile(r'<\s*/?\s*(?:system-reminder|ide_|browser)', re.I)
+# a content block that is one added tag from end to end; with its own tag inside, text in it may have closed and reopened it
+ADDED_BLOCK = re.compile(r'\s*<(system-reminder|ide_\w+|browser\w*)\b[^>]*>(?:(?!(?i:<\s*/?\s*\1)).)*</\1\b[^>]*>\s*', re.S)
 
 # What ties the child to this chat. Every other variable stays, as it may pick the provider, the endpoint or the login.
 SESSION = {'AI_AGENT', 'CLAUDECODE', 'CLAUDE_PID', 'CLAUDE_EFFORT', 'CLAUDE_ENV_FILE', 'CLAUDE_PROJECT_DIR',
@@ -152,12 +154,12 @@ def route(env):
     return hashlib.sha256(json.dumps(picked).encode('utf-8', 'surrogateescape')).hexdigest()[:16]
 
 
-def provider(root, env):
-    """The route of the chat this hook runs in, or None when a child with the same environment would not get it."""
-    if any(env.get(k, '').lower() not in ('', '0', 'false') for k in OUT_OF_REACH):
+def provider(root, env, given):
+    """The route of the chat this hook runs in, or None when a child with the same environment would not get it, or when
+    that cannot be told. `given` is what parent_settings() found."""
+    if given is None or any(env.get(k, '').lower() not in ('', '0', 'false') for k in OUT_OF_REACH):
         return None
     files = [config('settings.json', env), *(os.path.join(root, '.claude', n) for n in ('settings.json', 'settings.local.json'))]
-    given = parent_settings(env.get('CLAUDE_PID'))
     for source in [*files, *given]:
         data = source if isinstance(source, dict) else read_json(source, {} if not os.path.exists(source) else None)
         if not isinstance(data, dict) or any(data.get(k) for k in HELPERS):
@@ -170,12 +172,15 @@ def provider(root, env):
 
 
 def parent_settings(pid):
-    """What `claude --settings` was given: a file, or JSON, of which ps shows the text without its quotes."""
+    """What `claude --settings` was given: a file, or JSON, of which ps shows the text without its quotes.
+    None when the command line could not be read, which is not the same as [], none given."""
     try:
-        line = subprocess.run(['ps', '-ww', '-o', 'command=', '-p', str(int(pid))], capture_output=True, text=True,
-                              timeout=2).stdout
+        r = subprocess.run(['ps', '-ww', '-o', 'command=', '-p', str(int(pid))], capture_output=True, text=True, timeout=2)
     except (OSError, TypeError, ValueError, subprocess.SubprocessError):
-        return []
+        return None
+    line = r.stdout.strip()
+    if r.returncode or not line or line[0] in '([':  # ps puts a bare name in brackets when it cannot see the rest
+        return None
     found = []
     for value in re.findall(r'\s--settings[=\s]\s*(\S+)', line):
         if value.startswith('{'):
@@ -206,13 +211,19 @@ def hook(data, env=os.environ):
         return
     job = {'session': session, 'transcript': data.get('transcript_path'),
            'cwd': env.get('CLAUDE_PROJECT_DIR') or data.get('cwd') or os.getcwd()}
-    job['provider'] = provider(job['cwd'], env)
+    given = parent_settings(env.get('CLAUDE_PID'))
+    job['provider'] = provider(job['cwd'], env, given)
     mine = folder('live', session + '.json')
     if event == 'SessionEnd':
-        if job['transcript']:
-            spool(job)
-        with contextlib.suppress(OSError):
-            os.remove(mine)
+        mark = read_json(mine) or {}
+        # Not readable now, but it was when this same process started the chat and nothing else has changed. The mark stays,
+        # so a later start queues the chat like one that was killed. Without it the job waits for the chat to be reopened.
+        if not (given is None and mark.get('provider') and str(mark.get('pid')) == env.get('CLAUDE_PID')
+                and mark['provider'] == provider(job['cwd'], env, [])):
+            if job['transcript']:
+                spool(job)
+            with contextlib.suppress(OSError):
+                os.remove(mine)
     else:
         if data.get('source') == 'compact':
             return
@@ -252,9 +263,11 @@ def mask(text):
 
 
 def pasted(content):
-    """Whether any of it may be someone else's text. What clean() takes out is a guess, so nothing here is recorded."""
-    text = flat(content)
-    return bool(FENCED.search(text) or ADDED.search(clean(text)))
+    """Whether any of it may be someone else's text. What clean() takes out is a guess, so nothing here is recorded.
+    Claude Code puts what it adds in content blocks of its own, so a tag next to other text came with a paste."""
+    blocks = content if isinstance(content, list) else [{'type': 'text', 'text': flat(content)}]
+    typed = [b for b in blocks if not ADDED_BLOCK.fullmatch(flat([b]))]
+    return bool(FENCED.search(flat(content)) or ADDED.search(flat(typed)))
 
 
 def clean(text):
