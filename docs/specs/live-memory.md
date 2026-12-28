@@ -2,6 +2,8 @@
 
 Status: Draft
 
+Note (2026-12-26). The save queue and `project.py --record` now cover parts of this spec with no curator. R1 and R3 are covered where a chat's own worker records clear choices and queues open or `assumed` ones. R2 and R4 are covered only by records at job end, on a save reminder and after compaction. R5 is covered since clear choices go straight into the notes. R8 is covered by `/save` listing the queue. Not covered are the curator reading chats, the `docs/decisions.md` log, merging by id and blocking. Whether to park this spec waits for the user.
+
 Keep memory lean without routine `/save`. `save-and-specs.md` lists build changes.
 
 ## Requirements

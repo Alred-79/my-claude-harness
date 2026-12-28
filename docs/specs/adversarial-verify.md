@@ -7,7 +7,7 @@ Depends on: [evidence-protocol.md](evidence-protocol.md)
 
 Generic adversarial verification of a previous agent's output: stress-test, verify, or
 improve any deliverable (code change, research answer, plan/analysis) by dispatching a
-blind verifier subagent that must re-derive rather than agree.
+fresh `review-worker` that must re-derive rather than agree. It gets an `informed` or a `blind` packet. (changed 2026-12-26)
 
 Market position (researched 2026-07): the space is crowded but partitioned - blindness
 exists code-only (superpowers requesting-code-review), refute-mandates exist inline-only
@@ -21,14 +21,15 @@ verifier fix loop.**
 ```
 skills/adversarial-verify/
   SKILL.md                        # orchestration procedure
-  agents/adversarial-verifier.md  # verifier agent definition; copy to ~/.claude/agents/ or .claude/agents/ to register it
   evals/                          # colocated evals (layout per evidence-protocol.md):
     evals.json                    #   cases; fixtures/ = seeded artifacts + clean controls;
     fixtures/  expected.md        #   expected.md = planted-defect ground truth
 ```
 
-Fallback rule (portability): if the `adversarial-verifier` agent type is unavailable,
-dispatch a general-purpose subagent with the same prompt inline. SKILL.md is self-contained.
+The verifier is `agents/review-worker.md`, the one checker in the harness. The skill ships no agent file of its own. (changed 2026-12-26)
+
+Fallback rule (portability): if the `review-worker` agent type is unavailable,
+dispatch a `general-purpose` subagent with steps 3 and 5 of SKILL.md in its brief, told to try to refute each claim and to edit nothing.
 
 ## Flow
 
@@ -40,7 +41,7 @@ dispatch a general-purpose subagent with the same prompt inline. SKILL.md is sel
    language.
 2. **Risk triage.** Rank claims by blast-radius-if-wrong (high/medium/low in the ledger);
    verification effort follows ranking.
-3. **Stage 1 - blind audit.** Dispatch verifier(s) with the packet. Type routing:
+3. **Stage 1 - audit.** Dispatch `review-worker` with an `informed` or `blind` packet, picked by the table in SKILL.md. Type routing:
    code → read actual files, run tests, reproduce; factual → independent search, check
    dates/versions against today; analysis → hunt unstated assumptions, contradictions,
    strongest ignored alternative. **Registry/existence sub-route (under factual):** for
@@ -68,13 +69,7 @@ dispatch a general-purpose subagent with the same prompt inline. SKILL.md is sel
 
 ## Verifier agent hardening
 
-System prompt: job is to refute; "looks reasonable" is not evidence; agreeing earns
-nothing; empty findings require executed checks with outputs shown. Give it the named
-failure-mode taxonomy to hunt: ghost citation, quote drift, paraphrase inflation,
-overconfident specificity, temporal confusion, fabricated precision. Tools: Read, Grep,
-Glob, Bash, WebSearch, WebFetch - no edit tools. A cross-model verifier for
-decorrelated blind spots is an idea only: neither SKILL.md nor the agent file implements one
-(the agent uses `model: inherit`).
+The `review-worker` prompt says to try to prove the work wrong. Agreeing earns nothing and an untested claim is not confirmed. In both packets the builder's reasoning is not evidence. Its tools are Read, Grep, Glob, Bash, Write, Agent, WebSearch, WebFetch and ToolSearch. It can write files and run code, so the rule not to edit the work under review rests on its prompt. It runs on `sonnet`, or `opus` for security and data loss reviews, at `effort: high`. A cross-model verifier for decorrelated blind spots is an idea only. (changed 2026-12-26)
 
 ## Invocation
 

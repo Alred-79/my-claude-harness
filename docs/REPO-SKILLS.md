@@ -6,7 +6,7 @@ A pack of Claude Code skills for the part of AI work that is actually hard now, 
 
 The models write the code, the analysis, and the answer. What they will not do unprompted is prove any of it is right or admit what they could not check. Each skill here takes one spot where you would otherwise have to take an AI's word for something and replaces the word with grounded, cited evidence, so you can act on the output without getting burned.
 
-Every skill encodes only the delta a frontier model will not produce on its own, most name the well-known skill they improve on, and 10 of the 19 ship eval cases and fixtures. Each case has run once, on 2026-12-19, and no benchmark results are claimed or committed.
+Every skill encodes only the delta a frontier model will not produce on its own, most name the well-known skill they improve on, and 10 of the 20 ship eval cases and fixtures. Each case has run once, on 2026-12-19, and no benchmark results are claimed or committed.
 
 ## What makes them different
 
@@ -14,7 +14,7 @@ The gap this pack fills is not a longer prompt, it is what you can rely on after
 
 - **Findings come with their evidence.** The ledger-emitting skills ask the model for an evidence ledger where each claim is tied to a real artifact, a code hunk, a command's output, or a registry lookup. You read a cited finding, not the model's recollection.
 - **The skills check each other.** The ledger-emitting skills share one assertion format, so adversarial-verify can audit their output directly. Verification is the ground the whole pack stands on, not a feature bolted onto one skill.
-- **Some skills have evals.** 10 of the 19 skills have eval cases, with seeded fixtures and gates, in an evals/ folder. The cases have run once, and no gain over plain Claude Code is claimed. The aim is that a skill beats a no-skill baseline and is retired once the base model closes the gap, but no baseline runs are committed yet. Each skill below names what its eval seeds and scores.
+- **Some skills have evals.** 10 of the 20 skills have eval cases, with seeded fixtures and gates, in an evals/ folder. The cases have run once, and no gain over plain Claude Code is claimed. The aim is that a skill beats a no-skill baseline and is retired once the base model closes the gap, but no baseline runs are committed yet. Each skill below names what its eval seeds and scores.
 - **They point at what they could not verify.** An unchecked claim is surfaced as a finding, never smoothed into a confident sentence. What the model cannot confirm is where your risk lives, so the skills put it in front of you.
 
 The shared discipline lives in [docs/specs/](specs/), one evidence-protocol assertion format the skills share, and an eval architecture per skill.
@@ -24,9 +24,9 @@ The shared discipline lives in [docs/specs/](specs/), one evidence-protocol asse
 Each skill names the familiar approach it starts from and earns its place by going past it.
 
 **[adversarial-verify](../skills/adversarial-verify/).**
-Where the usual verify-and-review skills like verification-before-completion and requesting-code-review check the work cooperatively, this runs a blind subagent that must re-derive the answer on its own and actively try to refute each claim, so agreement is earned rather than rubber-stamped.
+Where the usual verify-and-review skills like verification-before-completion and requesting-code-review check the work cooperatively, this sends a fresh checker that never sees the builder's reasoning, must re-derive the answer on its own and actively try to refute each claim, so agreement is earned rather than rubber-stamped.
 It is built to catch the hallucinated citation, the stale fact, and the overconfident claim that a skim waves through.
-Its eval seeds a document and a diff with a stale fact, a subtle logic bug, and an overclaim that a rubber-stamp would bless, and scores whether the blind verifier catches them.
+Its eval seeds a document and a diff with a stale fact, a subtle logic bug, and an overclaim that a rubber-stamp would bless, and scores whether the verifier catches them.
 
 **[fix-issue](../skills/fix-issue/).**
 Where the well-known systematic-debugging approach works a single line of investigation at a time, this reproduces the bug the way a user hits it first, then escalates contested or multi-component bugs to a competing-hypotheses subagent swarm so it never anchors on the first plausible cause.
@@ -74,7 +74,10 @@ It explains and de-risks the change you are shipping, where code-review is for h
 Its eval seeds a change with a subtly false commit claim and a caller a grep misses, and scores grounding every line in the diff or a real run. The full benchmark has not been run.
 
 **[save](../skills/save/).**
-Part of the harness rather than a standalone skill: you type `/save`, or the main chat suggests it in one line when choices pile up. A reminder at 350k tokens or a compaction summary listing "Agreed but not saved" brings it up too. The main chat picks the entries, a cheap worker prepares the text, and you get one numbered list. On your yes, in the chat or as `/compact yes`, it is written to the project's `docs/` folder and committed. It has no eval cases. [HARNESS.md](HARNESS.md#project-files-and-save) lists the files and what is tested.
+Part of the harness rather than a standalone skill. It manages conflicts. Clear decisions are recorded in the project's `docs/` folder and committed in the background, with no list and no yes. Only what needs you waits for `/save`, such as a clash, a reversal or an assumed choice. There you get one numbered list, and on your yes, in the chat or as `/compact yes`, it is written and committed. The main chat suggests `/save` in one line when items pile up. A cheap worker does the writing. It has no eval cases. [HARNESS.md](HARNESS.md#project-files-and-save) lists the files and what is tested.
+
+**[adr](../skills/adr/).**
+Part of the harness too, and only you can start it. You type `/adr` to fix an invariant as a decision record in `docs/decisions/`. Changing or removing one needs you at every level. It has no eval cases.
 
 explain-changes and adversarial-verify form one pipeline: the first briefs any change you ship, the second blind-audits the claims in that brief.
 
@@ -84,11 +87,11 @@ explain-changes and adversarial-verify form one pipeline: the first briefs any c
 
 ### What the harness installs
 
-Nineteen skills are written for this repo: ten with eval cases, plus `save`, `quick`, `think`, `heavy`, `agentview`, `pause`, `unpause`, `handsoff` and `handson`. Nine more are copied into [skills/third-party/](../skills/third-party/) with their licences. The rest are installed from their authors by the installer. Each worker has a short card for every skill in its line of work and reads one only when a step calls for it.
+Twenty skills are written for this repo: ten with eval cases, plus `save`, `adr`, `quick`, `think`, `heavy`, `agentview`, `pause`, `unpause`, `handsoff` and `handson`. Nine more are copied into [skills/third-party/](../skills/third-party/) with their licences. The rest are installed from their authors by the installer. Each worker has a short card for every skill in its line of work and reads one only when a step calls for it.
 
 | Source | Skills | Who gets a card |
 |---|---|---|
-| This repo | 19 | 10. `save`, `quick`, `think`, `heavy`, `agentview`, `pause`, `unpause`, `handsoff` and `handson` run in the main chat |
+| This repo | 20 | 10. `save`, `adr`, `quick`, `think`, `heavy`, `agentview`, `pause`, `unpause`, `handsoff` and `handson` run in the main chat |
 | [Matt Pocock](https://github.com/mattpocock/skills), copied here | 4 | builders. `prototype` also frontend, `writing-for-agents` also data and writing; `grilling` has no worker card (the `loop-me` skill runs it) |
 | [ECC](https://github.com/affaan-m/ECC), copied here | 1 | `database-migrations` (builders) |
 | [superpowers](https://github.com/obra/superpowers), four skills copied here | 4 | `brainstorming` (main chat), `test-driven-development`, `writing-plans`, `verification-before-completion` |
@@ -116,4 +119,4 @@ Every skill, when it is used and by whom: [docs/SKILLS.md](SKILLS.md).
 ### Installing one skill
 
 **One skill**: drop its folder into `~/.claude/skills/` (personal) or `.claude/skills/` (project). Claude loads a skill by its `SKILL.md` and triggers it from the description.
-Extra setup for single-skill installs: copy any agent files in a skill's `agents/` folder that have frontmatter into `~/.claude/agents/` (adversarial-verify). Some skills use optional companions or script dependencies named in their SKILL.md.
+Extra setup for single-skill installs: copy any agent files in a skill's `agents/` folder that have frontmatter into `~/.claude/agents/`. adversarial-verify ships none. It uses the harness `review-worker` and falls back to a `general-purpose` agent. Some skills use optional companions or script dependencies named in their SKILL.md.
