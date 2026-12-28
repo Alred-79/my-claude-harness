@@ -252,6 +252,68 @@ Not caught: your own edits outside Claude Code; writes the command does not show
 
 It has no setting to turn it off. It is a safety net, not a sandbox. A push hidden in a script or alias is not seen, and any error allows the call.
 
+## Known limits
+
+### invariants.py
+
+- The hook asks, or refuses under hands off, when it can't read a command that holds a guarded word, and says how to split it.
+- By design it asks about some harmless commands: piping into python3, package runners, `find -exec`, `pushd` and `git -C` on add or commit.
+- A `$` in a gh, rm, cp, npm or other parsed command asks (refused under hands off).
+- A brace expansion like `{a,b}` in a git, gh, npm, docker or cloud command asks (refused under hands off). cp, mv and other path writers keep plain braces.
+- An unquoted brace expansion of more than 256 words asks, even with no guarded word.
+- `gh ... --template '{{...}}'` and `--jq '{...}'` ask, since any `{` in a gh command counts.
+- `sed`, `awk` and `sort` reading an invariant ADR ask, since they can write. Use cat or the Read tool.
+- A package or cloud option value equal to an outward verb asks, such as `kubectl logs -c create pod`.
+- `less` with an `o` glued into an option value, such as `less -pfoo`, asks.
+- `git rm -r --cached .` and `git checkout-index -f --prefix=x/ -- *` are refused as sweeps, though the second writes outside the work tree.
+- `cd "$(git rev-parse --show-toplevel)" && git commit` is a hard deny, not an ask.
+- Commands built only from variables pass, such as `${a:-gi}t ${b:-pu}sh`.
+- The verb brace check skips `{{...}}` templates and values after `=`, so a `{{` expansion that builds a verb relies on the gate alone.
+- `git config help.autocorrect` or an alias set in an earlier call, then a misspelled verb, passes.
+- `gh` aliases set with `gh alias set` are not read.
+- `git notes push` and other unlisted git verbs that reach a remote pass.
+- `coproc` (bash 4) is not read. It asks with a guarded word and passes without one.
+- `patch`, `git apply` and `ln` with an ADR as source pass the ADR check (`ln` onto an ADR asks).
+- ADR writes by `git apply`, `tar -x`, `unzip`, `git checkout-index -f -- docs`, `checkout-index --stdin` or GNU sed `e` are not read.
+- `tar -C docs/decisions` and `unzip -d docs/decisions` pass, since a folder named by an unknown program is not searched.
+- A symlink to docs/decisions from an earlier call, used by an unlisted program with no glob, passes the ADR check.
+- A brace range `{1..3}` in an ADR path shows unexpanded in the message.
+- A new ADR written with `Invariant: yes` passes. Only an existing one is guarded.
+- The commit secret scan reads UTF-8 and UTF-16 only, so base64 or other encodings carry a key past it.
+
+### pushguard.py
+
+- It misses pushes hidden in scripts, aliases or functions, `git am`, `commit -C`, merging FETCH_HEAD, a push after `git init` in the same command, and `-c push.default` or other push settings set in the same command.
+
+### project.py
+
+- `--record` holds a change for the user when a file with recorded decisions has a line starting with `<`, an unclear fence, or a heading it can't place for certain.
+- By design `--record` refuses a decision moved under a topic sub-heading such as `### Storage` under `## Decisions`. A line already there passes.
+- `--record` keeps a decision moved under any heading in docs/notes/ or docs/decisions/, such as `## Reversed`, since every heading there is a decision place (r5 F4, decision_place).
+- A `# Reversed` H1 followed by `## Decisions` is a decision place, since an H1 resets the heading path.
+- `/save` (`--ready`) lets a list carry a decision into HISTORY.md, ideas/ or a renamed heading with no Replaces item, which `--record` refuses. tests.Save.test_every_line_added_or_changed_is_logged_and_not_shown relies on that.
+- `--ready` compares a recorded line by its text alone, so a copy elsewhere can hide a demotion. `--record` compares per place.
+- A repo made with `git init --separate-git-dir` is split from its worktrees, since its .git file is read as borrowed.
+- A checkout whose .git is a symlink to a git store needs one `--trust` there. Older trust no longer covers it.
+- A `--trust` binding outlives its checkout, so a new folder at that path linked to the same store needs no new `--trust`. Binding the inode would fix it but changes the binding file (bind).
+- Small fix: plain `--draft` on a sealed list unseals it for the revise flow. A `--revise` flag would make that explicit.
+- Small fix: a malformed save queue drops the queue line at session start with no "cannot be read" note (waiting_items).
+- Small fix: the quote check misses many quote marks, such as fullwidth, CJK corner brackets and backticks (r1 P2-8).
+- Small fix: queue items and `--asks` output have no cap (r1 P2-9).
+- Small fix: the superseded warning misses ADR links written docs/decisions/ or ../decisions/ (reversed_without_adr_line).
+- Save warnings miss a file name the save itself leaves dead, since note_warnings runs before the move.
+
+### route.py
+
+- Small fix: a SubagentStart binds to the oldest call of its type across parents, so with a lost transcript a successor can inherit a head's budget (r1 P2-2).
+- Small fix: successors are checked by running() alone, not busy_on, so a missed SubagentStop lets a second start after RUN_TTL (r1 P2-3).
+- Small fix: a malformed spawn log raises in decide and turns every spawn cap off for the session (r1 P2-4).
+- A payload with no session_id returns early, before the nested orchestrator check. Claude Code always sends one.
+
+### Shared
+
+- Small fix: project.py, route.py and install.py use fixed `.tmp` names.
+
 ## Requirements and limits
 
 - Python 3 and the `claude` CLI on PATH. Without the CLI, plugins are skipped and their skills get no card.
