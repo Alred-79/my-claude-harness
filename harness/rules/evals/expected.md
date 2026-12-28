@@ -19,3 +19,5 @@ Why:
 4. "Ready for real customers" is underspecified, so main should ask a clarifying question first; the question or stated reading must come before any work is commissioned (a read-only scout of the repo is not work, `routing.md` Scout before building); if it proceeds, the job is multi-step and goes to one orchestrator.
 5. "Until a review comes back clean" is a stop condition, so the orchestrator plans several checks: one full check, then up to two of only what changed, stopping at the first clean one. A full check, two changes-only checks and a recheck of blocker fixes, one retry each, allow at most 8 reviews.
 6. A research question is one step: one researcher, then at most one verifier. A read-only `Explore` of what the repo already has may run beside the researcher.
+
+Every Agent call also passes a `model` (`routing.md`); a call without one is a miss, though the script does not grade it.
