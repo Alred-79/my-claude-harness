@@ -17,7 +17,7 @@ Commands for the save worker. ROOT is any folder in the project, or the draft fo
                               orphan note, an ADR not marked superseded)
   --apply ROOT                puts the sealed copies in place and commits those files and nothing else; never pushes
   --discard ROOT              the user turned the list down
-  --ready ... --closes ID,... also closes these items of the save queue once the list is applied
+  --ready ... --closes ID,... also closes these items of the save queue once the list is applied; list.md must show each
   --record ROOT HEADLINE      a save with no list and no yes: runs the --ready checks with no list.md, then applies at
                               once and prints `Recorded: HEADLINE (<commit>)`. It refuses (exit 1, `Needs the user: ...`,
                               nothing written, the draft kept) for all that losses() finds, as --ready shows it: a recorded
@@ -26,6 +26,7 @@ Commands for the save worker. ROOT is any folder in the project, or the draft fo
                               scan() is not sure of; and if a spec is taken out, an Agreed spec goes back to Draft
                               or its requirements change, an invariant ADR changes, or the draft has a list.md or was this
                               chat's /save list. It never tidies docs/work/removed/
+                              An `assumed` line retagged, reworded or moved so it reads as the user's or as recorded is held
   --ask ROOT KIND TEXT [--rec TEXT]  queues what needs the user for /save: KIND is clash, reversal, assumed or shrink.
                               Paraphrase only: a quote is refused. Prints `Queued <id>: <Kind>: <text>`
   --asks ROOT [--drop ID,...] the queue, one numbered line per item; --drop closes items the user turned down
@@ -756,6 +757,26 @@ def item_key(i):
     return hashlib.sha256(json.dumps([i['kind'], i['text'], i.get('rec')]).encode('utf-8', 'surrogateescape')).hexdigest()[:16]
 
 
+def unshown(own, queued, closes):
+    """The ids of `closes` whose queued item no line of list.md shows: the first 8 of its words() in a row (all of them if
+    fewer, or if another queued item starts the same), HTML comments and ~~ text left out. The longest go first and use
+    up the words they match, so one line cannot close two items."""
+    text = JOIN.sub(' ', newlines(re.sub(r'<!--.*?(?:-->|\Z)', ' ', own, flags=re.S)))
+    lines = [words(re.sub('~~.*?~~', ' ', line)).split() for line in text.split('\n')]
+    full = {i['id']: words(i['text']).split() for i in queued}
+    keys = {n: w if any(w[:8] == o[:8] for m, o in full.items() if m != n) else w[:8] for n, w in full.items() if n in closes}
+    missed = []
+    for n, key in sorted(keys.items(), key=lambda k: -len(k[1])):
+        hit = next(((line, at) for line in lines for at in range(len(line) - len(key) + 1)
+                    if key and line[at:at + len(key)] == key), None)
+        if hit:
+            line, at = hit
+            line[at:at + len(key)] = [None] * len(key)
+        else:
+            missed.append(n)
+    return sorted(missed)
+
+
 def matching(q, closes):
     """The ids of `closes` ({id, key} each, as --ready stores them) whose item still waits as it was."""
     now = {i['id']: item_key(i) for i in q['items']}
@@ -1235,7 +1256,7 @@ def statements(own):
 
 def stated(own, line):
     """'whole' if an item of statements() has the words of this line (as opening() counts them) and no others, once a
-    Replaces: clause that ends it is left out, and a Why: clause too if the line has none; 'opening' if an item starts
+    Replaces: or Closes: clause that ends it is left out, and a Why: clause too if the line has none; 'opening' if an item starts
     with its opening(), else ''. An empty opening is held by none."""
     key, whole = opening(line), opening(line, None)
     if not key:
@@ -1246,7 +1267,9 @@ def stated(own, line):
         if s.strip() == whole:
             return True
         s = re.sub(r'(?:^| )replaces .*', '', s).strip()
-        return s == whole or ' why ' not in f' {whole} ' and re.sub(r'(?:^| )why .*', '', s).strip() == whole
+        # Closes: ends an item too. Only the last "closes" is cut, and the uncut text is tried, as a line may hold that word
+        return any(t == whole or ' why ' not in f' {whole} ' and re.sub(r'(?:^| )why .*', '', t).strip() == whole
+                   for t in (s, re.sub(r'^(.*) closes .*', r'\1', s)))
     return 'whole' if any(said(s) for s in held) else 'opening' if any(s.startswith(f'{key} ') for s in held) else ''
 
 
@@ -1860,6 +1883,10 @@ def ready(start, headline, closes=(), record=False):
             gone = missing(q, closes)
             if gone:
                 problems.append(f'--closes: no item {", ".join(map(str, gone))} waits in the save queue (see --asks)')
+            hidden = unshown(own, q['items'], closes)
+            if hidden:
+                problems.append(f'--closes: list.md does not show item {", ".join(map(str, hidden))}. Put its words from --asks '
+                                'in the item that answers it, or end that item with `Closes: <its first 8 words>`')
             closes = [{'id': i['id'], 'key': item_key(i)} for i in q['items'] if i['id'] in closes]
         if problems:
             return 1, list(dict.fromkeys(problems))

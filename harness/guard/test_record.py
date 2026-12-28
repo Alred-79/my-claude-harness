@@ -510,10 +510,83 @@ class Record(ProjectCase):
         self.assertNotEqual(self.cli('--apply', self.root)[0], 0)
         self.assertIn('- moved on', self.read('docs/STATE.md'))
 
+    def test_the_adr_skill_leaves_a_waiting_list_sealed(self):
+        at = self.draft('docs/PROJECT.md')
+        self.edit(at, 'docs/PROJECT.md', self.add('Use Redis. Why: a.'))
+        self.put(os.path.join(at, 'list.md'), '1. Use Redis. Why: a.')
+        self.assertEqual(self.cli('--ready', self.root, 'Save')[0], 0)
+        waits, = project.waiting(self.root)
+        with open(os.path.join(HERE, '..', '..', 'skills', 'adr', 'SKILL.md')) as f:
+            skill = f.read()
+        command = re.search(r'project\.py" (--draft [^`]+)`', skill)[1]
+        name = 'docs/decisions/0001-push.md'
+        args = command.replace('<project>', self.root).replace('docs/decisions/NNNN-<slug>.md', name).split()
+        code, out = self.cli(*args)
+        self.assertEqual(code, 0, out)
+        self.edit(out.splitlines()[0].split('draft: ')[1], name, ADR)
+        code, out = self.record('Never push')
+        self.assertEqual(code, 0, out)
+        self.assertTrue(out.startswith('Recorded: Never push'), out)
+        self.assertIn('`Recorded:`', skill)
+        self.assertEqual(self.read(name), ADR)
+        still, = project.waiting(self.root)
+        self.assertEqual((still['id'], still['sealed'], still['list']), (waits['id'], waits['sealed'], waits['list']))
+
+    def test_closes_refuses_an_item_the_list_does_not_show(self):
+        self.ask('clash', 'Postgres against SQLite for the job queue of the app')
+        self.ask('shrink', 'The storage decision is long')
+        at = self.draft('docs/PROJECT.md')
+        self.edit(at, 'docs/PROJECT.md', self.add('Use Redis. Why: a.'))
+
+        def ready(shown, closes='1,2'):
+            self.put(os.path.join(at, 'list.md'), f'1. Use Redis. Why: a.\n{shown}')
+            return self.cli('--ready', self.root, 'Save', '--closes', closes)
+
+        for shown in ('', '<!-- The storage decision is long -->', '2. ~~The storage decision is long~~',
+                      '2. The storage decision is\n3. long'):
+            with self.subTest(shown):
+                code, out = ready(shown, '2')
+                self.assertEqual(code, 1, out)
+                self.assertIn('--closes: list.md does not show item 2', out)
+        code, out = ready('2. Postgres against SQLite for the job queue of: SQLite.\n3. Unrelated.')  # first 8 words
+        self.assertIn('list.md does not show item 2', out)
+        self.assertNotIn('item 1', out)
+        code, out = ready('2. Keep it. Closes: Postgres against SQLite for the job queue of, the storage\n   decision is long')
+        self.assertEqual(code, 0, out)
+
+    def test_one_line_cannot_close_two_items(self):
+        self.ask('clash', 'Use Redis for the cache')
+        self.ask('clash', 'Use Redis')
+        at = self.draft('docs/PROJECT.md')
+        self.edit(at, 'docs/PROJECT.md', self.add('Use Redis for the cache. Why: a.'))
+        listed = os.path.join(at, 'list.md')
+        self.put(listed, '1. Use Redis for the cache. Why: a.')
+        code, out = self.cli('--ready', self.root, 'Save', '--closes', '1,2')
+        self.assertIn('list.md does not show item 2', out)
+        self.put(listed, '1. Use Redis for the cache. Why: a.\n2. Use Redis: yes.')
+        code, out = self.cli('--ready', self.root, 'Save', '--closes', '1,2')
+        self.assertEqual(code, 0, out)
+
+    def test_closes_needs_every_word_when_another_item_starts_the_same(self):
+        for end in ('jobs', 'sessions'):
+            self.ask('clash', f'Use Postgres and not SQLite for all the {end}')
+        at = self.draft('docs/PROJECT.md')
+        self.edit(at, 'docs/PROJECT.md', self.add('Use Redis. Why: a.'))
+        listed = os.path.join(at, 'list.md')
+        self.put(listed, '1. Use Redis. Why: a.\n2. Use Postgres and not SQLite for all the jobs.')
+        code, out = self.cli('--ready', self.root, 'Save', '--closes', '2')
+        self.assertIn('list.md does not show item 2', out)
+        self.assertEqual(self.cli('--ready', self.root, 'Save', '--closes', '1')[0], 0)
+
+    def test_a_closes_clause_does_not_stop_an_item_stating_its_line(self):
+        line = 'Use Redis. Why: a. (you, 2026-12-28)'
+        self.assertEqual(project.stated('1. Use Redis. Why: a. Closes: the storage decision', line), 'whole')
+        self.assertEqual(project.stated('1. Use Redis. Closes: the storage decision', 'Use Redis. (2026-12-28)'), 'whole')
+
     def test_a_kept_item_closes_with_no_change(self):  # I-F6
         self.ask('shrink', 'The storage decision is long')
         at = self.draft('docs/PROJECT.md')
-        self.put(os.path.join(at, 'list.md'), '1. Keep the storage decision as it is.')
+        self.put(os.path.join(at, 'list.md'), '1. Keep it: The storage decision is long.')
         code, out = self.cli('--ready', self.root, 'Keep storage', '--closes', '1')
         self.assertEqual(code, 0, out)
         self.assertIn('Saved', self.apply())
@@ -687,9 +760,9 @@ class Record(ProjectCase):
             self.ask('clash', f'item {n}')
         at = self.draft('docs/PROJECT.md')
         self.edit(at, 'docs/PROJECT.md', self.add('Use Redis. Why: a.'))
-        self.put(os.path.join(at, 'list.md'), '1. Use Redis. Why: a.')
+        self.put(os.path.join(at, 'list.md'), '1. Use Redis. Why: a.\n2. item 0.\n3. item 2.')
         self.assertIn('no item 9 waits', self.cli('--ready', self.root, 'Save', '--closes', '1,9')[1])
-        self.put(os.path.join(at, 'list.md'), '1. Use Redis. Why: a.')
+        self.put(os.path.join(at, 'list.md'), '1. Use Redis. Why: a.\n2. item 0.\n3. item 2.')
         code, out = self.cli('--ready', self.root, 'Save', '--closes', '1,3')
         self.assertEqual(code, 0, out)
         self.assertEqual(self.cli('--asks', self.root)[1], '2. Clash: item 1.\n')  # held until the yes
@@ -697,7 +770,7 @@ class Record(ProjectCase):
         self.assertEqual(self.cli('--asks', self.root)[1], '2. Clash: item 1.\n')
         at = self.draft('docs/PROJECT.md')
         self.edit(at, 'docs/PROJECT.md', self.add('Ship weekly. Why: b.'))
-        self.put(os.path.join(at, 'list.md'), '1. Ship weekly. Why: b.')
+        self.put(os.path.join(at, 'list.md'), '1. Ship weekly. Why: b.\n2. item 1.')
         self.shown = self.cli('--ready', self.root, 'Save', '--closes', '2')[1].rstrip('\n')
         self.say(self.shown)
         self.assertEqual(self.compact('yes')[0], 0)
@@ -810,7 +883,7 @@ class Record(ProjectCase):
         self.ask('clash', 'old one')
         at = self.draft('docs/PROJECT.md')
         self.edit(at, 'docs/PROJECT.md', self.add('Use Redis. Why: a.'))
-        self.put(os.path.join(at, 'list.md'), '1. Use Redis. Why: a.')
+        self.put(os.path.join(at, 'list.md'), '1. Use Redis. Why: a.\n2. old one.')
         self.assertEqual(self.cli('--ready', self.root, 'Save', '--closes', '1')[0], 0)
         os.remove(project.queue_path(self.root))
         self.assertEqual(self.ask('clash', 'brand new unrelated')[1], 'Queued 1: Clash: brand new unrelated\n')
