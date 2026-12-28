@@ -44,4 +44,16 @@ Where the work stands; finished work is taken out.
 - Save warnings miss a file name the save itself leaves dead (note_warnings runs before the move).
 - Push guard misses pushes hidden in scripts, aliases or functions, `git am`, `commit -C`, merging FETCH_HEAD, a push after `git init` in the same command, and `-c push.default` and other push-affecting `-c` or config set in the same command.
 - The invariants hook now asks about some harmless commands, such as piping into python3, package runners, find -exec, pushd and `git -C` on add or commit. That is by design, since parsing them failed review after review.
+- The structural gate in the invariants hook also catches harmless commands. `git add a && git commit` in one call, heredoc commit messages, `rm x 2>/dev/null`, a relative `cd sub &&` and guarded words next to pipes now ask under hands on and deny under hands off. The deny message tells the model to run each step as its own simple command. That is by design.
+- `rm -r $x` passes when x was set in an earlier call, since a path holding a variable skips the ADR check. In one call `x=docs; rm -r $x` asks through the gate.
+- `cd "$(git rev-parse --show-toplevel)" && git commit` is a hard deny, not an ask.
+- `git checkout-index -a -f` and `git read-tree -u --reset` pass the invariants hook.
+- `patch`, `git apply` and `ln` with the ADR as source pass the ADR check; `ln` onto an ADR asks.
+- bash 4 `coproc` is not read; `coproc` with a guarded word asks through the gate, one without passes.
+- A new ADR written with `Invariant: yes` passes; only an existing one is guarded.
+- A brace range `{1..3}` in an ADR path surfaces with the path unexpanded in the message.
+- `/save` (`--ready`) still lets a list carry a decision into HISTORY.md, ideas/ or a renamed heading without a Replaces item, while `--record` refuses it. tests.Save.test_every_line_added_or_changed_is_logged_and_not_shown relies on that.
 - Plain `--draft` on a sealed list still unseals it for the revise flow; a `--revise` flag would make that explicit (minor, project.py).
+- A malformed save queue drops the queue line at session start without the "cannot be read" note (minor, project.py waiting_items).
+- A decision struck out with `~~` or wrapped in an HTML comment passes --record, since bare() drops markup (minor, project.py).
+- route.py returns early on a payload with no session_id, before the nested orchestrator check; Claude Code always sends one (minor).

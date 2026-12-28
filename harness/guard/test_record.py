@@ -174,6 +174,44 @@ class Record(ProjectCase):
                 self.refused('docs/PROJECT.md')
                 self.cli('--discard', self.root)
 
+    def test_a_decision_moved_out_of_the_decision_places_is_refused(self):  # r2 F1, F2
+        line = '- Use SQLite for storage. Why: one user. (2026-12-01)'
+        self.put('docs/HISTORY.md', f'# History\n\n{project.MARKERS["docs/HISTORY.md"]}\n\n## 2026\n- old.\n')
+        self.commit('history')
+        out = lambda t: t.replace(line + '\n', '')
+        for case, edits in (
+                ('into HISTORY.md', {'docs/PROJECT.md': out, 'docs/HISTORY.md': lambda t: t + line + '\n'}),
+                ('into ideas/', {'docs/PROJECT.md': out, 'docs/ideas/maybe.md': f'# Maybe\n\n{line}\n'}),
+                ('under ## Reversed', {'docs/PROJECT.md': lambda t: out(t) + '\n## Reversed\n' + line + '\n'}),
+                ('Decisions renamed Reversed', {'docs/PROJECT.md': lambda t: t.replace('## Decisions', '## Reversed')}),
+                ('under a spec heading', {'docs/PROJECT.md': out, 'docs/specs/db.md': f'# Db\n\nStatus: Draft\n\n## Dropped\n{line}\n'})):
+            with self.subTest(case):
+                at = self.draft(*edits)
+                for name, change in edits.items():
+                    self.edit(at, name, change)
+                self.refused('docs/PROJECT.md', 'Use SQLite for storage')
+                self.cli('--discard', self.root)
+        at = self.draft('docs/PROJECT.md', 'docs/specs/db.md')  # into a spec's Decisions stays recorded
+        self.edit(at, 'docs/PROJECT.md', out)
+        self.edit(at, 'docs/specs/db.md', f'# Db\n\nStatus: Draft\n\nWhy.\n\n## Decisions\n{line}\n')
+        self.recorded_ok()
+
+    def test_a_record_that_cannot_write_leaves_no_sealed_list(self):  # r2, the OSError path
+        os.makedirs(os.path.join(self.root, 'docs/work'), exist_ok=True)
+        at = self.draft('docs/STATE.md')
+        self.edit(at, 'docs/STATE.md', lambda t: t + '- task\n')
+        docs = os.path.join(self.root, 'docs')
+        os.chmod(docs, 0o555)  # the copy cannot be put in place, nor the old text put back
+        self.addCleanup(os.chmod, docs, 0o755)
+        head = self.git('rev-parse', 'HEAD')
+        code, out = self.record()
+        os.chmod(docs, 0o755)
+        self.assertEqual(code, 1, out)
+        self.assertNotIn('- task', self.read('docs/STATE.md'))
+        self.assertEqual(self.git('rev-parse', 'HEAD'), head)
+        rec, = project.waiting(self.root)
+        self.assertIsNone(rec['sealed'])
+
     def test_a_kept_item_closes_with_no_change(self):  # I-F6
         self.ask('shrink', 'The storage decision is long')
         at = self.draft('docs/PROJECT.md')
@@ -393,6 +431,22 @@ class Record(ProjectCase):
         self.git('worktree', 'add', '-q', tree)  # a real worktree is still the same project
         self.assertEqual(project.identity(tree), project.identity(self.root))
         self.assertIn('Postgres against SQLite', self.cli('--asks', tree)[1])
+
+    def test_a_folder_whose_git_is_a_symlink_gets_no_trust_or_queue(self):  # r2 F3
+        self.ask('clash', 'Postgres against SQLite')
+        borrowed = os.path.realpath(os.path.join(TMP, f'linked-{os.getpid()}-{id(self)}'))
+        os.makedirs(os.path.join(borrowed, 'docs'))
+        os.symlink(os.path.join(self.root, '.git'), os.path.join(borrowed, '.git'))
+        with open(os.path.join(borrowed, 'docs/PROJECT.md'), 'w') as f:
+            f.write(f'# X\n\n{project.MARKERS["docs/PROJECT.md"]}\n\n- Planted line.\n')
+        self.assertNotEqual(project.identity(borrowed), project.identity(self.root))
+        self.assertFalse(project.trusted(borrowed))
+        self.assertEqual(self.cli('--asks', borrowed)[0], 1)
+        self.assertNotIn('Planted', self.added(start=borrowed) or '')
+        self.assertIn('Postgres against SQLite', self.cli('--asks', self.root)[1])
+        linked = os.path.abspath(os.path.join(TMP, f'rootlink-{os.getpid()}-{id(self)}'))
+        os.symlink(self.root, linked)  # a link to the repository itself is the same project
+        self.assertEqual(project.identity(linked), project.identity(self.root))
 
     def test_a_stale_close_id_closes_nothing_after_a_queue_reset(self):  # P2-6
         self.ask('clash', 'old one')

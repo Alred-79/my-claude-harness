@@ -158,7 +158,8 @@ def identity(root):
         return os.path.realpath(root)
     top, common = out.split('\n')
     top, common = os.path.realpath(top), os.path.realpath(os.path.join(root, common))
-    if os.path.isdir(os.path.join(top, '.git')) and os.path.realpath(os.path.join(top, '.git')) == common:
+    dot = os.path.join(top, '.git')  # a symlink to another repository's .git borrows it, as a gitdir file does
+    if os.path.isdir(dot) and not os.path.islink(dot) and os.path.realpath(dot) == common:
         return common
     listed = git(common, 'worktree', 'list', '--porcelain')[1]
     trees = {os.path.realpath(line[len('worktree '):]) for line in listed.split('\n') if line.startswith('worktree ')}
@@ -873,6 +874,15 @@ def parked(name, section):
     return bool(re.match(r'later\b', section)) and (name == 'docs/PROJECT.md' or name.startswith('docs/notes/'))
 
 
+def decision_place(name, section):
+    """Whether a recorded line moved here stays a decision: under a ## Decision(s) heading, or anywhere in docs/notes/ or
+    docs/decisions/, but never in docs/HISTORY.md or docs/ideas/, the old layout that holds nothing current. A line moved
+    under any other heading, such as ## Reversed, is taken out."""
+    if name == 'docs/HISTORY.md' or name.startswith('docs/ideas/'):
+        return False
+    return bool(re.match(r'decisions?\b', section)) or name.startswith(('docs/notes/', 'docs/decisions/'))
+
+
 def other_notes(root, rec):
     """{name: its text} of every note outside this save's own files and docs/work/, progress lines left out."""
     found = {}
@@ -1012,7 +1022,7 @@ def stated(own, line):
     return 'whole' if any(said(s) for s in held) else 'opening' if any(s.startswith(f'{key} ') for s in held) else ''
 
 
-def recorded_changes(files, was, own=''):
+def recorded_changes(files, was, own='', record=False):
     """(shown, problems). shown: (kind, text) for each line under RECORDED, unnumbered; kind 'new' is a line new in this
     save, which --record lets through. Each recorded() line of the old text (on disk at the
     draft, or last saved) whose bare() text lands recorded in no file of the save, as when it is taken out, reworded, or put
@@ -1022,6 +1032,9 @@ def recorded_changes(files, was, own=''):
     the user changed may go), each recorded line new to the save that no item states, and a spec made Agreed that no
     item names."""
     old, new, agreed, live = {}, {}, {}, set()  # live: (file, line) of a recorded line not parked, in the old text or new
+    # With record (--record), a recorded line stays live only in a decision_place() or where it was: (file, heading,
+    # bare() text) of each old line in places. A /save list keeps the old rule, so a renamed Decisions heading passes there.
+    places = set()
     for name, f in files.items():
         spec = under(name, 'docs/specs/')
         agreed[name] = (spec and 'Agreed' in (spec_status(f['base']), spec_status(was[name])),
@@ -1032,7 +1045,10 @@ def recorded_changes(files, was, own=''):
                 for section, line, item in lines_in(text, name):
                     rec = recorded(line, section, status, name, item)
                     lines[line] = lines.get(line, False) or rec
-                    if rec and not parked(name, section):
+                    if into is old:
+                        places.add((name, section, bare(line)))
+                    if rec and not parked(name, section) and (
+                            into is old or not record or decision_place(name, section) or (name, section, bare(line)) in places):
                         live.add((into is new, name, line))
     landed = {}  # bare() text: [recorded anywhere, its tags in each file, recorded somewhere not parked]
     for name, lines in new.items():
@@ -1411,7 +1427,7 @@ def ready(start, headline, closes=(), record=False):
         old = {name: raw(root, name) for name in files}
         moved = aside(root, old, {name: f['new'] for name, f in files.items()}, committable(root, list(files))[0])
         # Shown: list.md, then the recorded decisions this save takes out, rewords or retags. The rest is in the log.
-        (found, owed), top = recorded_changes(files, was, own), max(map(int, numbers), default=0)
+        (found, owed), top = recorded_changes(files, was, own, record), max(map(int, numbers), default=0)
         # An invariant ADR changed or removed is one more line, which the user's yes or keep answers
         inv = invariant_changes(files, was)
         found = [('invariant', line) for line in inv] + found  # on top of its own lines, which stay shown and owed
@@ -1444,7 +1460,7 @@ def ready(start, headline, closes=(), record=False):
         if record:
             try:
                 done = apply(rec, tidy=False)
-            except No:
+            except (No, OSError):  # an OSError too, as when a file cannot be put back
                 rec['sealed'] = None  # an empty list would match any message, so no /compact yes may apply it
                 keep(rec)
                 raise
