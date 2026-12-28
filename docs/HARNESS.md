@@ -307,6 +307,9 @@ It has no setting to turn it off. It is a safety net, not a sandbox. A push hidd
 
 - A new line that contradicts a decision can be saved without a hold.
 - An untagged paragraph or a separate fence can change without a hold.
+- An assumed line taken out in one background save and added as the user's in a later one isn't seen, since each save is checked on its own.
+- `Superseded ...` put under an ADR's title, or a changed `Status:` in an ADR with no tag and no `Invariant: yes`, isn't held or listed.
+- A wrapped line that starts with a number and a dot reads as a new item, so a tag added there can go unseen.
 - Renderer add-ons (`:::`, `$$`) aren't judged.
 - A UTF-16 note isn't read as holding decisions.
 - A move between two lists under the same headings isn't seen.
