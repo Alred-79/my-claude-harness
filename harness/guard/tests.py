@@ -1047,7 +1047,7 @@ class Spawns(unittest.TestCase):
             self.event('SubagentStop', f'c{i}')
         out = self.spawn(parent='o1', parent_type='orchestrator')
         self.assertTrue(self.denied(out))
-        self.assertIn('return to main', self.reason(out))
+        self.assertIn('HANDOFF block', self.reason(out))
         self.assertFalse(self.denied(self.spawn(parent='o2', parent_type='orchestrator')))  # a new task, a new budget
 
     def test_duplicate_of_a_running_task_is_denied(self):
@@ -1398,17 +1398,46 @@ class Successors(unittest.TestCase):
         self.assertTrue(self.denied(out))
         self.assertIn('all 1', self.reason(out))
 
+    def workers(self, parent='o1'):
+        """How many workers `parent` may start one after another, and the reason the next was refused."""
+        for i in range(route.ORCHESTRATOR_SPAWNS + 1):
+            out = self.next(f'Do part {i}.', parent=parent, subagent_type='worker-sonnet', model='sonnet')
+            if self.denied(out):
+                return i, self.reason(out)
+            self.event('SubagentStart', f'{parent}-w{i}')
+            self.event('SubagentStop', f'{parent}-w{i}')
+
+    def test_a_heads_workers_leave_a_spawn_for_every_successor_it_may_still_start(self):
+        """With main's `successors: 8`, 15 workers used up the task's spawns and the chain ended before its first successor."""
+        self.head(8)
+        count, reason = self.workers()
+        self.assertEqual(count, route.ORCHESTRATOR_SPAWNS - 8)
+        self.assertIn('kept for the 8 successors', reason)
+        for i in range(8):
+            self.assertFalse(self.denied(self.next(f'Continue from HANDOFF {i}.\nsuccessors: 0')), i)
+            self.finish(f's{i}')
+        self.assertIn('HANDOFF block', self.reason(self.next('Continue again.\nsuccessors: 0')))
+
     def test_successors_count_toward_the_15_spawns(self):
         self.head(3)
         self.assertFalse(self.denied(self.next()))
-        for i in range(route.ORCHESTRATOR_SPAWNS - 1):
-            self.assertFalse(self.denied(self.spawn(parent='o1', parent_type='orchestrator')), i)
-            self.event('SubagentStart', f'c{i}')
-            self.event('SubagentStop', f'c{i}')
-        out = self.next('Continue from the second HANDOFF.\nsuccessors: 0')
-        self.assertTrue(self.denied(out))
-        self.assertIn('return to main', self.reason(out))
-        self.assertFalse(self.denied(self.spawn(parent='o2', parent_type='orchestrator')))  # a successor has its own 15
+        self.finish()
+        self.assertEqual(self.workers()[0], route.ORCHESTRATOR_SPAWNS - 3)   # one used, two kept
+        self.assertEqual(self.workers('o2')[0], route.ORCHESTRATOR_SPAWNS)   # a successor has its own 15
+        own_state(self)
+        self.head(route.ORCHESTRATOR_SPAWNS + 5)   # a budget past the 15 does not lift them
+        for i in range(route.ORCHESTRATOR_SPAWNS):
+            self.assertFalse(self.denied(self.next(f'Continue {i}.\nsuccessors: 0')), i)
+            self.finish(f's{i}')
+        self.assertIn('HANDOFF', self.reason(self.next('Continue once more.\nsuccessors: 0')))
+
+    def test_a_successor_out_of_spawns_is_told_to_end_on_a_handoff(self):
+        """Its head starts the next one only from a HANDOFF; the refusal asked for a plain return to main."""
+        self.head(brief=self.NEXT, parent='o2')
+        count, reason = self.workers('o2')
+        self.assertEqual(count, route.ORCHESTRATOR_SPAWNS)
+        self.assertIn('HANDOFF block', reason)
+        self.assertNotIn('main', reason)
 
     def test_main_is_unaffected_and_a_worker_gets_no_successor_rules(self):
         self.head(2, parent='w1')
@@ -6491,12 +6520,14 @@ class PushGuard(unittest.TestCase):
 ROOT = os.path.dirname(os.path.dirname(HERE))
 
 HANDS_MAIN = ('Hands off is on for this chat (/handson turns it off). Iterate until a stop condition, using your own judgement, '
-              'creative liberty and side tasks; an unspecced ask runs now. Ask nothing and end no turn on a question. Name '
-              'every choice as assumed, one commit per step. Always surface steps, /adr invariants and guard refusals still '
-              'hold: skip them and list them as waiting.')
+              'creative liberty and side tasks; an unspecced ask runs now. Ask nothing and end no turn on a question, '
+              'except before a build starts (its cost, or readings that would build different things). Name every choice as '
+              'assumed, one commit per step. Always surface steps the user has not said yes to, /adr invariants and guard '
+              'refusals still hold: skip them and list them as waiting.')
 HANDS_SUB = ('Hands off: the user typed /handsoff in this chat. Where your rules say to ask or to return a real fork as '
              'open, take the recommended option, mark it assumed and list it in your report; an unspecced ask runs now. Skip '
-             'always surface steps, /adr invariants and guard refusals, and list them as waiting.')
+             'always surface steps (unless your brief says the user said yes), /adr invariants and guard refusals, and list '
+             'them as waiting.')
 
 
 class HandsLevel(unittest.TestCase):

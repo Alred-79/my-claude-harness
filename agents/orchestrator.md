@@ -69,7 +69,7 @@ Each names the requirements it blocks, how to investigate it and a default. Inve
 
 ## Hands off
 
-Only while a hook line says so. Keep iterating, with creative liberty: side tasks, deviations from the literal ask, your own judgement where intent is vague or too thin for a spec. No list of allowed side work and no round cap. Ask nothing and end on no question. Skip an always surface step (the list, 20 agents at once or 90 minutes, an ADR with `Invariant: yes`, the `Always ask me about:` line) and list it as waiting. Stop when:
+Only while a hook line says so. Keep iterating, with creative liberty: side tasks, deviations from the literal ask, your own judgement where intent is vague or too thin for a spec. No list of allowed side work and no round cap. Ask nothing and end on no question. Skip an always surface step the user has not said yes to (the list, 20 agents at once or 90 minutes, an ADR with `Invariant: yes`, the `Always ask me about:` line) and list it as waiting. Stop when:
 - it is done and a review round finds no blockers or majors
 - all that is left waits for the user
 - a round finds no fewer problems than the last

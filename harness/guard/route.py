@@ -18,7 +18,8 @@
    may start up to N `orchestrator` successors, one at a time and each in the foreground: a call that sets
    `run_in_background` to true is refused. An absent key passes, since an orchestrator's own Agent tool has no such
    parameter; where it has one, the orchestrator passes `false` and waits for the report either way. Every `successors:` line in the
-   successor's brief must be 0, so the depth stays two below main. They count toward its ORCHESTRATOR_SPAWNS. Its brief is read from its own transcript,
+   successor's brief must be 0, so the depth stays two below main. They count toward its ORCHESTRATOR_SPAWNS, and
+   its workers may not take the spawns kept for them (SPAWNS_KEPT). Its brief is read from its own transcript,
    else from the spawn the router bound to it at SubagentStart.
    burst.py's limits across all chats are applied here too, so that only a call that may start is recorded.
 5. The main conversation discusses and commissions: it may use only MAIN_TOOLS, plus reading a skill's files
@@ -276,6 +277,8 @@ NESTED_ORCHESTRATOR = ('Not started: only the main chat starts an orchestrator, 
                        'successor. Do the work with workers yourself, or end on your HANDOFF block so main can start one.')
 SUCCESSORS_USED = ('Not started: you have started all {n} successors your brief allows. Return the last successor\'s '
                    'report to main as your own, with its HANDOFF block if it ended on one.')
+SPAWNS_KEPT = ('Not started: your last {n} spawns are kept for the {n} successors your brief still allows. If work is left, '
+               'start `orchestrator` now with your HANDOFF block and the line `successors: 0`.')
 
 
 def background_on(flag):
@@ -343,10 +346,11 @@ def check_spawn(hook, kind, prompt, description='', full=None, background=None, 
     with SpawnLog(session) as log:
         mine = [s for s in log.data['spawns'] if s['parent'] == parent and running(s, now)]
         chains = log.data.setdefault('successors', {})
-        if successor:
+        if tier == 'orchestrator':
             brief = own_brief(hook)
             budget = successor_budget(brief) if brief is not None else next(
                 (s.get('successors') for s in log.data['spawns'] if s.get('child') == parent), None)
+        if successor:
             if not budget:
                 found = (f'it says `successors: {budget}`' if budget is not None
                          else 'none was found' if brief is not None or any(s.get('child') == parent for s in log.data['spawns'])
@@ -356,9 +360,14 @@ def check_spawn(hook, kind, prompt, description='', full=None, background=None, 
                 return SUCCESSOR_BACKGROUND
             if not no_chain(prompt):
                 return SUCCESSOR_LINE
-        if tier == 'orchestrator' and log.data['counts'].get(parent, 0) >= ORCHESTRATOR_SPAWNS:
-            return (f'This orchestrator has used its {ORCHESTRATOR_SPAWNS} spawns for this task. '
-                    'Stop dispatching and return to main with what is done, the open items and your recommendation.')
+        if tier == 'orchestrator':
+            left = ORCHESTRATOR_SPAWNS - log.data['counts'].get(parent, 0)
+            if left <= 0:   # a chain head starts the next successor only from a HANDOFF
+                return (f'This orchestrator has used its {ORCHESTRATOR_SPAWNS} spawns for this task. Stop dispatching. If '
+                        'work is left, end on a HANDOFF block with what is done, what is left and your recommendation.')
+            kept = (budget or 0) - chains.get(parent, 0)
+            if not successor and left <= kept:
+                return SPAWNS_KEPT.format(n=left)
         if successor and chains.get(parent, 0) >= budget:
             return SUCCESSORS_USED.format(n=budget)
         if successor and any(s.get('successor') for s in mine):
