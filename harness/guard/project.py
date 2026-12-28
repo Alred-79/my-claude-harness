@@ -149,27 +149,91 @@ def record_file():
     return state('projects')
 
 
-def identity(root):
-    """The repository's shared .git folder, so every branch and worktree is one project; without git, the folder. A
-    folder whose .git file points at another repository's git folder, and which that repository does not know as one of
-    its worktrees, is a project of its own: the folder."""
+def bound_file():
+    """Checkouts whose .git is a symlink to a git folder kept elsewhere, bound to it by the user's --trust: one JSON
+    [git folder, checkout] per line."""
+    return state('bound')
+
+
+def git_dirs(root):
+    """(the checkout's top, its shared git folder), both real paths, or None outside git."""
     code, out, _ = git(root, 'rev-parse', '--show-toplevel', '--git-common-dir')
     if code or len(out.split('\n')) != 2:
-        return os.path.realpath(root)
+        return None
     top, common = out.split('\n')
-    top, common = os.path.realpath(top), os.path.realpath(os.path.join(root, common))
-    # A symlink to another repository's .git borrows it, as a gitdir file does. A symlink to a git folder kept outside
-    # every checkout, a name other than .git, is this folder's own: git names no other checkout of it as its main one.
-    dot = os.path.join(top, '.git')
-    if os.path.isdir(dot) and os.path.realpath(dot) == common and (
-            not os.path.islink(dot) or os.path.basename(common).casefold() != '.git'):
-        return common
+    return os.path.realpath(top), os.path.realpath(os.path.join(root, common))
+
+
+def worktrees(common):
+    """The checkouts git lists for this git folder, its main one first."""
     listed = git(common, 'worktree', 'list', '--porcelain')[1]
-    trees = {os.path.realpath(line[len('worktree '):]) for line in listed.split('\n') if line.startswith('worktree ')}
+    return [os.path.realpath(line[len('worktree '):]) for line in listed.split('\n') if line.startswith('worktree ')]
+
+
+def links_to(top, common):
+    dot = os.path.join(top, '.git')
+    return os.path.islink(dot) and os.path.realpath(dot) == common
+
+
+def bindings():
+    try:
+        lines = read(bound_file()).splitlines()
+    except OSError:
+        return set()
+    pairs = set()
+    for line in lines:
+        with contextlib.suppress(ValueError):
+            pair = json.loads(line)
+            if isinstance(pair, list) and len(pair) == 2 and all(isinstance(p, str) for p in pair):
+                pairs.add(tuple(pair))
+    return pairs
+
+
+def identity(root):
+    """The repository's shared .git folder, so every branch and worktree is one project; without git, the folder. A
+    folder whose .git points at a git folder that is not its own is a project of its own: the folder. Its own means its
+    .git is a real folder, or git lists it as a worktree of that git folder, or the user's --trust bound it there."""
+    dirs = git_dirs(root)
+    if not dirs:
+        return os.path.realpath(root)
+    top, common = dirs
+    dot = os.path.join(top, '.git')
+    if not os.path.islink(dot) and os.path.isdir(dot) and os.path.realpath(dot) == common:
+        return common
     code, tree, _ = git(common, 'config', 'core.worktree')  # a submodule's
-    if top in trees or not code and os.path.realpath(os.path.join(common, tree)) == top:
+    if top in worktrees(common) or not code and os.path.realpath(os.path.join(common, tree)) == top:
+        return common
+    # A symlink to a git folder: only a checkout bound to it at --trust, still linked, shares it. The binding is kept in
+    # the guard's state, outside every repo, so neither the linking folder nor the git folder can supply one.
+    if links_to(top, common) and (common, top) in bindings():
         return common
     return top
+
+
+def bind(root):
+    """The user's --trust in a checkout whose .git is a symlink to a git folder kept elsewhere: binds the checkout to it,
+    unless another checkout owns that git folder (git lists it as the main one, or another bound checkout still links
+    there). A draft or --progress never binds."""
+    dirs = git_dirs(root)
+    if not dirs or not links_to(*dirs) or identity(root) == dirs[1]:
+        return
+    top, common = dirs
+
+    def same(a, b):  # the same folder, however its name is cased or linked
+        try:
+            return os.path.samefile(a, b)
+        except OSError:
+            return False
+    trees = worktrees(common)
+    owners = {t for c, t in bindings() if same(c, common) and same(os.path.join(t, '.git'), common)}
+    if trees and not same(trees[0], common) and same(os.path.join(trees[0], '.git'), common):
+        owners.add(trees[0])
+    if owners - {top}:
+        return
+    path = bound_file()
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path, 'a', encoding='utf-8') as f:
+        f.write(json.dumps([common, top]) + '\n')
 
 
 def trusted(root):
@@ -180,7 +244,9 @@ def trusted(root):
     return os.path.realpath(root) in known or identity(root) in known  # the folder: recorded before `git init`
 
 
-def trust(root):
+def trust(root, binding=False):
+    if binding:
+        bind(root)
     me, path = identity(root), record_file()
     if not os.path.exists(path) or json.dumps(me) not in read(path).splitlines():
         os.makedirs(os.path.dirname(path), exist_ok=True)
@@ -824,23 +890,139 @@ def heading_text(text):
     return ' '.join((text or '').split()).casefold()
 
 
+ATX = re.compile(r'([ \t]*)(#{1,6})(?:[ \t]+(.*?))?(?:[ \t]+#+)?[ \t]*$')
+SETEXT = re.compile(r' {0,3}(=+|-+)[ \t]*$')
+FENCE = re.compile(r'[ \t]*(`{3,}(?!.*`)|~{3,})')
+HTML_HEADING = re.compile(r'<h([1-6])(?=[\s/>])[^>]*>(.*)', re.I)
+RAW_HTML = ((re.compile(r'<!--'), '-->'), (re.compile(r'<(?:script|pre|style|textarea)(?=[\s>]|$)', re.I),
+            r'(?i)</(?:script|pre|style|textarea)>'), (re.compile(r'<\?'), r'\?>'), (re.compile(r'<!\[CDATA\['), r'\]\]>'),
+            (re.compile(r'<![A-Za-z]'), '>'))  # an HTML block to its end mark, even over blank lines
+HTML_BLOCK = re.compile(r'</?[A-Za-z][A-Za-z0-9-]*(?=[\s/>]|$)')  # any other HTML block, to a blank line
+UNSURE = '? '  # starts the text of a heading the gate cannot place, so it is no decision heading
+
+
+def heading_like(line):
+    """(level, text, sure, alone) if the line is or holds a # or <h1> to <h6> heading, else None. Sure only for a #
+    heading indented up to three spaces, or an <hN> that starts the line and closes on it. Alone: nothing else is on it."""
+    m = ATX.match(line)
+    if m:
+        return len(m[2]), m[3] or '', len(m[1].expandtabs(4)) <= 3, True
+    m = HTML_HEADING.search(line)
+    if m:
+        closed = re.fullmatch(rf'(.*?)</h{m[1]}\s*>\s*', m[2], re.I | re.S)
+        alone = bool(re.match(r'[ \t]*<h', line, re.I))
+        return int(m[1]), re.sub(r'<[^>]*>', '', closed[1] if closed else m[2]), bool(
+            closed and alone and re.match(r' {0,3}<h', line, re.I)), alone
+    return None
+
+
+def blocks(text):
+    """[(level, heading_text()) for a heading, or (None, line)] for each line of text, a wrapped line put on the one
+    before as JOIN does. Headings are # headings up to six, setext headings (a line under a paragraph of = or -), and
+    <h1> to <h6>. A heading inside a code fence or an HTML comment that starts at the line's start is no heading. One
+    the gate cannot place for sure is a heading whose text starts with UNSURE, which is the safe side: in a quote (>),
+    indented four or more, an <hN> not alone and closed on its line, a setext line under a paragraph that may belong to
+    a list item or table, a heading line inside any other HTML block, and every heading after a fence, comment or HTML
+    block that is indented, as it may sit inside a list item and end with it."""
+    out, raw, doubt, para, before = [], None, False, None, 'blank'  # raw: (end, whole line, sure); para: (first, sure)
+    wrap = re.compile(r'[ \t]+(?!\s|[-*+] |\d+[.)] )')  # as JOIN: a line that goes on the one before
+
+    def heading(level, text, sure):
+        out.append((level, heading_text(text) if sure and not doubt else UNSURE + heading_text(text)))
+
+    def joined(line):
+        if not out or not wrap.match(line):
+            return False
+        level, last = out[-1]
+        rest = line.lstrip(' \t')
+        out[-1] = (level, f'{last} {rest}' if level is None else f'{last} {heading_text(rest)}')
+        return True
+
+    for line in (text or '').split('\n'):
+        indent = len(line.expandtabs(4)) - len(line.expandtabs(4).lstrip(' '))
+        blank, stripped = not line.strip(), line.lstrip(' \t')
+        quote = re.match(r' {0,3}>', line)
+        h = None if blank else heading_like(re.sub(r'^(?:[ \t]*>[ \t]?)+', '', line) if quote else line)
+        if raw and raw[0] is None and blank:
+            raw = None
+        elif raw:
+            end, whole, sure = raw
+            if h and not sure:
+                heading(h[0], h[1], False)
+            elif not joined(line):
+                out.append((None, line))
+            if end is not None and (end.fullmatch(line) if whole else end.search(line)):
+                raw = None
+            para, before = None, 'raw'
+            continue
+        opened = None  # the block this line opens
+        fence = None if quote else FENCE.match(line)
+        if fence:
+            opened = (re.compile(rf' {{0,3}}{re.escape(fence[1][0])}{{{len(fence[1])},}}[ \t]*'), True, indent == 0)
+        elif not quote:
+            for start, end in RAW_HTML:
+                m = start.match(stripped)
+                if m:
+                    # As CommonMark: the end is looked for in the whole line from the start mark, so <!--> and <?> end
+                    # where they start. A start that runs into its end (<!--> or <!--->) leaves the next heading unsure.
+                    if not re.search(end, stripped):
+                        opened = (re.compile(end), False, indent == 0)
+                    elif re.match(r'->?>|>', stripped[m.end():]) or re.match(r'<\?>', stripped):
+                        doubt = True
+                    break
+            else:
+                if HTML_BLOCK.match(stripped):
+                    opened = (None, False, False)  # raw text to a blank line: a heading line in it is not sure
+        if opened is not None and indent > 0:
+            doubt = True  # it may sit inside a list item, which a line less indented ends, and the block with it
+        u = None if quote or blank or para is None else SETEXT.match(line)
+        if u:
+            text_ = ' '.join(t for _, t in out[para[0]:]).strip()
+            del out[para[0]:]
+            heading(1 if u[1][0] == '=' else 2, text_, para[1] and '|' not in text_)
+            para, before = None, 'heading'
+            continue
+        if h and (opened is None or HTML_HEADING.search(line)):
+            if not h[3]:
+                out.append((None, line))
+            heading(h[0], h[1], h[2] and not quote)
+            raw, para, before = opened, None, 'heading'
+            continue
+        if opened is not None:
+            raw = opened
+            out.append((None, line))
+            para, before = None, 'raw'
+            continue
+        if not blank and joined(line):
+            continue
+        out.append((None, line))
+        item = ITEM.match(line)
+        if blank or item or quote:
+            para = None
+        elif para is None:
+            para = (len(out) - 1, before in ('blank', 'heading', 'raw'))
+        before = 'blank' if blank else 'item' if item else 'text'
+    return out
+
+
 def lines_in(text, name='', paths=False):
     """[(the ## heading it is under, casefolded, the line, whether it is a list item or requirement)] for every line that
     is not blank, a heading, a check result or progress: items, paragraphs and table rows. A check result is only a
     `- R3: ...` line under a Check heading of a spec, and progress only a line of the --progress form in docs/STATE.md;
     any other line counts, whatever its heading. A wrapped line, indented or not, goes on the one before; a list marker
-    is dropped. With paths, each tuple ends with its heading path: every ## to ###### heading it is under, outermost
-    first, as heading_text(); a # heading starts the path again."""
+    is dropped. Headings are as blocks() finds them, so one inside a code fence or comment is none. With paths, each
+    tuple ends with its heading path: every ## to ###### heading it is under, outermost first, as heading_text(); a #
+    heading starts the path again."""
     found, section, open_, path = [], '', False, []
-    for line in JOIN.sub(' ', text or '').split('\n'):
+    for level, line in blocks(text):
+        if level:
+            if level == 2:
+                section = line
+            path = [p for p in path if p[0] < level] + ([(level, line)] if level > 1 else [])
+            open_ = False
+            continue
         s = line.strip()
         if not s or line.startswith('#'):
-            if line.startswith('## '):
-                section = line[3:].strip().casefold()
-            h = HEADING.match(line)
-            if h:
-                level = len(h[1])
-                path = [p for p in path if p[0] < level] + ([(level, heading_text(h[2]))] if level > 1 else [])
             open_ = False
             continue
         if (name.startswith('docs/specs/') and re.match(r'checks?\b', section) and CHECK_RESULT.match(s)
@@ -880,9 +1062,18 @@ def recorded(line, section, agreed_spec, name='', item=True):
     return bool(agreed_spec and REQ.match(line))
 
 
-def parked(name, section):
+def parked(name, section, path=None):
     """Whether a line here is set aside, not agreed work: under ## Later of PROJECT.md or a note, in docs/notes/later.md
-    outside ## Decisions, or under ## Open of STATE.md. A recorded line moved here is taken out."""
+    outside ## Decisions, or under ## Open of STATE.md. A recorded line moved here is taken out. With path (as
+    lines_in(paths=True) gives it, for a new line), also under any heading of those names at any level or in any form,
+    and in later.md anywhere but under headings that are each exactly Decision or Decisions, so that a # Later or a
+    setext Later after ## Decisions parks what is under it. An old line is judged by its ## heading alone, so it is not
+    parked, and so left unheld, by a heading that only a new line is judged by."""
+    if path is not None and (
+            name == 'docs/notes/later.md' and not (path and all(h in ('decision', 'decisions') for h in path))
+            or name == 'docs/STATE.md' and any(re.match(r'open\b', h) for h in path)
+            or (name == 'docs/PROJECT.md' or name.startswith('docs/notes/')) and any(re.match(r'later\b', h) for h in path)):
+        return True
     if name == 'docs/STATE.md':
         return bool(re.match(r'open\b', section))
     if name == 'docs/notes/later.md':
@@ -1052,11 +1243,12 @@ def recorded_changes(files, was, own='', record=False):
     the user changed may go), each recorded line new to the save that no item states, and a spec made Agreed that no
     item names."""
     old, new, agreed, live = {}, {}, {}, set()  # live: (file, line) of a recorded line not parked, in the old text or new
-    # With record (--record), a recorded line stays live only in a decision_place() or where it was: (file, heading path,
-    # bare() text) of each old line in places, and then only while no old live copy of it left its place. So a copy
-    # outside the decision places, made now or by an earlier save, never carries a decision whose original was taken
-    # out. A /save list keeps the old rule, so a renamed Decisions heading passes there.
-    places, now_at, seen = set(), set(), []
+    # With record (--record), each place of an old live line, (file, heading path, bare() text), is compared on its own:
+    # it is kept only by a new line with its bare() text and tag() that is recorded and not parked, in the same place or
+    # in a decision_place(). So a copy outside the decision places, made now or by an earlier save, never hides a
+    # removal, a demotion to prose or a retag of the original. A /save list keeps the old rule, so a renamed Decisions
+    # heading passes there.
+    seen = []
     for name, f in files.items():
         spec = under(name, 'docs/specs/')
         agreed[name] = (spec and 'Agreed' in (spec_status(f['base']), spec_status(was[name])),
@@ -1067,14 +1259,14 @@ def recorded_changes(files, was, own='', record=False):
                 for section, line, item, path in lines_in(text, name, paths=True):
                     rec = recorded(line, section, status, name, item)
                     lines[line] = lines.get(line, False) or rec
-                    key = (name, path, bare(line))
-                    (places if into is old else now_at).add(key)
-                    if rec and not parked(name, section):
-                        seen.append((into is new, name, line, key))
-    left = {key[2] for is_new, _, _, key in seen if not is_new and key not in now_at}  # old live copies that moved
+                    if rec and not parked(name, section, path if into is new else None):
+                        seen.append((into is new, name, line, (name, path, bare(line))))
+    kept = {(key, tag(line)) for is_new, _, line, key in seen if is_new}
+    kept |= {(key[2], t) for key, t in kept if decision_place(key[0], key[1])}
+    lost = {(name, line) for is_new, name, line, key in seen  # old live lines with a place no new line keeps
+            if not is_new and (key, tag(line)) not in kept and (key[2], tag(line)) not in kept}
     for is_new, name, line, key in seen:
-        if not is_new or not record or decision_place(name, key[1]) or key in places and key[2] not in left:
-            live.add((is_new, name, line))
+        live.add((is_new, name, line))
     landed = {}  # bare() text: [recorded anywhere, its tags in each file, recorded somewhere not parked]
     for name, lines in new.items():
         for line, rec in lines.items():
@@ -1099,7 +1291,8 @@ def recorded_changes(files, was, own='', record=False):
         out = []
         for line, rec in old[name].items():
             at = landed.get(bare(line))
-            if at and (False, name, line) in live and not at[2]:  # moved into Later or Open: taken out, not kept
+            if at and (False, name, line) in live and (not at[2] or record and (name, line) in lost):
+                # moved into Later or Open, or with record a place of it kept by no live line: taken out, not kept
                 at = [False, at[1], False]
             tags = at[1].get(name, set()) if at else set()
             if rec and not (at and at[0]) and tags and tag(line) not in tags:  # retagged down: a loss, as a removal is
@@ -1191,8 +1384,8 @@ def log_end(root, rec, line):
 def still_stated(root, files, removed):
     """Notes and specs that go on stating a choice this save takes out."""
     # Its limit: it catches only list items whose words start the same as the removed line's, up to `Why:`. A reversal
-    # reworded elsewhere, a requirement and prose all pass. The live memory curator (docs/specs/live-memory.md) is the
-    # planned fix; this word match is not to be rebuilt.
+    # reworded elsewhere, a requirement and prose all pass. The shipped save, the background record and the conflict
+    # queue cover the rest, and a record on chat end hook is planned; this word match is not to be rebuilt.
     paths = glob.glob(os.path.join(glob.escape(root), 'docs', '**', '*.md'), recursive=True)
     texts = {n: raw(root, n) for n in (os.path.relpath(p, root) for p in paths)
              if n in LIMITS or n.startswith(('docs/specs/', 'docs/notes/', 'docs/decisions/'))}
@@ -1484,7 +1677,7 @@ def ready(start, headline, closes=(), record=False):
         keep(rec)
         if record:
             try:
-                done = apply(rec, tidy=False)
+                done = apply(rec, tidy=False, record=True)
             except (No, OSError):  # an OSError too, as when a file cannot be put back
                 rec['sealed'] = None  # an empty list would match any message, so no /compact yes may apply it
                 keep(rec)
@@ -1531,9 +1724,12 @@ def commit(root, headline, names):
     return (err[-500:] or f'git commit exited {code}') if code else None
 
 
-def apply(rec, session=None, tidy=True):
-    """Put a sealed save in place and commit it. Returns the line to print; raises No with every file as it was."""
+def apply(rec, session=None, tidy=True, record=False):
+    """Put a sealed save in place and commit it. Returns the line to print; raises No with every file as it was. A
+    --record draft is applied only by its own --record (record), never by --apply or /compact yes later."""
     root = rec['root']
+    if rec.get('record') and not record:
+        raise No('this draft was made for --record, which applies it itself; it waits for no yes')
     if not rec['sealed']:
         raise No('its list is still being prepared')
     if not os.path.isdir(root):
@@ -1683,7 +1879,9 @@ def just_said(path):
 def was_shown(rec, messages):
     """Every line of the list, in order and word for word, in one message written after the list was made. Nothing but
     a number may stand before a line or after it; the message may wrap it."""
-    wanted = [re.sub(r'^\d+ ', '', words(line)) for line in rec['list'].split('\n') if words(line)]
+    wanted = [re.sub(r'^\d+ ', '', words(line)) for line in (rec['list'] or '').split('\n') if words(line)]
+    if not wanted or rec.get('record'):  # a --record draft has no list for a yes; an empty one would match anything
+        return False
     whole = re.compile('.*?'.join(r'^(?:\d+\s)?' + line.replace(' ', r'\s+') + '$' for line in wanted), re.M | re.S)
     return any(when >= rec['sealed'] and whole.search(text) for when, text in messages)
 
@@ -1791,7 +1989,7 @@ def command(args):
     start, rest = os.path.abspath(plain[0]), plain[1:]
     try:
         if name == '--trust':
-            return 0, [f'recorded {trust(project_root(start))}']
+            return 0, [f'recorded {trust(project_root(start), binding=True)}']
         if name == '--draft':  # no name in docs/ is --record
             return draft(start, [n for n in rest if n != '--record'], '--record' in rest)
         if name == '--ready':

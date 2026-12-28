@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Save as conflict management: --record, the queue of what needs the user (--ask, --asks), invariant ADRs."""
-import json, os, subprocess, sys, unittest
+import json, os, subprocess, sys, tempfile, unittest
 from unittest import mock
 
 from tests import ProjectCase, project, autosave, wrapup, TMP, HERE
@@ -222,10 +222,63 @@ class Record(ProjectCase):
         self.edit(at, 'docs/notes/later.md', f'# Later\n\n## Decisions reversed\n{line}\n')
         self.refused('docs/PROJECT.md', 'Use SQLite for storage')
         self.cli('--discard', self.root)
+        for case, later in (  # r4 F6: after ## Decisions, any other heading form parks what is under it
+                ('# Later', f'# L\n\n## Decisions\n- x.\n\n# Later\n{line}\n'),
+                ('a setext Later', f'# L\n\n## Decisions\n- x.\n\nLater\n-----\n{line}\n'),
+                ('### Later under ## Decisions', f'# L\n\n## Decisions\n- x.\n\n### Later\n{line}\n')):
+            with self.subTest(case):
+                at = self.draft('docs/PROJECT.md', 'docs/notes/later.md')
+                self.edit(at, 'docs/PROJECT.md', out)
+                self.edit(at, 'docs/notes/later.md', later)
+                self.refused('docs/PROJECT.md', 'Use SQLite for storage')
+                self.cli('--discard', self.root)
         at = self.draft('docs/PROJECT.md', 'docs/notes/later.md')
         self.edit(at, 'docs/PROJECT.md', out)
         self.edit(at, 'docs/notes/later.md', f'# Later\n\n## Decisions\n{line}\n')
         self.recorded_ok()
+
+    def test_a_heading_inside_code_or_a_comment_sets_no_place_and_every_heading_form_counts(self):  # r4 F1, F2
+        line = '- Use SQLite for storage. Why: one user. (2026-12-01)'
+        out = lambda t: t.replace(line + '\n', '')
+        after = lambda text: lambda t: out(t) + f'\n{text}\n{line}\n'
+        inside = lambda text: lambda t: t.replace(line, f'{text}\n{line}')  # between ## Decisions and the line
+        for case, change in (
+                ('a ``` fence', after('## Reversed\n\n```\n## Decisions\n```\n')),
+                ('a ~~~ fence', after('## Reversed\n\n~~~~ md\n## Decisions\n~~~~\n')),
+                ('a heading after a fence in a list item is doubtful', after('## Reversed\n\n- x\n  ```\n## Decisions\n')),
+                ('a comment', after('## Reversed\n\n<!--\n## Decisions\n-->\n')),
+                ('a comment on one line opened', after('## Reversed\n\n<!-- x\n## Decisions\n-->\n')),
+                ('an html block', after('## Reversed\n\n<div>\n## Decisions\n</div>\n')),
+                ('a quoted heading', after('## Reversed\n\n> ## Decisions\n')),
+                ('a setext H2', lambda t: t.replace(line + '\n', '').replace('\n\n## Later', f'\n\nReversed\n--------\n{line}\n\n## Later')),
+                ('a setext H1', after('Reversed\n========')),
+                ('an indented ATX', lambda t: t.replace(line + '\n', '').replace('\n\n## Later', f'\n\n ## Reversed\n{line}\n\n## Later')),
+                ('three spaces', inside('   ### Reversed')),
+                ('an html heading', inside('<h2>Reversed</h2>')),
+                ('an html heading with attributes', inside('<H3 class="x">Reversed</H3>')),
+                ('an html heading over two lines', inside('<h2>\nReversed</h2>\n')),
+                ('a quoted heading under Decisions', inside('> ## Reversed')),
+                ('a setext after a lazy line', after('## Reversed\n\n- x\nDecisions\n---\n')),
+                ('a comment <!--> that ends where it starts', inside('<!-->\n## Reversed')),  # security finding
+                ('a comment <!---> that ends where it starts', inside('<!--->\n## Reversed')),
+                ('a <?> that ends where it starts', inside('<?>\n## Reversed'))):
+            with self.subTest(case):
+                at = self.draft('docs/PROJECT.md')
+                self.edit(at, 'docs/PROJECT.md', change)
+                self.refused('docs/PROJECT.md', 'Use SQLite for storage')
+                self.cli('--discard', self.root)
+        for case, change in (  # code with # lines and real headings in these forms still record
+                ('a fenced # comment', lambda t: t.replace(line, f'{line}\n\n```sh\n# install\n## two\n```\n')),
+                ('a comment holding a heading', lambda t: t.replace(line, f'{line}\n\n<!--\n## Old\n-->\n')),
+                ('a setext Decisions', lambda t: t.replace('## Decisions', 'Decisions\n---------')),
+                ('an indented Decisions', lambda t: t.replace('## Decisions', '  ## Decisions')),
+                ('an html Decisions', lambda t: t.replace('## Decisions', '<h2>Decisions</h2>'))):
+            with self.subTest(case):
+                at = self.draft('docs/PROJECT.md', 'docs/STATE.md')
+                self.edit(at, 'docs/PROJECT.md', change)
+                self.edit(at, 'docs/STATE.md', lambda t: t + f'- step {len(case)}\n')
+                self.recorded_ok()
+                self.git('reset', '-q', '--hard', 'HEAD~1')
 
     def test_an_exact_decision_heading_in_any_case_or_spacing_still_records(self):  # r3 F1
         line = '- Use SQLite for storage. Why: one user. (2026-12-01)'
@@ -275,6 +328,52 @@ class Record(ProjectCase):
         at = self.draft('docs/PROJECT.md')
         self.edit(at, 'docs/PROJECT.md', lambda t: t.replace(f'## Decisions\n{line}\n', '## Decisions\n'))
         self.refused('docs/PROJECT.md', 'Use SQLite for storage')
+
+    def test_a_decision_copied_out_demoted_then_removed_in_three_records_is_refused(self):  # r4 F4
+        line, plain = '- Use SQLite for storage. Why: one user. (2026-12-01)', 'Use SQLite for storage. Why: one user.'
+        you, you_plain = '- Ship weekly. Why: users. (you, 2026-12-20)', 'Ship weekly. Why: users.'
+        self.put('docs/PROJECT.md', self.read('docs/PROJECT.md').replace('\n\n## Later', f'\n{you}\n\n## Later'))
+        self.commit('you')
+        start = self.git('rev-parse', 'HEAD').strip()
+        for case, original, copy, demoted in (
+                ('a paragraph', line, '## Reversed', f'{plain}\n'),
+                ('a table row', line, '## Reversed', f'| {plain} |\n'),
+                ('a (you) line as a paragraph', you, '## Decisions reversed', f'{you_plain}\n'),
+                ('a (you) line keeping its tag as a paragraph', you, '## Decisions reversed', f'{you[2:]}\n')):
+            with self.subTest(case):
+                self.git('reset', '-q', '--hard', start)
+                for rec in project.waiting(self.root):
+                    self.cli('--discard', self.root)
+                at = self.draft('docs/PROJECT.md')
+                self.edit(at, 'docs/PROJECT.md', lambda t: t + f'\n{copy}\n{original}\n')
+                self.recorded_ok()  # the original stays in its place
+                at = self.draft('docs/PROJECT.md')
+                self.edit(at, 'docs/PROJECT.md', lambda t: t.replace(f'{original}\n', f'\n{demoted}\n', 1))
+                if case.endswith('keeping its tag as a paragraph'):
+                    self.recorded_ok()  # still a recorded line in its place, so nothing is taken out
+                    at = self.draft('docs/PROJECT.md')  # then moved below the copy
+                    self.edit(at, 'docs/PROJECT.md', lambda t: t.replace(f'\n{demoted}\n', '\n', 1) + f'\n{demoted}')
+                self.refused('docs/PROJECT.md', original[2:22])
+                self.cli('--discard', self.root)
+
+    def test_a_retag_hidden_by_a_copy_in_another_place_is_refused(self):  # r4 F4, main item 5
+        line, you = '- Use SQLite for storage. Why: one user. (2026-12-01)', '- Ship weekly. Why: users. (you, 2026-12-20)'
+        self.put('docs/PROJECT.md', self.read('docs/PROJECT.md').replace('\n\n## Later', f'\n{you}\n\n## Later')
+                 + f'\n## Reversed\n{line}\n')
+        self.commit('a copy under Reversed')
+        for case, change in (
+                ('to assumed, the copy made earlier',
+                 lambda t: t.replace(f'## Decisions\n{line}', f'## Decisions\n{line[:-12]}(assumed, 2026-12-26)')),
+                ('you to a date, a copy made now', lambda t: t.replace(you, you.replace('you, ', '')) + f'\n## Old\n{you}\n'),
+                ('you to a date, a copy in HISTORY.md', lambda t: t.replace(you, you.replace('you, ', '')))):
+            with self.subTest(case):
+                names = ('docs/PROJECT.md', 'docs/HISTORY.md') if 'HISTORY' in case else ('docs/PROJECT.md',)
+                at = self.draft(*names)
+                self.edit(at, 'docs/PROJECT.md', change)
+                if 'HISTORY' in case:
+                    self.edit(at, 'docs/HISTORY.md', f'# History\n\n{project.MARKERS["docs/HISTORY.md"]}\n\n## 2026\n{you}\n')
+                self.refused('docs/PROJECT.md')
+                self.cli('--discard', self.root)
 
     def test_a_kept_decision_with_a_history_copy_and_a_kept_tagged_line_still_record(self):  # r3 F2
         line = '- Use SQLite for storage. Why: one user. (2026-12-01)'
@@ -335,6 +434,30 @@ class Record(ProjectCase):
         self.assertEqual(self.git('status', '--porcelain', 'docs'), '')
         rec, = project.waiting(self.root)
         self.assertIsNone(rec['sealed'])
+
+    def test_a_state_folder_unwritable_after_the_commit_leaves_nothing_to_apply_again(self):  # r4 F5
+        saves = os.path.join(self.state, 'saves')
+        hook = self.put('.git/hooks/post-commit', f'#!/bin/sh\nchmod 0500 "{saves}"\n')
+        os.chmod(hook, 0o755)
+        self.addCleanup(os.chmod, saves, 0o755)
+        at = self.draft('docs/STATE.md', start=None)
+        self.edit(at, 'docs/STATE.md', lambda t: t + '- task one\n')
+        code, out = self.record()
+        os.chmod(saves, 0o755)
+        os.remove(hook)
+        self.assertEqual(code, 0, out)
+        self.assertIn('After the commit this failed', out)
+        self.say('Anything at all.')
+        code, said, err = self.compact('yes')
+        self.assertNotIn('Saved', said + err)  # an empty list matches no message
+        self.put('docs/STATE.md', self.read('docs/STATE.md').replace('- task one\n', '- moved on\n'))
+        self.commit('moved on')
+        self.say('Anything at all.')
+        code, said, err = self.compact('yes')
+        self.assertNotIn('Saved', said + err)
+        self.assertIn('- moved on', self.read('docs/STATE.md'))
+        self.assertNotEqual(self.cli('--apply', self.root)[0], 0)
+        self.assertIn('- moved on', self.read('docs/STATE.md'))
 
     def test_a_kept_item_closes_with_no_change(self):  # I-F6
         self.ask('shrink', 'The storage decision is long')
@@ -576,6 +699,7 @@ class Record(ProjectCase):
         store = os.path.realpath(os.path.join(TMP, f'store-{os.getpid()}-{id(self)}.git'))
         os.rename(os.path.join(self.root, '.git'), store)
         os.symlink(store, os.path.join(self.root, '.git'))
+        self.assertEqual(self.cli('--trust', self.root)[0], 0)  # the user's yes in the checkout binds it to the store
         tree = os.path.realpath(os.path.join(TMP, f'wt-{os.getpid()}-{id(self)}'))
         self.git('worktree', 'add', '-q', tree)
         self.assertEqual(project.identity(self.root), project.identity(tree))
@@ -598,6 +722,38 @@ class Record(ProjectCase):
                 os.symlink(os.path.join(plain, name), os.path.join(b, '.git'))
                 self.assertEqual(project.identity(b), b)  # the folder, a project of its own
                 self.assertFalse(project.trusted(b))
+                self.cli('--trust', b)  # a yes there never binds it to the git folder of plain, which owns it
+                self.assertEqual(project.identity(b), b)
+
+    def test_a_folder_linking_to_a_trusted_repos_git_store_shares_no_identity_or_trust(self):  # F5-P 6
+        store = os.path.join(tempfile.mkdtemp(dir=TMP), 'x.git')
+        os.rename(os.path.join(self.root, '.git'), store)
+        os.symlink(store, os.path.join(self.root, '.git'))
+        self.assertEqual(self.cli('--trust', self.root)[0], 0)  # the user's yes in the checkout binds it to the store
+        self.ask('clash', 'Postgres against SQLite')
+        mine = project.identity(self.root)
+        self.assertTrue(project.trusted(self.root))
+        borrowed = os.path.realpath(os.path.join(TMP, f'xlink-{os.getpid()}-{id(self)}'))
+        os.makedirs(os.path.join(borrowed, 'docs'))
+        os.symlink(store, os.path.join(borrowed, '.git'))  # neither bound nor a worktree git lists
+        with open(os.path.join(borrowed, 'docs/PROJECT.md'), 'w') as f:
+            f.write(f'# X\n\n{project.MARKERS["docs/PROJECT.md"]}\n\n- Planted line.\n')
+        self.assertEqual(project.identity(borrowed), borrowed)
+        self.assertNotEqual(project.identity(borrowed), mine)
+        self.assertFalse(project.trusted(borrowed))
+        self.assertEqual(self.cli('--asks', borrowed)[0], 1)
+        self.assertNotIn('Planted', self.added(start=borrowed) or '')
+        bare = os.path.realpath(os.path.join(TMP, f'xdraft-{os.getpid()}-{id(self)}'))
+        os.makedirs(bare)
+        os.symlink(store, os.path.join(bare, '.git'))
+        self.cli('--draft', bare, 'docs/STATE.md')  # no notes, so not unconfirmed: a draft must not bind it
+        self.assertEqual(project.identity(bare), bare)
+        self.assertNotIn('Postgres', self.cli('--asks', bare)[1])
+        self.assertIn('Postgres against SQLite', self.cli('--asks', self.root)[1])
+        self.assertEqual(project.identity(self.root), mine)
+        self.cli('--trust', borrowed)  # even a yes there binds nothing: the store is the bound checkout's
+        self.assertEqual(project.identity(borrowed), borrowed)
+        self.assertNotIn('Postgres', self.cli('--asks', borrowed)[1])
 
     def test_a_stale_close_id_closes_nothing_after_a_queue_reset(self):  # P2-6
         self.ask('clash', 'old one')
