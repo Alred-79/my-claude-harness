@@ -107,7 +107,7 @@ A hands level the hook cannot read counts as hands on.
 - A form the hook cannot read, such as `$x push`, is asked about or refused like a guarded step. A call that makes the hook itself fail is refused.
 - The commit message is scanned for secrets too. A commit is refused when the same command writes to a path that still holds a `$`.
 
-A deploy also counts when a package script or shell script has deploy, publish or release in its name, such as `npm run deploy` or `bash deploy.sh`. So does `prisma migrate deploy`. The file itself is never read. Aliases set elsewhere do pass. The hook does not see deleted data or every other irreversible step.
+A deploy also counts when any word of an `npm`, `npx`, `pnpm`, `pnpx`, `yarn`, `bun` or `bunx` command holds deploy, publish or release, wherever the word sits. So a harmless command is sometimes stopped, such as `npm test -- deploy.test.ts` or `npx semantic-release --dry-run`. A command whose first word after `npm`, `pnpm`, `yarn` or `bun` is an install verb (`install`, `i`, `add`, `ci`, `remove`, `uninstall`) is not stopped for these words, and neither is a plain `npm publish --dry-run`. A shell script or a file run by its path also counts when its name holds one of these words, such as `bash deploy.sh`. So does `prisma migrate deploy`. No file is ever read. Aliases set elsewhere do pass. The hook does not see deleted data or every other irreversible step.
 
 ### /quick and /think
 
@@ -279,8 +279,9 @@ It has no setting to turn it off. It is a safety net, not a sandbox. A push hidd
 - Variables aren't followed, so `$A $B` passes. A HOME or PWD reassigned in the same command is read as the real one.
 - Text given to a shell through `bash -c`, `env -S`, `watch`, `trap` or a here-string is read less strictly than `eval`. `bash -c "$CMD"` passes, while `eval "$CMD"` is asked about or refused.
 - A command name built from braces or a glob inside a compound command isn't read.
-- Script files aren't read. Only the names of package scripts, shell scripts and files run by path are matched, so a deploy inside a script with an ordinary name isn't seen. `make deploy`, `python3 deploy.py` and `node deploy.js` pass.
-- A deploy script run by its path through `tmux`, `flock` or `script`, a yarn workspace named like the script (`yarn workspace deploy deploy`) and `bash` option clusters that turn the no-run flag on then off are not seen.
+- Script files aren't read. Only the words of package runner commands and the names of shell scripts and files run by path are matched, so a deploy inside a script with an ordinary name isn't seen. `make deploy`, `python3 deploy.py` and `node deploy.js` pass.
+- A deploy script run by its path through `tmux`, `flock` or `script` and `bash` option clusters that turn the no-run flag on then off are not seen.
+- A deploy name split by quotes inside a command the hook can't read passes, such as `npm run dep"loy`.
 - Deploy tools not on its list pass. So do database migration and push commands other than `prisma migrate deploy`, and curl or wget posts.
 - `git config help.autocorrect` or an alias set in an earlier call, then a misspelled verb, passes.
 - `gh` aliases set with `gh alias set` are not read.
