@@ -813,6 +813,144 @@ class Record(ProjectCase):
         self.edit(at, 'docs/PROJECT.md', lambda t: t.replace(line + '\n', ''))
         self.refused('Label: new in this save: keep exports')
 
+    def test_a_lone_cr_line_end_hides_no_heading(self):  # r5 F1
+        line = '- Use SQLite for storage. Why: one user. (2026-12-01)'
+        out = lambda t: t.replace(line + '\n', '')
+        before_later = lambda text: lambda t: out(t).replace('\n\n## Later', f'\n\n{text}\n{line}\n\n## Later')
+        later_first = lambda text: lambda t: (lambda head, rest: head + '## Later' + rest.split('## Later')[1].rstrip('\n')
+                                              + '\n\n## Decisions' + out(rest).split('## Later')[0].rstrip('\n')
+                                              + f'\n\n{text}\n{line}\n')(*t.split('## Decisions'))
+        start = self.git('rev-parse', 'HEAD').strip()
+
+        def fresh():
+            self.git('reset', '-q', '--hard', start)
+            for rec in project.waiting(self.root):
+                self.cli('--discard', self.root)
+        for case, change in (
+                ('a setext underline ending in CR', before_later('Reversed\n---\r')),
+                ('a setext underline ending in a lone CR', before_later('Reversed\n---\r- x.')),
+                ('a fence closer ending in CR', later_first('```\nx\n```\r\n\n## Reversed')),
+                ('a fence closer ending in a lone CR', later_first('```\nx\n```\r## Reversed'))):
+            with self.subTest(case):
+                fresh()
+                at = self.draft('docs/PROJECT.md')
+                self.edit(at, 'docs/PROJECT.md', change)
+                self.refused('docs/PROJECT.md', 'Use SQLite for storage')
+        for case, end in (('CR only', '\r'), ('CRLF', '\r\n')):
+            with self.subTest(case):  # a file kept with these line ends records a prose edit and refuses a move
+                fresh()
+                text = self.read('docs/PROJECT.md').replace('Dark mode.', 'Dark mode, later.')
+                self.put('docs/PROJECT.md', text.replace('Dark mode, later.', 'Dark mode.').replace('\n', end))
+                self.commit(case)
+                at = self.draft('docs/PROJECT.md')
+                self.edit(at, 'docs/PROJECT.md', text.replace('\n', end))
+                self.recorded_ok()
+                with open(os.path.join(self.root, 'docs/PROJECT.md'), newline='') as f:
+                    self.assertEqual(f.read(), text.replace('\n', end))  # the file keeps its line ends
+                at = self.draft('docs/PROJECT.md')
+                self.edit(at, 'docs/PROJECT.md', text.replace(line + '\n', '').replace(
+                    '\n\n## Later', f'\n\n## Reversed\n{line}\n\n## Later').replace('\n', end))
+                self.refused('docs/PROJECT.md', 'Use SQLite for storage')
+
+    def test_an_unchanged_line_under_a_later_or_open_sub_heading_is_kept(self):  # r5 F2
+        you = '- Maybe Redis. (you, 2026-11-01)'
+        for case, name, text, change in (
+                ('### Later in PROJECT.md', 'docs/PROJECT.md',
+                 lambda t: t + f'\n## Notes\nprose\n\n### Later\n{you}\n', lambda t: t.replace('prose', 'prose edited')),
+                ('### Later notes under ## Decisions in later.md', 'docs/notes/later.md',
+                 f'# Later\n\n## Decisions\n- Drop cache. (you, 2026-12-01)\n\n### Later notes\n{you}\n',
+                 lambda t: t + '\nmore prose\n'),
+                ('### Open questions in STATE.md', 'docs/STATE.md',
+                 lambda t: t + f'\n### Open questions\n{you}\n', lambda t: t.replace('The entry form.', 'The entry form, done.'))):
+            with self.subTest(case):
+                self.put(name, text(self.read(name)) if callable(text) else text)
+                self.commit(case)
+                at = self.draft(name)
+                self.edit(at, name, change)
+                self.recorded_ok()
+                at = self.draft(name)
+                self.edit(at, name, lambda t: t + '\nagain\n')
+                code, shown = self.listed('1. Tidied.', 'Save', 'S1')
+                self.assertEqual(code, 0, shown)
+                self.assertNotIn('takes out the recorded decision', shown)
+                self.assertNotIn('Maybe Redis', shown)
+                self.cli('--discard', self.root)
+
+    def test_a_kept_copy_under_a_later_sub_heading_hides_no_removal(self):  # r5 F2, the place is compared on its own
+        line = '- Use SQLite for storage. Why: one user. (2026-12-01)'
+        self.put('docs/PROJECT.md', self.read('docs/PROJECT.md') + f'\n## Notes\nprose\n\n### Later\n{line}\n')
+        self.commit('a copy under ### Later')
+        at = self.draft('docs/PROJECT.md')
+        self.edit(at, 'docs/PROJECT.md', lambda t: t.replace(f'## Decisions\n{line}\n', '## Decisions\n'))
+        self.refused('docs/PROJECT.md', 'Use SQLite for storage')
+        code, shown = self.listed('1. Tidied.', 'Save', 'S1')
+        self.assertEqual(code, 1, shown)
+        self.assertIn('takes out the recorded decision "Use SQLite for storage', shown)
+
+    def test_a_decision_moved_under_a_later_or_open_sub_heading_is_refused(self):  # r5 F2, the move still counts
+        line = '- Use SQLite for storage. Why: one user. (2026-12-01)'
+        out = lambda t: t.replace(line + '\n', '')
+        for case, edits in (
+                ('### Later under ## Notes', {'docs/PROJECT.md': lambda t: out(t) + f'\n## Notes\nprose\n\n### Later\n{line}\n'}),
+                ('### Later notes under ## Decisions in later.md', {
+                    'docs/PROJECT.md': out,
+                    'docs/notes/later.md': f'# Later\n\n## Decisions\n- Drop cache. (you, 2026-12-01)\n\n### Later notes\n{line}\n'}),
+                ('### Open questions in STATE.md', {
+                    'docs/PROJECT.md': out, 'docs/STATE.md': lambda t: t + f'\n### Open questions\n{line}\n'}),
+                ('from ### Later under ## Decisions on to ## Reversed', {  # held as it was before r5
+                    'docs/PROJECT.md': lambda t: out(t) + f'\n## Reversed\n{line}\n'})):
+            if case.startswith('from'):
+                self.put('docs/PROJECT.md', out(self.read('docs/PROJECT.md')).replace(
+                    '\n\n## Later', f'\n\n### Later\n{line}\n\n## Later'))
+                self.commit(case)
+            with self.subTest(case):
+                at = self.draft(*edits)
+                for name, change in edits.items():
+                    self.edit(at, name, change)
+                self.refused('docs/PROJECT.md', 'Use SQLite for storage')
+                self.cli('--discard', self.root)
+
+    def test_a_tag_that_does_not_open_an_html_block_hides_no_fence(self):  # main chat plugin finding
+        line = '- Use SQLite for storage. Why: one user. (2026-12-01)'
+        out = lambda t: t.replace(line + '\n', '')
+        for case, html in (
+                ('a tag with text after it', '<span>x'),
+                ('a whole tag alone after a paragraph line', 'Note.\n<span>'),
+                ('a closing tag with text after it', '</span> x')):
+            with self.subTest(case):  # a markdown reader puts the heading and the line in a code block under Reversed
+                at = self.draft('docs/PROJECT.md')
+                self.edit(at, 'docs/PROJECT.md', lambda t: out(t) + f'\n## Reversed\n\n{html}\n```\n\n## Decisions\n{line}\n```\n')
+                self.refused('docs/PROJECT.md', 'Use SQLite for storage')
+                self.cli('--discard', self.root)
+        for case, html in (('a div block', '<div>'), ('a whole span alone', '<span class="a">')):
+            with self.subTest(case):  # these open a block to a blank line, as a markdown reader does: the fence is in it
+                at = self.draft('docs/PROJECT.md', 'docs/STATE.md')
+                self.edit(at, 'docs/PROJECT.md', lambda t: t.replace('## Decisions', f'{html}\n```\n\n## Decisions'))
+                self.edit(at, 'docs/STATE.md', lambda t: t + '- step\n')
+                self.recorded_ok()
+                self.git('reset', '-q', '--hard', 'HEAD~1')
+
+    def test_a_sign_or_comparison_flip_is_a_reword(self):  # r5 F3
+        lines = ('- Keep p95 latency <= 100ms. (you, 2026-12-20)', '- Budget ≤ $100. (you, 2026-12-20)',
+                 '- Clock offset -5 min. (you, 2026-12-20)', '- Error rate under 5%. (you, 2026-12-20)')
+        self.put('docs/PROJECT.md', self.read('docs/PROJECT.md').replace('\n\n## Later', '\n' + '\n'.join(lines) + '\n\n## Later'))
+        self.commit('signs')
+        start = self.git('rev-parse', 'HEAD').strip()
+        for old, new in (('<=', '>='), ('≤', '≥'), ('-5 min', '5 min'), ('5%', '5')):
+            with self.subTest(old):
+                self.git('reset', '-q', '--hard', start)
+                for rec in project.waiting(self.root):
+                    self.cli('--discard', self.root)
+                at = self.draft('docs/PROJECT.md')
+                self.edit(at, 'docs/PROJECT.md', lambda t: t.replace(old, new, 1))
+                self.refused('docs/PROJECT.md')
+        self.git('reset', '-q', '--hard', start)
+        for rec in project.waiting(self.root):
+            self.cli('--discard', self.root)
+        at = self.draft('docs/PROJECT.md')  # spacing and markup around the symbols are no change
+        self.edit(at, 'docs/PROJECT.md', lambda t: t.replace('<= 100ms', '**<=100ms**').replace('≤ $100', '≤ **$100**'))
+        self.recorded_ok()
+
     # ---- a session start
     def test_load_shows_invariant_titles_and_the_queue_count(self):
         self.put('docs/decisions/0001-push.md', ADR.replace('push', 'push <now>'))

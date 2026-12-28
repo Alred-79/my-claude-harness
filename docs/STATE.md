@@ -78,4 +78,6 @@ Where the work stands; finished work is taken out.
 - Plain `--draft` on a sealed list still unseals it for the revise flow; a `--revise` flag would make that explicit (minor, project.py).
 - A malformed save queue drops the queue line at session start without the "cannot be read" note (minor, project.py waiting_items).
 - A decision struck out with `~~` or wrapped in an HTML comment passes --record, since bare() drops markup (minor, project.py).
+- `--record` keeps a decision moved under any heading in docs/notes/ or docs/decisions/, such as `## Reversed` in docs/notes/db.md, since every heading there is a decision place (r5 F4, project.py decision_place).
+- A `--trust` binding stays after its checkout is deleted, so a new folder at that exact path whose .git links to the same store shares its identity with no new `--trust`. Binding to the folder's inode too would fix it but changes the binding file (r5 note, project.py bind).
 - route.py returns early on a payload with no session_id, before the nested orchestrator check; Claude Code always sends one (minor).
