@@ -1,4 +1,4 @@
-# State, 2026-12-26
+# State, 2026-12-28
 
 Where the work stands; finished work is taken out.
 
@@ -17,10 +17,10 @@ Where the work stands; finished work is taken out.
 1. Review and push the holistic build.
 2. Count parallel launches after a week of real use.
 3. Trial week: restart open chats to load new hooks. See a SessionEnd release, a self-wake after reset and real Stop and SubagentStop payloads.
+4. Record on chat end: a SessionEnd hook starts one cheap worker that records clear decisions from that chat and queues unclear ones.
 
 ## Open
-- User: may PROJECT.md reverse its save line and its live memory line?
-- User: park specs/live-memory.md?
+- User: may PROJECT.md reverse its save line?
 - burst.py notice says "test runs", README says `claude -p` runs; small fix.
 - The humanizer rule names a skill the harness does not install.
 - docs/STATE.md and specs are public but written for the owner; decide later.
