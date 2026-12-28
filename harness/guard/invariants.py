@@ -5,29 +5,30 @@ Refused at every level: sweeping git (reset --hard, checkout ., stash, clean, ad
 worktree add, and a git commit whose staged diff, named paths or message hold a known secret pattern.
 Always surface steps (push, publish, deploy, billable cloud creates, outward gh and MCP calls, a change to an ADR marked
 `Invariant: yes`): the user is asked under hands on. Under hands off or CLAUDE_UNATTENDED=1 they are refused, and the
-message says to list the step as waiting.
-A form the hook cannot read is treated the same way, and the message says how to write it so that it can be read.
+message says to list the step as waiting. Dry runs pass.
 
-How a command is judged. It is split as the shell would split it, and each simple command is judged as if it ran alone, in
-the folder and with the variables the chain has reached. cd, pushd and popd are followed. Quoted text, comments and here
-document text do not count, but a $(...) or backtick that would run is read. Also read are the command inside bash -c,
-eval, trap, a launcher (sudo, env, timeout, xargs, watch, tmux and more), find -exec, a git alias or shell string given
-in the command, and a package runner (npx, pnpm exec, yarn dlx). Those are judged by the program they start, so
-npx eslint passes and npx vercel does not. Braces and $'...' are expanded. Dry runs pass.
+The rule for a command:
+1. A part that holds no guarded word passes, however complex the command is.
+2. Simple commands, alone or joined by && || ; | or a line end, are judged one by one, each in the folder a literal cd
+   has reached. Quoted text and here document text do not count, but a $(...) or backtick that would run is read, and so
+   is the command that bash -c, eval, a launcher (sudo, env, xargs, tmux), find -exec or a package runner (npx) starts.
+3. A guarded step inside anything else (a loop, if, case, [[ ]], group, subshell, function, array or background form) is
+   refused, and the agent is told to run it as its own command. Any git add, commit, checkout and the like counts there,
+   even one that would pass alone.
 
-Not read, so it surfaces: text piped or redirected into a shell; eval of a variable; ssh, su and parallel; a command name
-or a git, gh, package or cloud verb built when it runs; GIT_DIR and its like; an unknown launcher option; a brace
-expansion past the cap on a guarded program; inline code that seems to start a guarded step; find or xargs that writes or
-deletes where an invariant ADR may be.
-Refused, since a secret could slip by: a commit after a cd that cannot be followed, of a path git cannot find, or of a
-file an earlier step of the same command wrote, unless its text stands in the command.
+Variables are not followed. A $VAR in the command name passes unless another word is a guarded one. One in a git, gh,
+package or cloud verb, or among the words of a git verb that can sweep, is not read. Neither is text piped into a shell,
+eval of a variable, ssh, su, parallel, a git relocation (GIT_DIR) or an unknown launcher option. A form that is not read
+is asked about or refused like an always surface step, and the message says how to write it. A commit is refused when the
+hook cannot tell its folder or read its files, or when an earlier step of the command wrote one of them.
 
-Known limits. Script files are not read and not judged by name, so ./deploy.sh, bash deploy.sh, npm run deploy and make
-deploy pass. So do shell, git and gh aliases set elsewhere, a deploy tool that is not listed here, curl and wget, git
-apply or an unpacked archive over an ADR, a commit message file (-F), a file a build writes before a commit in the same
-command, and a write to a path it cannot tell when nothing in the command looks like an ADR.
+Known limits. A command built only from variables passes. Script files are not read, so ./deploy.sh, npm run deploy and
+make deploy pass. So do shell, git and gh aliases set elsewhere, a deploy tool not listed here, curl, git apply or an
+unpacked archive over an ADR, a commit message file (-F), a file a build writes before a commit in the same command, and
+a write to a path it cannot tell when nothing in the command looks like an ADR.
 
-Any error while reading a call exits 2, and the hook is registered with onFailure block.
+Any error while reading a call exits 2 (unless the text holds no guarded word), and the hook is registered with onFailure
+block.
 """
 import fnmatch, glob, json, os, re, shlex, subprocess, sys
 
@@ -68,6 +69,8 @@ WAITS = (' This waits for the user: skip it and list it as waiting, without aski
          'other steps of the command without it.')
 CARRY_ON = (' Carry on: run these as separate commands, with names, paths and verbs written out in place of variables, '
             'eval, xargs or text piped into a shell.')
+IN_COMPOUND = ('a loop, if, case, [[ ]], group, subshell or background form, where the hook does not judge such a step. Run '
+               'that step as its own command, with names and paths written out, and the rest without it.')
 
 SWEEP_PATHS = {'.', './', ':', ':/', ':/.', '*', ':/*', ':(top)', '..', '../'}
 GIT_VALUED = {'-C', '-c', '--git-dir', '--work-tree', '--namespace', '--super-prefix', '--config-env', '--attr-source'}
@@ -214,8 +217,7 @@ class Ctx:
         self.commits = []                  # (cwd, git globals, named paths, GIT_* environment)
         self.env = {}                      # GIT_* variables exported earlier in the command
         self.cmd_env = {}                  # GIT_* prefixes of the command being read
-        self.sets = []                     # all VAR=value prefixes of the command being read
-        self.vars, self.lists = {}, {}     # what a shell variable holds (None: unknown); the words a for loop gives it
+        self.own, self.compound = [], False   # guarded steps in a compound form, and whether one is being read
         self.old, self.dirs = None, []     # the folder before the last cd, and the pushd stack, as (cwd, lost)
         self.source = None                 # the first command of the pipe that feeds the one being read
         self.lost = False                  # a cd went somewhere the hook cannot tell, so cwd is unknown
@@ -225,14 +227,16 @@ class Ctx:
         self.adr = 'decision' in (cwd + text).lower()   # whether an unknown path may be an ADR
 
     def state(self):
-        return self.cwd, self.lost, dict(self.vars), dict(self.env), self.old, self.dirs
+        return self.cwd, self.lost, dict(self.env), self.old, self.dirs
 
     def restore(self, state):
-        self.cwd, self.lost, self.vars, self.env, self.old, self.dirs = state
+        self.cwd, self.lost, self.env, self.old, self.dirs = state
 
 
 def real(ctx, what):
     """An always surface step."""
+    if ctx.compound:
+        ctx.own.append(what)
     ctx.surface.append(what)
 
 
@@ -526,6 +530,14 @@ def run_subs(word, ctx, depth):
 
 
 GROUP_OPENERS = {'{', 'while', 'until', 'for', 'if', 'select', 'case', '!', 'coproc'}
+COMPOUND = (GROUP_OPENERS - {'!'}) | {'[[', 'function'}
+COMPOUND_OPS = {'(', ')', '<(', '>(', '&', ';;', ';&', ';;&'}
+
+
+def is_compound(toks):
+    """Whether a text is more than simple commands joined by && || ; | or a line end."""
+    return any(t in COMPOUND_OPS if isinstance(t, Op) else t in COMPOUND and (not k or isinstance(toks[k - 1], Op))
+               for k, t in enumerate(toks))
 
 
 def analyse_text(text, ctx, depth=0, stdin=False):
@@ -533,37 +545,20 @@ def analyse_text(text, ctx, depth=0, stdin=False):
     or file, so every shell in it reads that."""
     if depth > MAX_DEPTH:
         raise Unreadable('nested too deep')
-    before, command = ctx.state(), (ctx.cmd_env, ctx.via, ctx.sets)
+    before, command = ctx.state(), (ctx.cmd_env, ctx.via, ctx.compound)
     text, bodies = prepare(unmark(text), ctx.subs)
     for body, live in bodies:   # an unquoted here-document runs its $(...) and backticks, whatever command it feeds
         if live:
             run_subs(prepare(body, ctx.subs, mode='<<')[0], ctx, depth)
     segment, redirects, piped, fed, sticky, source = [], [], None, False, stdin, None
     toks, k = tokens(text) + [Op(';')], 0
-    subshells, cases, pattern = [], 0, False
+    subshells, ctx.compound = [], ctx.compound or is_compound(toks)
     while k < len(toks):
         tok, op = toks[k], isinstance(toks[k], Op)
         k += 1
         if not op:
             run_subs(tok, ctx, depth)
-        if pattern and tok != 'esac':   # the patterns of a case run nothing
-            pattern = not (op and tok == ')')
-        elif not op and tok == '[[':   # a test runs nothing, whatever && or ( it holds
-            while k < len(toks) - 1 and toks[k] != ']]':
-                run_subs(toks[k], ctx, depth)
-                k += 1
             segment.append(tok)
-        elif not op:
-            pattern = False
-            segment.append(tok)
-            if tok == 'in' and segment[-3:-2] == ['case']:
-                segment, cases, pattern = [], cases + 1, True
-        elif tok == '(' and segment and re.fullmatch(r'\w+\+?=', segment[-1]):   # an array
-            while k < len(toks) - 1 and toks[k] != ')':
-                run_subs(toks[k], ctx, depth)
-                k += 1
-            segment[-1] += UNKNOWN
-            k += 1
         elif ('<' in tok or '>' in tok) and '(' not in tok:
             target = toks[k] if not isinstance(toks[k], Op) else ''
             run_subs(target, ctx, depth)
@@ -579,9 +574,8 @@ def analyse_text(text, ctx, depth=0, stdin=False):
                     sticky = True   # a fed group or loop: every command in it may read the input
             if tok.endswith('('):
                 subshells.append(ctx.state())
-            elif tok == ')' and subshells:   # a cd or a variable set in a subshell ends with it
+            elif tok == ')' and subshells:   # a cd in a subshell ends with it
                 ctx.restore(subshells.pop())
-            pattern = bool(cases and tok.startswith((';;', ';&')))
             if not (segment or redirects) and fed and tok in ('(', '\n'):   # a pipe into a subshell or the next line
                 sticky = sticky or tok == '('
                 continue
@@ -589,7 +583,7 @@ def analyse_text(text, ctx, depth=0, stdin=False):
             fed = bool(PIPE_INTO.search(tok))
             piped = echoed(segment) if fed else None
             segment, redirects = [], []
-    ctx.cmd_env, ctx.via, ctx.sets = command
+    ctx.cmd_env, ctx.via, ctx.compound = command
     if depth:   # it ran in a shell of its own
         ctx.restore(before)
 
@@ -603,18 +597,12 @@ def echoed(words):
     return '\n'.join(args).replace('\\n', '\n')
 
 
-ASSIGN = re.compile(r'([A-Za-z_]\w*)(?:\[[^]]*\])?(\+?)=')
-VAR = re.compile(r'\$(?:\{(\w+)(?::?-([^{}$]*))?\}|([A-Za-z_]\w*))')
+ASSIGN = re.compile(r'[A-Za-z_]\w*(?:\[[^]]*\])?\+?=')
+DEFAULT = re.compile(r'\$\{\w+:?-([^{}$]*)\}')
 
 
 def fill(word, ctx):
-    """A word with the variables the command itself sets filled in, and ${x:-word} as word when x is not one."""
-    def one(m):
-        name = m.group(1) or m.group(3)
-        value = ctx.vars.get(name, m.group(2))
-        if value is None and name in ctx.vars and name in ('PWD', 'HOME'):
-            return UNKNOWN
-        return m.group(0) if value is None else value
+    """A word with ${x:-word} read as word, and the folder $(pwd) or $(git rev-parse --show-toplevel) gives."""
     def folder(m):   # $(pwd) and $(git rev-parse --show-toplevel)
         text = unmark(ctx.subs[int(m.group(1))]).strip()
         try:
@@ -622,15 +610,7 @@ def fill(word, ctx):
                 git_run(ctx.cwd, [], text.split()[1:]).strip() if text == 'git rev-parse --show-toplevel' else m.group(0)
         except Unreadable:
             return m.group(0)
-    return re.sub('\\$\x06(\\d+)\x06', folder, VAR.sub(one, word)) if '$' in word else word
-
-
-def assign(word, ctx):
-    """Records NAME=value for the commands after it. A value the shell may split, or that is built, is unknown."""
-    m = ASSIGN.match(word)
-    value = word[m.end():].replace('{', '\x01').replace('}', '\x02') if '$' not in word else None
-    ctx.vars[m.group(1)] = None if value is None or m.end(1) + 1 != m.end() or re.search(r'\s', value) else value
-    ctx.lists.pop(m.group(1), None)
+    return re.sub('\\$\x06(\\d+)\x06', folder, DEFAULT.sub(r'\1', word)) if '$' in word else word
 
 
 def runner(rest, ctx, depth):
@@ -658,7 +638,6 @@ def unwrap(words, ctx, depth):
         name = os.path.basename(w).lower()
         if ASSIGN.match(w):
             var(w, ctx.cmd_env, ctx, depth)
-            ctx.sets.append(w)
             words = words[1:]
             continue
         if name == 'function':
@@ -810,7 +789,12 @@ GUARDED_CODE = re.compile(
     r'\b(?:git|gh|npm|pnpm|yarn|bun|twine|cargo|gem|docker|podman|poetry|uv|' + '|'.join(sorted(CLOUD)) + r')\b.{0,80}?'
     r'\b(?:reset|checkout|restore|stash|clean|add|commit|switch|worktree|merge|comment|api|--prod|' +
     '|'.join(sorted(MUTATING - {'set', 'up', 'cp', 'mv', 'start'})) + r')\b', re.I | re.S)
-GUARDED_WORDS = (MUTATING - {'install', 'run', 'start'}) | GIT_SWEEPERS | GIT_OUTWARD | {'commit', 'merge', 'api', 'comment'}
+# The words of a guarded step: outward ones, and git verbs that sweep, commit or reach out.
+OUTWARD_WORDS = {'push', 'publish', 'unpublish', 'deploy', 'redeploy', '--prod'}
+GIT_WORDS = (GIT_SWEEPERS - {'rm'}) | GIT_OUTWARD | {'commit', 'commit-tree', 'merge'}
+# Text with none of these holds no guarded step, so a command the hook cannot split passes.
+GUARDED_TEXT = re.compile(r'\b(?:git|gh|push|publish|unpublish|yank|upload|deploy|redeploy|semantic-release|gh-pages|eval|'
+                          r'rm|docs|\w*decisions?\w*|' + '|'.join(sorted(CLOUD)) + r')\b', re.I)
 
 
 def read_code(code, name, ctx):
@@ -895,25 +879,11 @@ def is_parsed(name):
 
 
 def simple(words, redirects, bodies, ctx, depth, piped=None, fed=False):
-    """Judges one simple command, as if it ran alone in the folder and with the variables of ctx."""
+    """Judges one simple command, as if it ran alone in the folder of ctx."""
     source = ctx.source
-    texts = [*words, *(t for _, t in redirects)]
-    loop = next((n for n in ctx.lists if any(re.search(rf'\$\{{?{n}\b', w) for w in texts)), None)
-    if loop:   # in a for loop: once for each word it goes over
-        values, cwd = ctx.lists.pop(loop), ctx.cwd
-        for value in values:
-            ctx.vars[loop] = value
-            ctx.source = source
-            simple(words, redirects, bodies, ctx, depth, piped, fed)
-        ctx.lists[loop], ctx.vars[loop] = values, None
-        ctx.lost = ctx.lost or (len(values) > 1 and ctx.cwd != cwd)
-        return
     words, redirects = [fill(w, ctx) for w in words], [(op, fill(t, ctx)) for op, t in redirects]
-    ctx.cmd_env, ctx.via, ctx.sets = {}, set(), []
+    ctx.cmd_env, ctx.via = {}, set()
     words = unwrap(words, ctx, depth)
-    if words == []:
-        for w in ctx.sets:   # nothing after them: they hold for the commands that follow
-            assign(w, ctx)
     first = re.sub(r'\$\{[^}]*\}', '$', words[0]) if words else ''   # a / in ${x#a/b} is no folder
     name, args = os.path.basename(first).lower(), words[1:] if words else []
     here = [bodies[int(t[1:])] for op, t in redirects if op.startswith('<<') and t.startswith('\x00')]
@@ -932,39 +902,25 @@ def simple(words, redirects, bodies, ctx, depth, piped=None, fed=False):
             if is_parsed(name):
                 opaque(ctx, f'{name} with {e}')
     fed = fed or any('<' in op for op, _ in redirects)
-    reads = name in READ_ONLY or name in ('for', 'select', '[[') or \
+    reads = name in READ_ONLY or name in ('for', 'select', 'case', '[[') or \
         (name == 'sed' and args[:1] == ['-n'] and re.fullmatch(r'[\d,;p\x03]+', ''.join(args[1:2])))   # sed -n 1,20p
     if not reads and name not in WRITERS_ALL and name not in WRITERS_LAST and name not in ('dd', 'git') \
             and not name.startswith('git-'):
         names_adr(args, ctx)   # any other program that names an invariant ADR may write it
     if re.search(r'\s', words[0]) and words[0][0] not in '/.~$':
         opaque(ctx, f'`{words[0][:40]}` as a single word command string')
-    if re.fullmatch(r'"?\$[^{*?[]*(?:\{\w+\})?', name) and args and not any(
-            '$' in a or a == '--prod' or a.lower() in GUARDED_WORDS or GUARDED_CODE.search(a) or 'push' in a for a in args):
-        return   # "$PY" -m pytest: no program does a guarded step with these words
-    if words[0] not in ('[', '[[') and any(c in name for c in '{$*?['):
-        opaque(ctx, f'the command name {words[0][:40]}, which is built when it runs')
+    built = words[0] not in ('[', '[[') and any(c in name for c in '{$*?[')
+    low = {w.lower() for w in args}
+    guarded = not reads and (low & OUTWARD_WORDS or (
+        (built or name == 'git' or 'git' in low or name.startswith('git-')) and {name[4:], *low} & GIT_WORDS))
+    if ctx.compound and (guarded or (not reads and 'docs/decisions' in ctx.text and any('$' in a for a in args))):
+        ctx.own.append(unmark(re.sub('\\$\x06\\d*\x06', '$(...)', ' '.join(words)))[:80])
+    if built:
+        # A $VAR with no guarded word passes, and in a compound form so does a case pattern or a word of a test.
+        if guarded or any(GUARDED_CODE.search(a) for a in args) or not (ctx.compound or re.fullmatch(r'[^{*?[]+', name)):
+            opaque(ctx, f'the command name {words[0][:40]}, which is built when it runs')
         return
     name = unmark(name)
-    if name in ('for', 'select') and args:
-        ctx.vars[args[0]] = None
-        try:
-            values = [w for a in args[2:] for w in brace_words(a)]
-        except Unreadable:
-            values = ['$']
-        if args[1:2] == ['in'] and len(values) <= 20 and not any(re.search(r'[$\s]', v) for v in values):
-            ctx.lists[args[0]] = values
-        else:
-            ctx.lists.pop(args[0], None)
-        return
-    if name in ('read', 'mapfile', 'readarray', 'getopts', 'unset') or (name == 'printf' and args[:1] == ['-v']):
-        for a in args:
-            if re.fullmatch(r'\w+', a):
-                ctx.vars[a] = None
-                ctx.lists.pop(a, None)
-                if name == 'unset':
-                    ctx.env.pop(a, None)
-        return
     if name == 'rg' and any(a.split('=', 1)[0] in ('--pre', '--hostname-bin') for a in args):
         opaque(ctx, 'rg --pre or --hostname-bin, which runs a program')
     if name == 'less' and any((short(a) and ('o' in a or 'O' in a)) or lopt(a.lower(), '--log-file') for a in args):
@@ -1020,6 +976,8 @@ def simple(words, redirects, bodies, ctx, depth, piped=None, fed=False):
     if name == 'eval':
         built = re.fullmatch('\\$\x06(\\d+)\x06', args[0]) if len(args) == 1 else None
         if not (built and SHELL_SETUP.fullmatch(ctx.subs[int(built.group(1))].strip())):
+            if args and args[0].startswith('$'):
+                opaque(ctx, 'eval of a text built when it runs')
             analyse_text(' '.join(args), ctx, depth + 1)
         return
     if name in ('cd', 'pushd', 'popd'):
@@ -1042,7 +1000,6 @@ def simple(words, redirects, bodies, ctx, depth, piped=None, fed=False):
         for a in args:
             if ASSIGN.match(a):
                 var(a, ctx.env, ctx, depth)
-                assign(a, ctx)
         return
     if name == 'find':
         if '-delete' in args and reaches_adr(words, ctx):
@@ -1070,9 +1027,9 @@ def simple(words, redirects, bodies, ctx, depth, piped=None, fed=False):
         found = sorted((not sure, k, w) for k, (w, sure) in enumerate(verb_words(args, deep, marked=True)) if w in RUNNER_VERBS)
         verb = found[0][2] if found else None   # a sure verb first, since x may be a folder's name
         if verb:
-            command = ctx.cmd_env, ctx.via, ctx.sets
+            command = ctx.cmd_env, ctx.via
             simple(runner(args[args.index(verb) + 1:], ctx, depth), [], bodies, ctx, depth + 1)
-            ctx.cmd_env, ctx.via, ctx.sets = command
+            ctx.cmd_env, ctx.via = command
             if (verb, True) in verb_words(args, deep, marked=True):   # else x may be an option's value: read on
                 return
     if name in ('pnpm', 'yarn', 'bun'):   # pnpm vercel deploy starts vercel, with no exec verb
@@ -1273,6 +1230,23 @@ def git_shell_strings(sub, rest):
     return [o for o in out if o]
 
 
+def dry_run(rest, valued):
+    """Whether a git verb only shows what it would do: -n or --dry-run, the last word winning, read letter by letter
+    up to a letter that takes a value (valued) and up to --."""
+    dry = skip = False
+    for a in rest[:rest.index('--')] if '--' in rest else rest:
+        if skip:   # the value of the option before
+            skip = False
+        elif lopt(a, '--dry-run', '--no-dry-run'):
+            dry = not lopt(a, '--no-dry-run')
+        elif short(a):
+            letters = re.match(f'[^{valued}]*', a[1:]).group()
+            dry, skip = dry or 'n' in letters, len(letters) == len(a) - 2
+        else:
+            skip = '=' not in a and lopt(a, '--exclude', '--repo', '--push-option', '--receive-pack', '--exec')
+    return dry
+
+
 def git(args, ctx, depth=0):
     if depth > MAX_DEPTH:
         raise Unreadable('nested too deep')
@@ -1386,7 +1360,7 @@ def git(args, ctx, depth=0):
         if verb not in ('list', 'show'):
             return sweep()
     if sub == 'clean':
-        if any(lopt(a, '--dry-run') or re.fullmatch(r'-[a-zA-Z]*n[a-zA-Z]*', a) for a in rest):
+        if dry_run(rest, 'e'):
             return
         return sweep()
     flag = lambda long, letter: any(lopt(a, long) or (short(a) and letter in a) for a in rest)
@@ -1401,7 +1375,7 @@ def git(args, ctx, depth=0):
         ctx.deny.append('`git worktree add`: this harness uses no worktrees, so it is refused at every level. Work in '
                         'the one copy and stage named paths only. The user can run it themselves if they want it.')
         return
-    if sub in ('add', 'push') and any(a in ('-n', '--dry-run') for a in (rest[:rest.index('--')] if '--' in rest else rest)):
+    if sub in ('add', 'push') and dry_run(rest, 'o' if sub == 'push' else 'U'):
         return
     if sub == 'add':
         paths, ended, force = [], False, False
@@ -1825,7 +1799,11 @@ def analyse(hook):
             return ctx
         if not isinstance(command, str):
             raise Unreadable('command is not a string')
-        analyse_text(command, ctx)
+        try:
+            analyse_text(command, ctx)
+        except Unreadable:   # a text the hook cannot split
+            if GUARDED_TEXT.search(command) or 'decision' in cwd.lower():
+                raise
         if ctx.commits and not ctx.deny:
             scan_commits(ctx)
     elif tool in EDITS:
@@ -1843,9 +1821,13 @@ def check(hook):
     ctx = analyse(hook)
     if ctx.deny:
         return 'deny', ' '.join(dict.fromkeys(ctx.deny))
+    blocked = bool(ctx.surface) and level_blocks(hook)
+    real_step = not set(ctx.surface) <= ctx.unread
+    if ctx.own and not (blocked and real_step):
+        return 'deny', f'This did not run: `{"`, `".join(dict.fromkeys(ctx.own))}` sits inside {IN_COMPOUND}'
     if ctx.surface:
-        effects, blocked = ', '.join(unmark(e) for e in dict.fromkeys(ctx.surface)), level_blocks(hook)
-        if set(ctx.surface) <= ctx.unread:
+        effects = ', '.join(unmark(e) for e in dict.fromkeys(ctx.surface))
+        if not real_step:
             return ('deny', f'This did not run, because the hook could not read it ({effects}).' + CARRY_ON) if blocked \
                 else ('ask', f'The hook could not read this ({effects}), so it needs the user\'s yes.' + CARRY_ON)
         if blocked:

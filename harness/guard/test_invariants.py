@@ -95,12 +95,12 @@ SURFACE = ['git push', 'git push origin main', 'git push --force-with-lease', 'g
            'gh issue create -t x', 'gh issue comment 1 -b x', 'gh release create v1', 'gh repo create o/x',
            'gh gist create f.txt', 'gh api -X POST repos/o/r/issues', 'gh api --method PATCH repos/o/r',
            'gh api -XDELETE repos/o/r', 'gh api repos/o/r/issues -f title=x', 'sudo -u me npm publish']
-# Review round 1: options before the verb and verb prefixes (F6), package runners, find -exec, coproc and functions (F7),
+# Review round 1: options before the verb and verb prefixes (F6), package runners, find -exec (F7),
 # here-strings, pipes and options before -c (F8), billable or outward verbs (F9).
 SURFACE_R1 = ['npm --registry x publish', 'npm publ', 'npm pu', 'gh pr -R a/b create', 'gh -R a/b pr create',
               'gh --repo a/b pr create', 'yarn workspace a npm publish', 'npx vercel deploy', 'npx vercel',
               'bunx vercel --prod', 'pnpm dlx vercel deploy', 'npx -y wrangler deploy', 'find . -exec git push \\;',
-              'coproc git push', 'function f { git push; }; f', "bash <<< 'git push'", "echo 'git push' | bash",
+              "bash <<< 'git push'", "echo 'git push' | bash",
               "echo 'git push' | sh -s", "bash -c -x 'git push'", "bash -o errexit -c 'git push'",
               'vercel domains buy x', 'vercel domains add x', 'vercel dns add x', 'vercel env add X', 'vercel env rm X',
               'gh codespace create', 'docker build --push .', 'git subtree push', 'git lfs push']
@@ -465,7 +465,7 @@ class Structural(unittest.TestCase):
 
     def test_r2_f2_an_operator_glued_to_a_redirect(self):
         for command in ('true;>/dev/null git push origin main', 'true&&>/dev/null git push origin main',
-                        '(>/dev/null git push origin main)', 'echo hi\n>/dev/null git push origin main'):
+                        'echo hi\n>/dev/null git push origin main'):
             surfaces(self, command, 'git push')
         for command in ('true;>/dev/null git add -A', 'true&&>/dev/null git stash', '(>/dev/null git clean -f)'):
             denies(self, command, named='named paths')
@@ -1224,7 +1224,7 @@ class Review8(unittest.TestCase):
 
     def test_main_a_pwd_and_home_are_not_exempt_when_the_text_sets_them(self):
         surfaces(self, 'printf -v PWD %s%s pu sh; git $PWD origin HEAD:main', '$', self.repo)
-        for form in ('PWD=x; git -C $PWD {}', 'export HOME=/x; git -C $HOME {}', 'for PWD in a; do git -C $PWD {}; done',
+        for form in ('PWD=x; git -C $PWD {}', 'export HOME=/x; git -C $HOME {}',
                      'read HOME; git -C $HOME {}', 'declare HOME=x; git -C $HOME {}', 'unset PWD; git -C $PWD {}',
                      'git -C x$HOME {}', 'git -C $HOMEx {}'):
             self.passes(form.format('status'))
@@ -1348,7 +1348,7 @@ EVERYDAY = [
     'npm run dev & PID=$!; sleep 3; curl localhost:3000; kill $PID', 'for d in a b; do (cd "$d" && npm test); done',
     'for f in $(git diff --name-only); do wc -l "$f"; done', 'BIN=./node_modules/.bin; $BIN/tsc --noEmit',
     'PY=.venv/bin/python; $PY -m pytest', 'npm test > "$LOG" 2>&1', 'for f in docs/decisions/*.md; do head -3 "$f"; done',
-    "sed -i '' s/a/b/ a.py && git add a.py && git commit -m x", 'for f in a.py b.py; do git add "$f"; done',
+    "sed -i '' s/a/b/ a.py && git add a.py && git commit -m x", 
     'touch q.py && git add q.py && git commit -m q', 'npx prettier --write a.py && git add a.py && git commit -m f',
 ]
 
@@ -1379,7 +1379,7 @@ CHAIN_WAITS = ['git push', 'git push origin main 2>&1 | tail -5', 'npm publish',
                'kubectl apply -f x.yaml', 'terraform apply', 'docker push img', 'gh release create v1',
                'echo x > docs/decisions/0001-keep.md', 'rm -f docs/decisions/0001-keep.md',
                "cat > docs/decisions/0001-keep.md <<'EOF'\nx\nEOF", "sed -i '' s/a/b/ docs/decisions/0001-keep.md",
-               'for f in docs/decisions/*.md; do sed -i "" s/a/b/ "$f"; done', 'npx vercel deploy', 'npx vercel',
+               'npx vercel deploy', 'npx vercel',
                'npx wrangler deploy', 'pnpm vercel deploy', 'pnpm recursive exec npm publish',
                'npm workspace a exec npm publish', 'yarn workspaces foreach exec npm publish']
 
@@ -1406,17 +1406,17 @@ class Chains(unittest.TestCase):
                 self.assertEqual(decide(payload(cwd=self.repo, command=first + command))[0], 'ask', first + command)
                 self.assertEqual(decide(payload(sid='s-off', cwd=self.repo, command=first + command))[0], 'deny')
         surfaces(self, 'cd docs/decisions && echo x > 0001-keep.md', 'invariant ADR', self.repo)
-        surfaces(self, '(cd sub && ls) && echo x > docs/decisions/0001-keep.md', 'invariant ADR', self.repo)
 
     def test_a_secret_added_in_the_chain_is_refused_in_the_folder_the_chain_is_in(self):
         write(self.repo, 'sub/k.txt', FAKE['aws'] + '\n')
         for command in ('git add sub/k.txt && git commit -m x', 'cd sub && git add k.txt && git commit -m x',
                         f'cd {self.repo}/sub && git add a.py k.txt && git commit -m "a (b)"',
                         'ls && cd sub && git add k.txt && cd .. && git commit -m x', 'git add sub && ls && git commit -m x',
-                        '(cd /tmp && ls); git add sub/k.txt; git commit -m x', 'D=sub; git add $D/k.txt && git commit -m x',
+                        '(cd /tmp && ls); git add sub/k.txt; git commit -m x',
                         'git -C sub add k.txt && git commit -m x', 'cd sub && git commit -m x -- k.txt',
                         'git add sub/k.txt && git commit -m "$(cat <<\'EOF\'\nx\nEOF\n)"'):
             denies(self, command, self.repo, 'secret' if 'a.py k.txt' not in command else None)
+        denies(self, 'D=sub; git add $D/k.txt && git commit -m x', self.repo, 'own command')   # variables are not followed
         self.assertEqual(decide(payload(cwd=self.repo, command='git add sub/c.py && git commit -m x')), (None, ''))
 
     def test_a_file_written_earlier_in_the_chain_is_not_committed_unread(self):
@@ -1427,6 +1427,73 @@ class Chains(unittest.TestCase):
         denies(self, f'git commit -m "key {FAKE["aws"]}"', self.repo, 'secret')
         for command in ('npm test > /tmp/log.txt && git add a.py && git commit -m x', 'cp a.py z.py && git add sub/c.py && git commit -m x'):
             self.assertEqual(decide(payload(cwd=self.repo, command=command)), (None, ''), command)
+
+
+class Compound(unittest.TestCase):
+    """A loop, if, case, [[ ]], group, subshell or background form passes when it holds no guarded step. A guarded step in
+    one is refused at every level, and the agent is told to run it as its own command."""
+
+    def setUp(self):
+        self.repo = make_repo(self)
+        write(self.repo, 'docs/decisions/0001-keep.md', '# 1\n\nInvariant: yes\n')
+
+    def test_forms_with_no_guarded_step_pass(self):
+        allows(self, '[[ -f x && $a == b* ]] && echo y', '[[ $a =~ ^(x|y)$ || $b < c ]] || exit 1',
+               'case "$1" in *.py) python3 "$1" ;; a|b*) ls ;; *) echo none ;; esac',
+               'for d in node_modules .next dist; do rm -rf "$d"; done', 'for f in src/push/*.ts; do wc -l "$f"; done',
+               'for f in a b; do grep -q push "$f" && echo "git push $f"; done', '"$PY" -m pytest', '"$PY" x.py && npm test',
+               'if ! git diff --quiet; then git status; fi', 'f() { npm run "$1"; }; f build', 'npm run dev & sleep 3',
+               'while read -r f; do git log -1 -- "$f"; done < a.py', 'X=$(case a in a) echo b;; esac); echo $X', cwd=self.repo)
+        allows(self, '"$PY" -m pytest && git add a.py && git commit -m "x (y)"', cwd=self.repo)
+
+    def test_a_guarded_step_inside_one_is_refused_with_what_to_do(self):
+        for command in ('for f in a.py b.py; do git add "$f"; done', 'if npm test; then git commit -m x; fi',
+                        '(cd sub && git add c.py)', '[[ -f a.py && -n $X ]] && git add a.py', 'case $x in a) git push;; esac',
+                        'coproc git push', 'function f { git push; }; f', 'f() { git push; }; f', '{ git push; }',
+                        '(>/dev/null git push origin main)', 'for PWD in a; do git -C $PWD push; done', 'npm test & git push',
+                        'while true; do npm publish && break; done', 'if true; then $X push; fi',
+                        'if true; then bash -c "git push"; fi', 'for r in a; do find . -exec git push $r \\;; done',
+                        'for f in docs/decisions/*.md; do sed -i "" s/a/b/ "$f"; done',
+                        'if true; then terraform apply; fi', '(vercel --prod)',
+                        '(cd sub && ls) && echo x > docs/decisions/0001-keep.md',
+                        'for f in docs/decisions/*.md; do python3 fix.py "$f"; done'):
+            decision, reason = decide(payload(cwd=self.repo, command=command))
+            self.assertEqual(decision, 'deny', command)
+            self.assertIn('as its own command', reason, command)
+            self.assertNotIn('\x06', reason)
+            decision, reason = decide(payload(sid='s-off', cwd=self.repo, command=command))
+            self.assertEqual(decision, 'deny', command)
+            self.assertTrue('as its own command' in reason or 'waits for the user' in reason, (command, reason))
+
+    def test_an_always_surface_step_in_one_still_waits_under_hands_off(self):
+        for command in ('if true; then git push; fi', 'for i in 1; do terraform apply; done', '(vercel --prod)'):
+            reason = decide(payload(sid='s-off', cwd=self.repo, command=command))[1]
+            self.assertIn('waits for the user', reason, command)
+
+    def test_a_sweep_in_one_is_refused_as_a_sweep(self):
+        for command in ('for i in 1; do git add -A; done', '(git stash)', '[[ -n $X ]] && git reset --hard'):
+            denies(self, command, self.repo, 'sweeps up')
+
+    def test_text_the_hook_cannot_split_passes_only_with_no_guarded_word(self):
+        allows(self, "const a = `${b}`; // it's", cwd=self.repo)
+        for command in ("git status 'x", "rm -rf docs 'x", "npm publish 'x"):
+            self.assertEqual(run(json.dumps(payload(cwd=self.repo, command=command)))[0], 2, command)
+
+
+class DryRun(unittest.TestCase):
+    """A dry run is read the way git reads it: letter by letter, up to a value or --, and the last word wins."""
+
+    def test_a_dry_run_passes(self):
+        allows(self, 'git clean -n', 'git clean -nd', 'git clean -fdn', 'git clean -xne n', 'git clean -f --dry-run',
+               'git clean -f --no-dry-run -n', 'git add -n .', 'git add -vn .', 'git add --dry-run .', 'git push -n',
+               'git push --dry-run origin main', 'git push -fn origin main')
+
+    def test_a_value_or_a_path_or_a_cancelled_dry_run_does_not_count(self):
+        for c in ('git clean -f -en', 'git clean -fen', 'git clean -fde node', 'git clean -f -e -n', 'git clean -f --exclude -n',
+                  'git clean -f -- -n', 'git clean -n --no-dry-run -f', 'git add -n --no-dry-run .', 'git add . -- -n'):
+            denies(self, c, named='sweeps up')
+        for c in ('git push -on origin main', 'git push -o -n origin main', 'git push --dry-run --no-dry-run'):
+            surfaces(self, c, 'git push')
 
 
 class Messages(unittest.TestCase):
