@@ -1894,31 +1894,31 @@ def git_run(cwd, globals_, args, git_env=None):
     return r.stdout.decode('utf-8', 'replace')
 
 
-def read_paths(cwd, globals_, path, git_env=None, ignored=False):
+def read_paths(cwd, globals_, path, git_env=None, ignored=False, commit=False):
     """The text of a named path as git resolves it (globs, pathspec magic, a folder). ignored: git add -f, so files
-    .gitignore names are listed too. A path that still holds a variable or matches nothing raises Unreadable; past
-    SCAN_FILES files or SCAN_BYTES bytes it raises TooBig."""
+    .gitignore names are listed too. commit: git commit <path>, which also takes the working copy of a file that is out
+    of the index but still on disk, ignored or not. A path that still holds a variable or matches nothing raises
+    Unreadable; past SCAN_FILES files or SCAN_BYTES bytes it raises TooBig."""
     path = os.path.expanduser(expand(path, cwd))
     if '$' in path:
         raise Unreadable(f'the path {path[:80]} holds a variable')
     path = unmark(path)
     listed = git_run(cwd, globals_, ['ls-files', '-z', '--full-name', '--cached', '--others',
                                      *([] if ignored else ['--exclude-standard']), '--', path], git_env)
-    rels = list(dict.fromkeys(r for r in listed.split('\0') if r))
-    if not rels and git_run(cwd, globals_, ['diff', '--cached', '--name-only', '--no-renames', '--no-ext-diff',
-                                            '--diff-filter=D', '--', path], git_env).strip():
-        return ''   # git rm took it out of the index: a delete holds no text to scan
+    rels = [r for r in listed.split('\0') if r]
+    if commit or not rels:
+        removed = git_run(cwd, globals_, ['diff', '--cached', '--name-only', '-z', '--no-relative', '--no-renames',
+                                          '--no-ext-diff', '--diff-filter=D', '--', path], git_env)
+        rels += [r for r in removed.split('\0') if r]
     if not rels:
         raise Unreadable(f'the path {path[:80]} matches no file git knows')
+    top = git_run(cwd, globals_, ['rev-parse', '--show-toplevel'], git_env).strip()
+    rels = [r for r in dict.fromkeys(rels) if os.path.isfile(os.path.join(top, r))]   # one gone from disk has no text
     if len(rels) > SCAN_FILES:
         raise TooBig(f'{path[:80]} holds more than {SCAN_FILES} files')
-    top = git_run(cwd, globals_, ['rev-parse', '--show-toplevel'], git_env).strip()
     out, total = [], 0
     for rel in rels:
-        f = os.path.join(top, rel)
-        if not os.path.isfile(f):
-            continue
-        with open(f, 'rb') as fh:
+        with open(os.path.join(top, rel), 'rb') as fh:
             data = fh.read(SCAN_BYTES - total + 1)
         total += len(data)
         if total > SCAN_BYTES:
@@ -1961,7 +1961,7 @@ def scan_commits(ctx):
                 if any(w == full or w.startswith(full + os.sep) for w in ctx.written):
                     raise Unreadable(f'an earlier step of the same command writes {p[:80]}')
                 if full not in ctx.literal or os.path.exists(full):
-                    text += '\n' + read_paths(c, g, p, env, f)
+                    text += '\n' + read_paths(c, g, p, env, f, p in paths)
         except TooBig as e:
             opaque(ctx, f'a commit too big to scan for secrets ({str(e)[:120]})')
             continue

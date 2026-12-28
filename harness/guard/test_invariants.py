@@ -1878,6 +1878,32 @@ class HandsOffReview(unittest.TestCase):
         write(repo, 'b.py', FAKE['aws'])
         denies(self, 'git commit -m x -- a.py b.py', repo, 'secret')
 
+    def test_a_file_out_of_the_index_but_still_on_disk_is_scanned(self):
+        """A commit by path takes the working copy, also of an ignored file that git rm --cached took out."""
+        repo = make_repo(self)
+        write(repo, '.gitignore', '*.env\n')
+        for rel in ('conf/x.env', 'mixed/x.env', 'mixed/b.py', 'gone/c.py', 'top.env'):
+            write(repo, rel, 'x = 1\n')
+        self.git('add', '-f', '.gitignore', 'conf/x.env', 'mixed/x.env', 'mixed/b.py', 'gone/c.py', 'top.env')
+        self.git('commit', '-qm', 'two')
+        self.git('rm', '-q', '--cached', 'conf/x.env', 'mixed/x.env', 'top.env')
+        self.git('rm', '-q', 'gone/c.py')
+        allows(self, 'git commit -m x -- top.env', 'git commit -m x -- conf mixed gone', cwd=repo)
+        for rel in ('conf/x.env', 'mixed/x.env', 'top.env'):
+            write(repo, rel, f'k = {FAKE["aws"]}\n')
+        for paths in ('top.env', 'conf/x.env', 'conf', 'mixed', 'mixed/b.py mixed/x.env', 'gone top.env', 'gone/c.py conf',
+                      "'*.env'"):
+            with self.subTest(paths):
+                denies(self, f'git commit -m x -- {paths}', repo, 'secret')
+        denies(self, 'git commit -m x -- x.env', os.path.join(repo, 'conf'), 'secret')
+        allows(self, 'git commit -m x -- gone', 'git commit -m x -- gone/c.py mixed/b.py', cwd=repo)
+        self.git('commit', '-qm', 'x', '--', 'top.env')   # git does take the working copy, so the scan has to read it
+        self.assertIn(FAKE['aws'], subprocess.run(['git', '-C', repo, 'show', 'HEAD:top.env'], capture_output=True, text=True).stdout)
+        write(repo, 'mixed/x.env', 'x' * (invariants.SCAN_BYTES + 1))
+        surfaces(self, 'git commit -m x -- mixed', 'too big', repo)
+        with unittest.mock.patch.object(invariants, 'SCAN_FILES', 0):   # files that are gone do not count to the cap
+            allows(self, 'git commit -m x -- gone', cwd=repo)
+
     def test_a_rails_or_rake_database_drop_surfaces(self):
         self.check_each(('rails db:drop', 'bin/rails db:drop', 'rake db:drop', 'RAILS_ENV=production rake db:drop'),
                         ('rails db:migrate', 'rake test', 'rails server'))
