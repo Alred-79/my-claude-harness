@@ -1742,6 +1742,10 @@ class AutosaveQueue(ProjectCase):
         self.notes()
         self.path = os.path.join(TMP, f'auto-{os.getpid()}-{id(self)}.jsonl')
         open(self.path, 'w').close()
+        # wrapup reads its state folder at import, which is the repo's when another module imported it before tests.py
+        patch = mock.patch.object(wrapup, 'STATE', self.state)
+        patch.start()
+        self.addCleanup(patch.stop)
 
     def prompt(self, session='A1'):
         out = autosave.decide(dict(hook_event_name='UserPromptSubmit', session_id=session, transcript_path=self.path,
