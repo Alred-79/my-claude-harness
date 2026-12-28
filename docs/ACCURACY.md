@@ -69,7 +69,7 @@ Total: 52 rows.
 - evidence-protocol.md specifies trigger evals (about 20 queries); none of these six skills has a trigger-evals file.
 - Installed copies under ~/.claude/skills: no content drift. Only differences are repo-only evals/ and installed-only evidence-protocol.md. Nothing ported.
 - None of the six skills has a scripts/ directory.
-- learn-ledger hook install: copying the folder to ~/.claude/skills/learn-ledger (or <project>/.claude/skills/learn-ledger) is enough for the witness hook; the frontmatter hook probes those paths plus $CLAUDE_PLUGIN_ROOT. Any other folder name/location (including a custom CLAUDE_CONFIG_DIR) silently does nothing. The post-commit and due-reminder hooks need `ll.py hook install --print` output merged into settings.json by hand. Agents optionally copied to ~/.claude/agents/.
+- learn-ledger hook install: copying the folder to `~/.claude/skills/learn-ledger` (or `<project>/.claude/skills/learn-ledger`) is enough for the witness hook; the frontmatter hook probes those paths plus `$CLAUDE_PLUGIN_ROOT`. Any other folder name/location (including a custom `CLAUDE_CONFIG_DIR`) silently does nothing. The post-commit and due-reminder hooks need `ll.py hook install --print` output merged into `settings.json` by hand. Agents optionally copied to `~/.claude/agents/`.
 - evidence-protocol.md: skills and specs cite it; installed copies hold one beside SKILL.md (parent is adding it).
 - Drift: statistician, microworld, revamp-ui, skill-sourcer installed copies differ from repo only by evals/ and evidence-protocol.md. 3d-ui-optimizer and learn-ledger not installed. Nothing to port.
 - statistician, microworld, revamp-ui, skill-sourcer have no trigger-evals.json.

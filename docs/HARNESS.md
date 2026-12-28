@@ -100,7 +100,14 @@ Most of the list above is a rule that agents follow. `guard/invariants.py` enfor
 | A commit whose staged diff or named paths hold a known secret pattern | Refused | Refused |
 | Push, publish, deploy, billable cloud create, outward `gh` or MCP call, edit of a record marked `Invariant: yes` | Asks you | Refused |
 
-A hands level the hook cannot read counts as hands on. A call it cannot read is refused. It matches strings, so a script, an alias or a variable holding the command gets past. It does not see deleted data or every other irreversible step.
+A hands level the hook cannot read counts as hands on.
+
+- A command with no guarded step passes.
+- A guarded step must be a simple command or part of a plain chain or pipe. Anything else holding one is refused, with a message to run that step as its own command.
+- A form the hook cannot read, such as `$x push`, is asked about or refused like a guarded step. A call that makes the hook itself fail is refused.
+- The commit message is scanned for secrets too. A commit is refused when the same command writes to a path that still holds a `$`.
+
+Script files and aliases set elsewhere do pass. The hook does not see deleted data or every other irreversible step.
 
 ### /quick and /think
 
@@ -187,10 +194,16 @@ Everything kept about a project lives in its `docs/` folder, and anything that c
 
 **Saving.** Saving handles conflicts. A worker follows [writing.md](../skills/save/writing.md) and there are two paths.
 
-- **Record.** Clear decisions are written in the background at the end of a job, at a save reminder or after a compaction, with `project.py --record <root> "<headline>"`. There is no list and no yes. It commits at once and prints `Recorded: <headline> (<commit>)`. It refuses with `Needs the user: ...` and writes nothing when a recorded decision is taken out, reworded or retagged, when an Agreed spec goes back to Draft, when an invariant changes or when the draft holds a list. An orchestrator records its own decisions before it returns.
+- **Record.** Clear decisions are written in the background at the end of a job, at a save reminder or after a compaction, with `project.py --record <root> "<headline>"`. There is no list and no yes. It commits at once and prints `Recorded: <headline> (<commit>)`. It refuses with `Needs the user: ...` and writes nothing when a recorded entry is changed in any way (reworded, retagged, moved, retitled, rewrapped, renumbered or removed), when an Agreed spec goes back to Draft, when an invariant changes or when the draft holds a list. An orchestrator records its own decisions before it returns.
 - **Ask.** `project.py --ask <root> clash|reversal|assumed|shrink "<text>" --rec "<text>"` queues what needs you. It covers clashes across time or chats, a new choice that reverses a recorded one, every `assumed` choice and a recorded decision about to be shrunk or removed. The queue is paraphrase only and lives in the guard's state, outside the repo. `--asks` shows it, `--asks --drop <ids>` closes what you turned down and `--ready --closes <ids>` closes items when the list is applied.
 
-A new chat is told how many items wait. A running chat is told in one line at 5 items or any clash, and again when the count grows. `/save` starts from the queue and returns a numbered list of only what needs you. "Needs your call" comes first with a recommendation on each. Below the list, code numbers each recorded decision the save takes out, rewords or retags, and `keep <n>` keeps one. It also lists the requirements a newly Agreed spec adds or changes. A shrink or removal is named by an item with `Replaces:` and the old line's first 8 words. A recorded decision is a line tagged `you` or `agreed` (text may follow the tag) or one ending in a date only. So is an untagged item under a Decisions heading or in `docs/notes/` (but not under Later or in `docs/notes/later.md`) or `docs/decisions/`, and a requirement of an Agreed spec. A line tagged `assumed` never is. A reword that keeps its first 8 words shows the old line and the new one. Everything else is logged with whole file diffs in `docs/work/save-log/<id>.md`, and git is the undo. Answer `yes`, or by number (`2 yes, drop 6, keep 7, explain 1`), or type `/compact yes` to save and compact. A yes takes the recommended option for each open call. A requirement that changes loses its old check result. A save moves finished plans and dropped specs to `docs/work/removed/` and empties entries there older than 30 days. It starts, sends and spends nothing.
+A new chat is told how many items wait. A running chat is told in one line at 5 items or any clash, and again when the count grows. `/save` starts from the queue and returns a numbered list of only what needs you. "Needs your call" comes first with a recommendation on each. Below the list, under RECORDED, code numbers the same changes `--record` holds, moves included, and `keep <n>` keeps one. It also lists the requirements a newly Agreed spec adds or changes. A removed or reworded decision, or one given a weaker tag, must be named by an item with `Replaces:` and the old line's first 8 words. A reword that keeps those words shows the old line and the new one. Everything else is logged with whole file diffs in `docs/work/save-log/<id>.md`, and git is the undo. Answer `yes`, or by number (`2 yes, drop 6, keep 7, explain 1`), or type `/compact yes` to save and compact. A yes takes the recommended option for each open call. A requirement that changes loses its old check result. A save moves finished plans and dropped specs to `docs/work/removed/` and empties entries there older than 30 days. It starts, sends and spends nothing.
+
+**Recorded entries.** One check in `guard/project.py` decides for both `--record` and `/save` whether a recorded decision was lost.
+
+- Recorded entries are lines and headings with a user tag (`you`, `agreed` or a date alone), items under Decisions and in notes (also `docs/decisions/`), and requirements in Agreed specs.
+- A line tagged `assumed` never is one. Nor is an untagged parked item under Later.
+- A file with such entries is also held (or listed) when a line starts with `<` or has a tag-like `<x` outside plain code, a fence is unclear, a heading can't be placed for certain, or a link definition changes.
 
 **Invariants.** You create one by typing `/adr`, which no model can call. It writes `docs/decisions/NNNN-<slug>.md` with `Invariant: yes`. Changing or removing it needs you at every level. `--record` refuses, the list shows it and the safety hook asks or refuses an edit of the file.
 
@@ -204,7 +217,7 @@ A new chat is told how many items wait. A running chat is told in one line at 5 
 
 **What is tested and what is only instructed.**
 - Tried live on Claude Code 2.1.346 and 2.1.353 (2026-12-20): a PreCompact hook receives the "yes", compaction waits for it, and it can block with a message. On 2.1.353 with Haiku, `/compact yes` after another message was blocked; shown again, it saved, committed and compacted, and the session after it loaded the new notes.
-- Enforced by code in `guard/project.py`, with its tests in `guard/tests.py`. The code checks that the list was shown word for word and was the last thing you answered, that the notes are still those it was made from, the limits, a spec's status line, the commit, the refusals of `--record`, listing each recorded decision taken out, reworded or retagged, and that an item holds the first 8 words of each new recorded line and a `Replaces:` item names each one taken out.
+- Enforced by code in `guard/project.py`, with its tests in `guard/tests.py`. The code checks that the list was shown word for word and was the last thing you answered, that the notes are still those it was made from, the limits, a spec's status line, the commit, the refusals of `--record`, listing each change to a recorded entry, and that an item holds the first 8 words of each new recorded line and a `Replaces:` item names each one taken out.
 - Only instructed, so a model can get it wrong: what counts as decided, spotting a contradiction, building only from an Agreed spec, citing numbers, and keeping the progress line true. Read the list before you say yes.
 - A known Claude Code bug (#116941) may affect SessionStart `additionalContext`; to check, ask a new session what `docs/STATE.md` says.
 
@@ -256,30 +269,30 @@ It has no setting to turn it off. It is a safety net, not a sandbox. A push hidd
 
 ### invariants.py
 
-- The hook asks, or refuses under hands off, when it can't read a command that holds a guarded word, and says how to split it.
-- By design it asks about some harmless commands: piping into python3, package runners, `find -exec`, `pushd` and `git -C` on add or commit.
-- A `$` in a gh, rm, cp, npm or other parsed command asks (refused under hands off).
-- A brace expansion like `{a,b}` in a git, gh, npm, docker or cloud command asks (refused under hands off). cp, mv and other path writers keep plain braces.
-- An unquoted brace expansion of more than 256 words asks, even with no guarded word.
-- `gh ... --template '{{...}}'` and `--jq '{...}'` ask, since any `{` in a gh command counts.
-- `sed`, `awk` and `sort` reading an invariant ADR ask, since they can write. Use cat or the Read tool.
+- A form the hook can't read is asked about under hands on and refused under hands off.
+- Piping into python3 asks. Package runners, `find -exec`, `pushd` and `git -C` pass.
+- A brace expansion of more than 256 words asks in `rm {1..300}` or `git log {1..300}`. `echo {1..300}` passes.
+- `awk` and `sort` reading an invariant ADR ask, as does `sed -i` on one, since they can write. `sed -n 1p` passes. Use cat or the Read tool.
 - A package or cloud option value equal to an outward verb asks, such as `kubectl logs -c create pod`.
 - `less` with an `o` glued into an option value, such as `less -pfoo`, asks.
 - `git rm -r --cached .` and `git checkout-index -f --prefix=x/ -- *` are refused as sweeps, though the second writes outside the work tree.
-- `cd "$(git rev-parse --show-toplevel)" && git commit` is a hard deny, not an ask.
-- Commands built only from variables pass, such as `${a:-gi}t ${b:-pu}sh`.
-- The verb brace check skips `{{...}}` templates and values after `=`, so a `{{` expansion that builds a verb relies on the gate alone.
+- Variables aren't followed, so `$A $B` passes. A HOME or PWD reassigned in the same command is read as the real one.
+- Text given to a shell through `bash -c`, `env -S`, `watch`, `trap` or a here-string is read less strictly than `eval`. `bash -c "$CMD"` passes, while `eval "$CMD"` is asked about or refused.
+- A command name built from braces or a glob inside a compound command isn't read.
+- Script files aren't read or judged by name, so `bash deploy.sh`, `npm run deploy` and `make deploy` pass.
+- Deploy tools not on its list pass. So do database migration and push commands (`npx prisma migrate deploy`) and curl or wget posts.
 - `git config help.autocorrect` or an alias set in an earlier call, then a misspelled verb, passes.
 - `gh` aliases set with `gh alias set` are not read.
 - `git notes push` and other unlisted git verbs that reach a remote pass.
-- `coproc` (bash 4) is not read. It asks with a guarded word and passes without one.
-- `patch`, `git apply` and `ln` with an ADR as source pass the ADR check (`ln` onto an ADR asks).
+- `patch` on an ADR asks. `git apply x.diff` passes, and so does `ln` with an ADR as source (`ln` onto an ADR asks).
 - ADR writes by `git apply`, `tar -x`, `unzip`, `git checkout-index -f -- docs`, `checkout-index --stdin` or GNU sed `e` are not read.
 - `tar -C docs/decisions` and `unzip -d docs/decisions` pass, since a folder named by an unknown program is not searched.
 - A symlink to docs/decisions from an earlier call, used by an unlisted program with no glob, passes the ADR check.
-- A brace range `{1..3}` in an ADR path shows unexpanded in the message.
+- A write to a path it can't work out passes when nothing in the command looks like an ADR.
 - A new ADR written with `Invariant: yes` passes. Only an existing one is guarded.
 - The commit secret scan reads UTF-8 and UTF-16 only, so base64 or other encodings carry a key past it.
+- A `git commit -F` file isn't scanned.
+- A file a build writes before a commit in the same command isn't noticed.
 
 ### pushguard.py
 
@@ -287,12 +300,12 @@ It has no setting to turn it off. It is a safety net, not a sandbox. A push hidd
 
 ### project.py
 
-- `--record` holds a change for the user when a file with recorded decisions has a line starting with `<`, an unclear fence, or a heading it can't place for certain.
-- By design `--record` refuses a decision moved under a topic sub-heading such as `### Storage` under `## Decisions`. A line already there passes.
-- `--record` keeps a decision moved under any heading in docs/notes/ or docs/decisions/, such as `## Reversed`, since every heading there is a decision place (r5 F4, decision_place).
-- A `# Reversed` H1 followed by `## Decisions` is a decision place, since an H1 resets the heading path.
-- `/save` (`--ready`) lets a list carry a decision into HISTORY.md, ideas/ or a renamed heading with no Replaces item, which `--record` refuses. tests.Save.test_every_line_added_or_changed_is_logged_and_not_shown relies on that.
-- `--ready` compares a recorded line by its text alone, so a copy elsewhere can hide a demotion. `--record` compares per place.
+- A new line that contradicts a decision can be saved without a hold.
+- An untagged paragraph or a separate fence can change without a hold.
+- Renderer add-ons (`:::`, `$$`) aren't judged.
+- A UTF-16 note isn't read as holding decisions.
+- A move between two lists under the same headings isn't seen.
+- Background saves can't move decisions out of a file over its limit, so that goes through `/save`.
 - A repo made with `git init --separate-git-dir` is split from its worktrees, since its .git file is read as borrowed.
 - A checkout whose .git is a symlink to a git store needs one `--trust` there. Older trust no longer covers it.
 - A `--trust` binding outlives its checkout, so a new folder at that path linked to the same store needs no new `--trust`. Binding the inode would fix it but changes the binding file (bind).

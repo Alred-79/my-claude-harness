@@ -7,7 +7,7 @@ Where the work stands; finished work is taken out.
 - specs/save-cleanup.md: R1-R5 checked (2026-12-21); R3 changing in the save shrink (2026-12-24 18:56)
 
 ## Now
-- Holistic build: 7 local commits, in review.
+- Holistic build: built, in its last review.
 - Trial week: real work from 2026-12-20, then cut what went unused.
 
 ## Next
