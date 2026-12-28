@@ -1239,6 +1239,21 @@ class Successors(unittest.TestCase):
         self.head(1, via='log')
         self.assertFalse(self.denied(self.next()))
 
+    def test_a_worker_under_an_orchestrator_cannot_start_an_orchestrator(self):
+        """r1 P2-1: main -> head -> successor -> worker -> orchestrator with `successors: 3` was allowed."""
+        self.head(2)
+        self.assertFalse(self.denied(self.next()))  # the head's successor S
+        self.event('SubagentStart', 'o2', 'orchestrator')
+        self.assertFalse(self.denied(self.spawn(parent='o2', parent_type='orchestrator')))  # S starts a worker
+        self.event('SubagentStart', 'w1', 'worker-sonnet')
+        for parent_type in ('worker-opus', 'worker-sonnet', 'general-purpose'):
+            out = self.spawn('orchestrator', prompt=self.HEAD.format(3), parent='w1', parent_type=parent_type)
+            self.assertTrue(self.denied(out), parent_type)
+            self.assertIn('main chat', self.reason(out), parent_type)
+        out = self.spawn('Orchestrator', prompt=self.HEAD.format(3), parent='w1')  # no agent_type in the payload
+        self.assertTrue(self.denied(out))
+        self.assertFalse(self.denied(self.spawn('orchestrator', prompt=self.HEAD.format(1))))  # main still may
+
     def test_the_first_successor_may_run_on_sonnet_and_every_later_one_on_opus(self):
         self.head(3)
         self.assertFalse(self.denied(self.next(model='sonnet')))  # the first: the parent's own choice
@@ -1385,12 +1400,12 @@ class Successors(unittest.TestCase):
         self.assertIn('return to main', self.reason(out))
         self.assertFalse(self.denied(self.spawn(parent='o2', parent_type='orchestrator')))  # a successor has its own 15
 
-    def test_workers_and_main_are_unaffected(self):
+    def test_main_is_unaffected_and_a_worker_gets_no_successor_rules(self):
         self.head(2, parent='w1')
         args = {'subagent_type': 'orchestrator', 'prompt': 'Do it.', 'run_in_background': True, 'model': 'sonnet'}
-        for extra in ({'agent_id': 'w1', 'agent_type': 'engineering-worker'}, {}):
-            out = route.decide(pre('Agent', self.sid, tool_input=args, **extra))
-            self.assertFalse(self.denied(out), extra)
+        out = route.decide(pre('Agent', self.sid, tool_input=args, agent_id='w1', agent_type='engineering-worker'))
+        self.assertEqual(self.reason(out), route.NESTED_ORCHESTRATOR)  # r1 P2-1: never a chain under a worker
+        self.assertFalse(self.denied(route.decide(pre('Agent', self.sid, tool_input=args))))
 
     def test_a_successor_starts_while_four_orchestrators_run(self):
         for i in range(route.ORCHESTRATORS_AT_ONCE - 1):

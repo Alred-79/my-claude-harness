@@ -272,6 +272,8 @@ SUCCESSOR_RUNNING = ('Not started: another successor of yours is still running. 
                      'report, then start the next one.')
 SUCCESSOR_OPUS = ('Not started: from the second successor on, a successor runs on Opus, since the task has outlasted two '
                   'orchestrators. Send the same call again with `model: "opus"`.')
+NESTED_ORCHESTRATOR = ('Not started: only the main chat starts an orchestrator, and only a chain head starts its '
+                       'successor. Do the work with workers yourself, or end on your HANDOFF block so main can start one.')
 SUCCESSORS_USED = ('Not started: you have started all {n} successors your brief allows. Return the last successor\'s '
                    'report to main as your own, with its HANDOFF block if it ended on one.')
 
@@ -336,6 +338,8 @@ def check_spawn(hook, kind, prompt, description='', full=None, background=None, 
     successor = parent_type == 'orchestrator' and kind == 'orchestrator'
     now, text = time.time(), ' '.join(str(prompt or '').split())
     save = tier == 'main' and str(description).startswith('Save:')  # the `save` skill's worker, beyond main's cap
+    if kind == 'orchestrator' and tier == 'other':  # a worker's orchestrator would start a chain of its own
+        return NESTED_ORCHESTRATOR
     with SpawnLog(session) as log:
         mine = [s for s in log.data['spawns'] if s['parent'] == parent and running(s, now)]
         chains = log.data.setdefault('successors', {})

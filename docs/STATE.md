@@ -31,6 +31,11 @@ Where the work stands; finished work is taken out.
 - Orchestrator vs plain Claude Code is unmeasured; leaning a 54-run test.
 - Orchestrator start context is 9,998 of 10,000 characters; new rules need a matching cut.
 - Fixed `.tmp` names in project.py, route.py, install.py; leaning a small fix.
+- r1 P2-2 route.py binds a SubagentStart to the oldest call of its type across parents, so with a lost transcript a successor can inherit a head's budget; small fix.
+- r1 P2-3 route.py checks one successor at a time by running() alone, not busy_on, so a missed SubagentStop lets a second start after RUN_TTL; small fix.
+- r1 P2-4 route.py lets a malformed spawn log raise in decide, which turns every spawn cap off for the session; small fix.
+- r1 P2-8 project.py quote check misses many quote marks (fullwidth, CJK corner brackets, backticks and more); small fix.
+- r1 P2-9 project.py has no cap on queue items or on the --asks output; small fix.
 - A usage hold's 5% reserve is gone after /unpause; fix only if it bites.
 - context7 needs re-auth in /mcp.
 - cross-chat-lock R2 and lock.py still say the orchestrator waits; leaning small fix.
@@ -38,3 +43,5 @@ Where the work stands; finished work is taken out.
 - Superseded warning misses ADR links written docs/decisions/ or ../decisions/ (project.py reversed_without_adr_line); small fix.
 - Save warnings miss a file name the save itself leaves dead (note_warnings runs before the move).
 - Push guard misses pushes hidden in scripts, aliases or functions, `git am`, `commit -C`, merging FETCH_HEAD, a push after `git init` in the same command, and `-c push.default` and other push-affecting `-c` or config set in the same command.
+- The invariants hook now asks about some harmless commands, such as piping into python3, package runners, find -exec, pushd and `git -C` on add or commit. That is by design, since parsing them failed review after review.
+- Plain `--draft` on a sealed list still unseals it for the revise flow; a `--revise` flag would make that explicit (minor, project.py).
