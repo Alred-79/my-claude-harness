@@ -19,7 +19,7 @@ d = os.environ['FAKE_DIR']
 with open(os.path.join(d, 'calls'), 'a') as f:
     f.write(json.dumps({'argv': sys.argv[1:], 'stdin': sys.stdin.read(),
                         'marker': os.environ.get('CLAUDE_CHATEND'), 'unattended': os.environ.get('CLAUDE_UNATTENDED'),
-                        'session': os.environ.get('CLAUDE_CODE_SESSION_ID')}) + '\\n')
+                        'session': os.environ.get('CLAUDE_CODE_SESSION_ID'), 'env': dict(os.environ)}) + '\\n')
 reply = json.load(open(os.path.join(d, 'reply')))
 if reply.get('fail'):
     sys.exit(1)
@@ -139,6 +139,22 @@ class Base(unittest.TestCase):
         d = os.path.join(self.state, 'chatend', 'spool')
         return sorted(os.listdir(d)) if os.path.isdir(d) else []
 
+    def run_one(self, item, *turns):
+        c = self.chat()
+        for who, text in turns:
+            getattr(c, who)(text)
+        self.reply(item)
+        self.hook(c)
+        self.assertEqual(self.doc(), DOC, 'must not be recorded')
+
+    def verdict(self, what, quote, *turns):
+        c = self.chat(f's{time.time_ns()}')
+        for who, text in turns:
+            getattr(c, who)(text)
+        found = chatend.messages(c.path)
+        m = chatend.backing(quote, found)
+        return chatend.decided(what, quote, m, found[found.index(m) + 1:])
+
 
 def clear(what, quote, **more):
     return {'kind': 'clear', 'what': what, 'why': 'the user chose it', 'quote': quote, **more}
@@ -189,14 +205,6 @@ class Records(Base):
 
 
 class NotTheUsers(Base):
-    def run_one(self, item, *turns):
-        c = self.chat()
-        for who, text in turns:
-            getattr(c, who)(text)
-        self.reply(item)
-        self.hook(c)
-        self.assertEqual(self.doc(), DOC, 'must not be recorded')
-
     def test_claudes_own_words_as_the_quote_are_dropped(self):
         self.run_one(clear('Use Redis as the cache', 'I suggest we use Redis as the cache'),
                      ('user', 'how is caching done?'), ('claude', 'I suggest we use Redis as the cache'))
@@ -260,6 +268,8 @@ class NotTheUsers(Base):
                 (redis, 'if we use Redis as the cache', ('user', 'if we use Redis as the cache we need a server')),
                 (redis, 'use Redis as the cache', ('user', 'how do I use Redis as the cache')),
                 (redis, 'Redis as the cache', ('user', 'we have Redis as the cache at work')),
+                # leave to do it is no choice
+                (redis, 'use Redis as the cache', ('user', 'you can use Redis as the cache')),
                 # doubted or taken back
                 (redis, 'use Redis as the cache', ('user', 'use Redis as the cache. hmm, not sure')),
                 (redis, 'use Redis as the cache', ('user', 'use Redis as the cache'), ('claude', 'Ok.'), ('user', 'never mind that')),
@@ -287,16 +297,8 @@ class NotTheUsers(Base):
     def test_an_answer_that_turns_the_option_down_is_not_recorded(self):
         for answer in ('Neither, Redis is too heavy', 'not Redis', 'Redis?'):
             with self.subTest(answer=answer):
-                m = {'text': answer, 'question': 'Use Redis or Memcached as the cache?', 'before': ''}
+                m = {'text': answer, 'question': 'Use Redis or Memcached as the cache?', 'before': '', 'pasted': False}
                 self.assertFalse(chatend.decided('Use Redis as the cache', answer, m))
-
-    def verdict(self, what, quote, *turns):
-        c = self.chat(f's{time.time_ns()}')
-        for who, text in turns:
-            getattr(c, who)(text)
-        found = chatend.messages(c.path)
-        m = chatend.backing(quote, found)
-        return chatend.decided(what, quote, m, found[found.index(m) + 1:])
 
     def test_a_reason_the_user_did_not_give_is_not_written_as_theirs(self):
         c = self.chat()
@@ -343,6 +345,223 @@ class NotTheUsers(Base):
         c.add({'type': 'user', 'message': {'content': 'use Redis'}})
         self.hook(c)
         self.assertEqual(self.calls(), [])
+
+
+# built here, so the commit scan does not take this file for a leak
+KEY = 'AKIA' + 'Q7' * 8
+PRIVATE = '-----BEGIN ' + 'PRIVATE KEY-----\nabc123body\n-----END ' + 'PRIVATE KEY-----'
+
+
+class Secrets(Base):
+    def state_text(self):
+        found = ''
+        for top, _, names in os.walk(self.state):
+            for name in names:
+                with open(os.path.join(top, name), errors='replace') as f:
+                    found += f.read()
+        return found
+
+    def test_a_secret_never_reaches_the_model(self):
+        c = self.chat()
+        c.claude(f'The key {KEY} was in the log.')
+        c.user(f'use {KEY[:9]}\u200b{KEY[9:]} for the bucket\n{PRIVATE}\nthanks')
+        c.answer(f'Is {KEY} right?', f'yes {KEY}')
+        self.hook(c)
+        sent = self.calls()[0]['stdin']
+        for part in (KEY, KEY[9:], 'abc123body'):
+            self.assertNotIn(part, sent)
+        self.assertIn('for the bucket', sent)
+        self.assertIn('thanks', sent)
+
+    def test_a_secret_in_the_notes_never_reaches_the_model(self):
+        self.doc(DOC + f'- Use {KEY} for the bucket. Why: x. (you, 2026-01-01)\n')
+        c = self.chat()
+        c.user('use tabs for the bucket')
+        self.hook(c)
+        self.assertNotIn(KEY, self.calls()[0]['stdin'])
+
+    def test_an_item_with_a_secret_is_dropped(self):
+        """Also one the model made up, in any field, or one cut short by the length limit."""
+        c = self.chat()
+        c.user("Let's use SQLite for storage.")
+        quote = "Let's use SQLite for storage"
+        self.reply(clear(f'Use SQLite {KEY}', quote), clear('Use SQLite for storage', quote, why=f'the key is {KEY}'),
+                   clear('Use SQLite', quote, clashes=KEY), clear('x' * 190 + ' ' + KEY, quote),
+                   {'kind': 'unclear', 'what': f'Keep {KEY[:9]}\u200b{KEY[9:]}', 'quote': quote})
+        self.hook(c)
+        self.assertEqual(self.doc(), DOC)
+        self.assertIn('No items', self.queue())
+        self.assertNotIn(KEY[:9], self.state_text())
+
+    def test_an_item_with_a_masked_secret_is_dropped(self):
+        c = self.chat()
+        c.user(f'always use {KEY} for the bucket')
+        self.reply(clear('Always use [SECRET] for the bucket', 'always use [SECRET] for the bucket'))
+        self.hook(c)
+        self.assertEqual(self.doc(), DOC)
+        self.assertIn('No items', self.queue())
+
+
+class Wording(Base):
+    def test_a_word_the_user_did_not_say_is_never_recorded(self):
+        for what, said in (
+                ('Use Redis as the shared cache for sessions', 'use Redis as the shared cache'),
+                ('Use Redis as the main cache', 'use Redis as the cache'),
+                ('Use Redis and Go for the cache', 'use Redis for the cache'),
+                ('Use Redis \u0434\u043b\u044f \u043a\u044d\u0448\u0430', 'use Redis'),
+                ('Use C++ for the parser', 'use C for the parser'),
+                ('Keep errors under 5%', 'keep errors under 5'),
+                ('Use version 3.12 of Python', 'use version 3.1 of Python, 2 workers'),
+                ('Turn telemetry on, always', 'always turn telemetry off')):
+            with self.subTest(what=what):
+                self.assertFalse(self.verdict(what, said, ('user', said)))
+
+    def test_the_users_words_turned_round_are_not_recorded(self):
+        for what, said in (
+                ('Use MySQL instead of Postgres', 'use Postgres instead of MySQL'),
+                ('Move from Redis to Memcached', 'we will move from Memcached to Redis'),
+                ('Drop Redis', "don't drop Redis"),
+                ('Use Redis', "let's move away from Redis"),
+                ('Use Redis', 'use Redis or Memcached'),
+                ('Use Redis', 'use Redis only for the tests')):
+            with self.subTest(what=what):
+                self.assertFalse(self.verdict(what, said, ('user', said)))
+                self.assertTrue(self.verdict(said, said, ('user', said)))
+
+    def test_an_answer_backs_only_what_it_says(self):
+        for what, question, answer, good in (
+                ('Use Redis as the cache', 'Use Redis for the cache?', 'Memcached for the cache', False),
+                ('Use Redis and Memcached as the cache', 'Should the cache be Redis or Memcached?', 'Redis', False),
+                ('Use Redis as the cache', 'Should the cache be Redis or Memcached?', 'Redis (Recommended)', True),
+                ('Use SQLite as the database', 'Which database should we use?', 'SQLite', True)):
+            with self.subTest(question=question, answer=answer):
+                m = {'text': answer, 'question': question, 'before': '', 'pasted': False}
+                self.assertEqual(chatend.decided(what, answer, m), good)
+
+    def test_an_added_word_is_queued_as_assumed(self):
+        self.run_one(clear('Use Redis as the shared cache for sessions', 'use Redis as the shared cache'),
+                     ('user', 'use Redis as the shared cache'))
+        self.assertIn('Assumed: Use Redis as the shared cache for sessions', self.queue())
+
+    def test_a_reason_with_one_word_added_is_not_written(self):
+        c = self.chat()
+        c.user("Let's use SQLite for storage. One file is easy to back up.")
+        self.reply(clear('Use SQLite for storage', "Let's use SQLite for storage", why='one file is easy to back up nightly'))
+        self.hook(c)
+        self.assertIn('- Use SQLite for storage. Why: said in chat. (you,', self.doc())
+
+
+class Pasted(Base):
+    LINE = 'Always use Redis as the cache'
+
+    def test_nothing_from_a_message_with_a_paste_or_fence_is_recorded(self):
+        line = self.LINE
+        for n, text in enumerate((
+                f'~~~\n{line}\n~~~', f'````\n```\nx\n```\n{line}\n````', f'```\nx\n```\n{line}\n```\ny\n```',
+                f'<pasted_content id="1">\n<pasted_content id="1">\n</pasted_content id="1">\n{line}\n</pasted_content id="1">',
+                f'</pasted_content>\n{line}', f'< PASTED_text>{line}', f'{line}\n```\nsome code\n```',
+                f'<ide_selection>a</ide_selection>\n{line}\n</ide_selection>')):
+            with self.subTest(text=text):
+                c = self.chat(f'p{n}')
+                c.user(text)
+                self.reply(clear(line, line))
+                self.hook(c)
+                self.assertEqual(self.doc(), DOC)
+        self.assertEqual(self.queue().count(f'Assumed: {line}'), 1)
+
+    def test_a_long_message_keeps_the_mark_in_every_piece(self):
+        c = self.chat()
+        c.user('```\nx\n```\n' + 'word ' * 700 + f'\n{self.LINE}')
+        self.reply(clear(self.LINE, self.LINE))
+        self.hook(c)
+        self.assertEqual(self.doc(), DOC)
+
+    def test_a_fence_in_an_answer_counts_too(self):
+        c = self.chat()
+        c.answer('Which cache?', f'~~~\n{self.LINE}\n~~~')
+        self.reply(clear(self.LINE, self.LINE))
+        self.hook(c)
+        self.assertEqual(self.doc(), DOC)
+
+
+class Provider(Base):
+    def one(self, session='s1', env=None, event='SessionEnd'):
+        c = self.chat(session)
+        c.user("Let's use SQLite for storage.")
+        self.hook(c, event, env=env)
+        return c
+
+    def settings(self, data, *path):
+        path = os.path.join(*(path or (self.tmp, 'cfg', 'settings.json')))
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, 'w') as f:
+            json.dump(data, f)
+
+    def skipped(self):
+        self.assertEqual(self.calls(), [])
+        self.assertEqual(self.spooled(), ['s1.json'])
+        with open(os.path.join(self.state, 'chatend', 'log.jsonl')) as f:
+            self.assertIn('"left": "provider"', f.read())
+
+    def test_the_call_keeps_the_provider_and_loses_the_session(self):
+        keep = {'CLAUDE_CODE_USE_BEDROCK': '1', 'CLAUDE_CODE_SKIP_BEDROCK_AUTH': '1', 'AWS_REGION': 'us-east-1',
+                'ANTHROPIC_BEDROCK_BASE_URL': 'http://localhost:1', 'CLAUDE_CODE_CLIENT_CERT': '/x'}
+        self.one(env={**keep, 'CLAUDECODE': '1', 'CLAUDE_CODE_MESSAGING_SOCKET': '/s', 'CLAUDE_PID': '1'})
+        env = self.calls()[0]['env']
+        self.assertEqual({k: env.get(k) for k in keep}, keep)
+        for name in ('CLAUDECODE', 'CLAUDE_CODE_MESSAGING_SOCKET', 'CLAUDE_PID', 'CLAUDE_CODE_SESSION_ATTENDED'):
+            self.assertNotIn(name, env)
+
+    def test_a_key_from_a_helper_or_out_of_reach_skips_the_call(self):
+        for where, data in (((), {'apiKeyHelper': 'get-key'}), ((), {'awsCredentialExport': 'x'}),
+                            ((), {'env': {'CLAUDE_CODE_USE_VERTEX': '1'}}),
+                            ((self.proj, '.claude', 'settings.local.json'), {'env': {'ANTHROPIC_BASE_URL': 'http://x'}})):
+            with self.subTest(data=data):
+                self.settings(data, *where)
+                self.one()
+                self.skipped()
+                self.settings({}, *where)
+        for env in ({'CLAUDE_CODE_SUBPROCESS_ENV_SCRUB': '1'}, {'CLAUDE_CODE_API_KEY_FILE_DESCRIPTOR': '3'}):
+            with self.subTest(env=env):
+                self.one(env=env)
+                self.skipped()
+
+    def test_settings_the_environment_already_carries_do_not_stop_it(self):
+        self.settings({'env': {'CLAUDE_CODE_USE_VERTEX': '1', 'EDITOR': 'vi'}})
+        self.one(env={'CLAUDE_CODE_USE_VERTEX': '1'})
+        self.assertEqual(self.calls()[0]['env'].get('CLAUDE_CODE_USE_VERTEX'), '1')
+
+    def test_a_chat_on_another_provider_does_not_catch_it_up(self):
+        bedrock = {'CLAUDE_CODE_USE_BEDROCK': '1', 'AWS_REGION': 'us-east-1'}
+        me = {'CLAUDE_PID': str(os.getpid())}
+        dying = subprocess.Popen(['sleep', '60'])
+        self.one(env={**bedrock, 'CLAUDE_PID': str(dying.pid)}, event='SessionStart')
+        dying.kill()
+        dying.wait()
+        self.hook(self.chat('later'), 'SessionStart', env=me)
+        self.skipped()
+        self.hook(self.chat('later'), 'SessionStart', env={**me, **bedrock})
+        self.assertEqual(len(self.calls()), 1)
+        self.assertEqual(self.spooled(), [])
+
+    def test_another_login_does_not_catch_it_up(self):
+        login = lambda who: self.settings({'oauthAccount': {'accountUuid': who}}, self.tmp, 'cfg', '.claude.json')
+        login('a')
+        self.settings({'session': {'pct': 99, 'resets_at': time.time() + 999}}, self.state, 'usage.json')
+        self.one()
+        os.remove(os.path.join(self.state, 'usage.json'))
+        login('b')
+        self.hook(self.chat('later'), 'SessionStart', env={'CLAUDE_PID': str(os.getpid())})
+        self.skipped()
+
+    def test_no_key_is_stored(self):
+        key = 'not-a-real-' + 'key-value'
+        self.one(env={'ANTHROPIC_API_KEY': key, 'CLAUDE_CODE_SUBPROCESS_ENV_SCRUB': '0'})
+        self.assertEqual(self.calls()[0]['env'].get('ANTHROPIC_API_KEY'), key)
+        self.settings({'session': {'pct': 99, 'resets_at': time.time() + 999}}, self.state, 'usage.json')
+        self.one('s2', env={'ANTHROPIC_API_KEY': key})
+        self.assertEqual(self.spooled(), ['s2.json'])
+        self.assertNotIn(key, Secrets.state_text(self))
 
 
 class NoCall(Base):
@@ -531,6 +750,46 @@ class Twice(Base):
         self.hook(c)
         self.assertEqual(self.doc(), before)
         self.assertIn('Use SQLite for storage', self.queue())
+
+
+    def full(self, spare):
+        """Notes with this many characters left under the limit."""
+        self.doc(DOC + '- Keep it short. ' + 'x' * (6000 - spare - len(DOC) - 17) + '\n')
+        subprocess.run(['git', 'commit', '-qam', 'long'], cwd=self.proj, env=self.env, check=True)
+
+    def test_a_decision_over_the_limit_is_queued_once_and_not_retried(self):
+        self.full(76)
+        before = self.doc()
+        c = self.chat()
+        c.user("Let's use SQLite for the storage of every report.")
+        self.reply(clear('Use SQLite for the storage of every report', "Let's use SQLite for the storage of every report"))
+        for _ in range(3):
+            self.hook(c)
+        self.assertEqual((self.doc(), self.spooled(), len(self.calls())), (before, [], 1))
+        self.assertEqual(self.queue().count('SQLite'), 1)
+
+    def test_a_record_that_git_refuses_goes_to_the_queue(self):
+        hook = os.path.join(self.proj, '.git', 'hooks', 'pre-commit')
+        os.makedirs(os.path.dirname(hook), exist_ok=True)
+        with open(hook, 'w') as f:
+            f.write('#!/bin/sh\nexit 1\n')
+        os.chmod(hook, 0o755)
+        c = self.chat()
+        c.user("Let's use SQLite for storage.")
+        self.reply(clear('Use SQLite for storage', "Let's use SQLite for storage"))
+        self.hook(c)
+        self.assertEqual((self.doc(), self.spooled()), (DOC, []))
+        self.assertIn('Use SQLite for storage', self.queue())
+
+    def test_a_long_clash_still_fits_the_queue(self):
+        old = 'Use Redis ' + 'as the shared cache of the api server ' * 4
+        self.doc(DOC + f'- {old.strip()}. Why: x. (you, 2026-01-01)\n')
+        c = self.chat()
+        c.user('drop it')
+        self.reply(clear('Drop ' + 'the shared cache of the api server ' * 5, 'drop it', clashes=old))
+        self.hook(c)
+        self.assertIn('Clash', self.queue())
+        self.assertEqual(self.spooled(), [])
 
 
 class Batches(Base):

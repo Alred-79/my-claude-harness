@@ -457,6 +457,28 @@ class Record(ProjectCase):
         rec, = project.waiting(self.root)
         self.assertIsNone(rec['sealed'])
 
+    def test_a_record_that_holds_a_secret_is_refused(self):
+        key = 'AKIA' + 'Q7' * 8  # built here, so the commit scan does not take this file for a leak
+        at = self.draft('docs/PROJECT.md')
+        self.edit(at, 'docs/PROJECT.md', self.add(f'Use {key} for the bucket. Why: x. (you, 2026-12-20)'))
+        out = self.refused('AWS access key')
+        self.assertNotIn(key, out)
+        self.assertFalse(os.path.exists(os.path.join(self.root, 'docs/work/save-log')))
+        self.edit(at, 'docs/PROJECT.md', lambda t: t.replace(key, 'the shared key'))
+        code, out = self.record(f'Record {key}')
+        self.assertEqual(code, 1, out)
+        self.assertNotIn(key, out)
+        self.recorded_ok()
+
+    def test_a_secret_that_shows_up_after_the_checks_is_not_committed_by_a_record(self):
+        at = self.draft('docs/STATE.md')
+        self.edit(at, 'docs/STATE.md', lambda t: t + '- task\n')
+        head = self.git('rev-parse', 'HEAD')
+        with mock.patch.object(project, 'secrets_in', side_effect=[[], ['AWS access key']]):
+            code, lines = project.command(['--record', self.root, 'Record it'])
+        self.assertEqual((code, self.git('rev-parse', 'HEAD')), (1, head), lines)
+        self.assertNotIn('- task', self.read('docs/STATE.md'))
+
     def test_a_failure_after_the_commit_says_recorded_and_names_it(self):  # r3 F4
         def boom(*a, **k):
             raise OSError('disk full')

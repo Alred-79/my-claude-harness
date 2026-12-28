@@ -25,7 +25,8 @@ Commands for the save worker. ROOT is any folder in the project, or the draft fo
                               in any character but runs of spaces, a link definition changed beside one, or a line there that
                               scan() is not sure of; and if a spec is taken out, an Agreed spec goes back to Draft
                               or its requirements change, an invariant ADR changes, or the draft has a list.md or was this
-                              chat's /save list. It never tidies docs/work/removed/
+                              chat's /save list. It never tidies docs/work/removed/.
+                              Notes or a headline that hold what looks like a secret are refused too (invariants.py)
                               An `assumed` line retagged, reworded or moved so it reads as the user's or as recorded is held
   --ask ROOT KIND TEXT [--rec TEXT]  queues what needs the user for /save: KIND is clash, reversal, assumed or shrink.
                               Paraphrase only: a quote is refused. Prints `Queued <id>: <Kind>: <text>`
@@ -1777,6 +1778,12 @@ def note_check(root, files, removed):
     return [f'- {w}' for w in found[:WARNED_MAX]] + ([f'- and {len(found) - WARNED_MAX} more'] if len(found) > WARNED_MAX else [])
 
 
+def secrets_in(*texts):
+    """What looks like a secret in these, by the scan an agent's own `git commit` goes through."""
+    import invariants
+    return invariants.secret_hits('\n'.join(t for t in texts if t))
+
+
 def requirements(text, name):
     """The lines of a spec's requirement sections, whatever their form, and every R<n> line."""
     return [line for path, line, _ in lines_in(text, name) if re.match(r'requirements?\b', section_of(path)) or REQ.match(line)]
@@ -1839,6 +1846,10 @@ def ready(start, headline, closes=(), record=False):
         if record and rec.get('list') is not None:  # a list was made from this draft: only the user's yes applies it
             return 1, ["Needs the user: this draft is this chat's /save list, made for the user's yes, so nothing in it is "
                        'recorded. Record once that list is answered']
+        hits = secrets_in(headline, *(f['new'] for f in files.values())) if record else []
+        if hits:  # before anything is logged or quoted
+            return 1, [f'Needs the user: nothing was recorded. What it would commit looks like it holds a secret ({", ".join(hits)}). '
+                       'Take it out of the headline, the notes and the draft']
         was = {name: last_saved(root, name, f['base']) for name, f in files.items()}
         removed = changes(root, files, was)
         problems = check(root, {name: f['new'] for name, f in files.items()}, {name: f['base'] for name, f in files.items()})
@@ -1960,6 +1971,9 @@ def apply(rec, session=None, tidy=True, record=False):
                                        or (raw(folder(rec), 'list.md') or '').strip() != rec['own']):
         raise No('the draft was edited after its list was made, so the list must be made and shown again')
     texts = {name: onto_disk(rec, name, f['new'])[1] for name, f in rec['files'].items()}
+    hits = secrets_in(*texts.values()) if record else []
+    if hits:  # typed into the notes since ready() looked
+        raise No(f'the notes look like they hold a secret ({", ".join(hits)})')
     notes = other_notes(root, rec)
     if rec.get('others') != others(root, rec, notes):
         then, now = rec.get('other_files'), file_hashes(notes)
