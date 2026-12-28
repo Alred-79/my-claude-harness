@@ -20,7 +20,8 @@ Variables are not followed. A $VAR in the command name passes unless another wor
 comment and the like). One in a git, gh,
 package or cloud verb, or among the words of a git verb that can sweep, is not read. Neither is text piped into a shell,
 eval of a variable, ssh, su, parallel, a git relocation (GIT_DIR) or an unknown launcher option. A form that is not read
-is asked about or refused like an always surface step, and the message says how to write it. A commit is refused when the
+is asked about in an attended main chat. For a subagent, under /quick and under hands off it is refused. The message gives a
+form that passes, or says to report the step as open when much the same command comes back. A commit is refused when the
 hook cannot tell its folder or read its files, when an earlier step of the command wrote one of them, or when the command
 writes to a path that still holds a $.
 
@@ -40,7 +41,7 @@ an unpacked archive over an ADR, a commit message file (-F), a file a build writ
 Any error while reading a call exits 2 (unless the text holds no guarded word), and the hook is registered with onFailure
 block.
 """
-import fnmatch, glob, json, os, re, shlex, subprocess, sys
+import fnmatch, glob, json, os, re, shlex, subprocess, sys, zlib
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 MATCHER = '^(Bash|Monitor|PowerShell|Edit|Write|MultiEdit|NotebookEdit|mcp__.*)$'
@@ -80,6 +81,26 @@ WAITS = (' This waits for the user: skip it and list it as waiting, without aski
          'other steps of the command without it.')
 CARRY_ON = (' Carry on: run these as separate commands, with names, paths and verbs written out in place of variables, '
             'eval, xargs or text piped into a shell.')
+# What a subagent or a /quick chat is told instead: by the opaque() text, a form that passes. The first match counts.
+ADVICE = [(re.compile(pattern), advice) for pattern, advice in (
+    (r'^(?:ssh|su|runuser) running', 'no form of it passes, so report this step as open and go on with the rest'),
+    (r'inline code', 'run the git, gh, package or cloud step as a command of its own, and keep the code for the rest'),
+    (r'^text fed into (?:(?:ba|z|da|k|fi)?sh|source|\.),|command string|^eval', 'write out the command itself, as a '
+     'command of its own'),
+    (r'^text fed into', 'save the code to a file and run it by its path'),
+    (r'pathspec', 'name the files one by one, with no wildcard'),
+    (r'holding a variable that may|checked for an ADR|^a delete of', 'write the full path out, with no variable, brace or '
+     '$(...), and name the files in place of a large folder'),
+    (r'relocat|another folder|--config-env|autocorrect', 'leave out that setting or option, and use `git -C <folder>` or '
+     '`cd <folder> && <command>`'),
+    (r'too big to scan', 'commit fewer files at a time'),
+    (r'^(?:xargs|find) ', 'name the files on the command line'),
+    (r'launcher option|^rg --pre|^less -o|^git grep -O|an option the hook', 'write it without that option'),
+    (r'', 'write names, paths and verbs out in place of variables, braces and $(...)'))]
+NOT_HIDDEN = ' A push, publish, deploy, delete or send must not be hidden in a script or another form: report it as open.'
+STOP_TRYING = (' This step was refused before. Do not try another form of it: report it as open. Carry on with the rest of '
+               'your work.')
+UNREAD_BYTES = 60_000   # past this the record of refused unreadable commands is cut to its newer half
 IN_COMPOUND = ('a loop, if, case, [[ ]], group, subshell or background form, where the hook does not judge such a step. Run '
                'that step as its own command, with names and paths written out, and the rest without it.')
 
@@ -886,7 +907,8 @@ GUARDED_TEXT = re.compile(r'\b(?:git|gh|push|publish|unpublish|yank|upload|deplo
 def read_code(code, name, ctx):
     """Inline code is read as text: does it start a guarded step, or name an invariant ADR?"""
     code = unmark(code)
-    if STARTS_PROGRAM.search(code) and GUARDED_CODE.search(code):
+    starts = code.replace('`', ' ') if name.startswith(('python', 'pypy')) else code   # a backtick is no code in Python 3
+    if STARTS_PROGRAM.search(starts) and GUARDED_CODE.search(code):
         opaque(ctx, f'{name} running inline code that may start a guarded step')
     names_adr(ADR_WORD.findall(code), ctx)
 
@@ -1985,6 +2007,52 @@ def level_blocks(hook):
     return burst.unattended() or handslevel.hands_off(hook.get('session_id'))
 
 
+def quick_on(hook):
+    """Whether /quick is on in this chat. Any failure means it is not."""
+    try:
+        import route
+        return os.path.exists(route.quick_mark(hook))
+    except Exception:
+        return False
+
+
+def refused_before(hook, text):
+    """Whether this agent was refused much the same unreadable command before. It notes this one too. A command is kept
+    as the 40 lowest hashes of its words, so no text is stored. Two are the same step when half of all their words match."""
+    who = f'{hook.get("session_id")}/{hook.get("agent_id") or "main"}'
+    words = set(sorted({zlib.crc32(w.encode('utf-8', 'replace')) for w in re.findall(r'\w+', text)})[:40])
+    try:
+        import usage
+        path, lines = os.path.join(usage.STATE, 'unread.jsonl'), []
+        os.makedirs(usage.STATE, exist_ok=True)
+        with open(path, 'a+b') as f:
+            f.seek(0)
+            lines = f.read().split(b'\n')
+            f.write(json.dumps([who, sorted(words)]).encode() + b'\n')
+        if os.path.getsize(path) > UNREAD_BYTES:
+            with open(path, 'rb') as f:
+                f.seek(-UNREAD_BYTES // 2, os.SEEK_END)
+                kept = f.read().split(b'\n', 1)[-1]
+            with open(path, 'wb') as f:
+                f.write(kept)
+        for line in lines:
+            if line.startswith(f'[{json.dumps(who)},'.encode()):
+                old = set(json.loads(line)[1])
+                if len(old & words) * 2 >= len(old | words):
+                    return True
+    except Exception:   # the record only picks the wording
+        pass
+    return False
+
+
+def carry_on(hook, text, unread):
+    """What an agent is told about a command refused because the hook could not read it."""
+    if refused_before(hook, text):
+        return STOP_TRYING + NOT_HIDDEN
+    advice = dict.fromkeys(next(a for pattern, a in ADVICE if pattern.search(what)) for what in unread)
+    return ' Carry on: ' + '. Also '.join(advice) + '.' + NOT_HIDDEN
+
+
 def analyse(hook):
     tool, args = hook['tool_name'], hook.get('tool_input')
     if args is None:
@@ -2031,8 +2099,10 @@ def check(hook):
     if ctx.surface:
         effects = ', '.join(unmark(e) for e in dict.fromkeys(ctx.surface))
         if not real_step:
-            return ('deny', f'This did not run, because the hook could not read it ({effects}).' + CARRY_ON) if blocked \
-                else ('ask', f'The hook could not read this ({effects}), so it needs the user\'s yes.' + CARRY_ON)
+            if blocked or hook.get('agent_id') or quick_on(hook):
+                return 'deny', f'This did not run, because the hook could not read it ({effects}).' + \
+                    carry_on(hook, ctx.text, ctx.surface)
+            return 'ask', f'The hook could not read this ({effects}), so it needs the user\'s yes.' + CARRY_ON
         if blocked:
             return 'deny', f'Always surface effect ({effects}).' + WAITS
         return 'ask', f'Always surface effect ({effects}): it needs the user\'s yes.'
@@ -2040,11 +2110,15 @@ def check(hook):
 
 
 def main():
+    hook = None
     try:
         hook = json.loads(sys.stdin.read())
         got = check(hook)
     except Exception as e:   # fail closed: the call is refused when it cannot be read
-        print(f'invariants hook: could not check this call ({type(e).__name__}: {str(e)[:200]}), so it is refused.' + CARRY_ON,
+        told = CARRY_ON
+        if isinstance(hook, dict) and (hook.get('agent_id') or quick_on(hook)):
+            told = (STOP_TRYING if refused_before(hook, str(hook.get('tool_input'))) else CARRY_ON) + NOT_HIDDEN
+        print(f'invariants hook: could not check this call ({type(e).__name__}: {str(e)[:200]}), so it is refused.' + told,
               file=sys.stderr)
         sys.exit(2)
     if got:

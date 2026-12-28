@@ -1661,6 +1661,106 @@ class Messages(unittest.TestCase):
             self.assertIn('without it', reason, command)
 
 
+class Unread(unittest.TestCase):
+    """A command the hook cannot read is refused with a form that passes for a subagent and under /quick. The user is
+    asked only in an attended main chat."""
+    BUILT = 'git $V origin main'
+
+    def setUp(self):
+        for name in ('unread.jsonl', 'quick-s-quick'):
+            path = os.path.join(STATE, name)
+            os.path.exists(path) and os.remove(path)
+
+    def sub(self, command, agent='a1', cwd=None):
+        return decide(dict(payload(cwd=cwd, command=command), agent_id=agent))
+
+    def test_who_is_asked_and_who_is_refused(self):
+        for command in (self.BUILT, 'ssh h ls', 'cat x | bash', 'eval "$cmd"'):
+            self.assertEqual(decide(payload(command=command))[0], 'ask', command)
+            decision, reason = self.sub(command)
+            self.assertEqual(decision, 'deny', command)
+            for words in ('Carry on', 'must not be hidden', 'report it as open'):
+                self.assertIn(words, reason, command)
+        open(os.path.join(STATE, 'quick-s-quick'), 'w').close()
+        self.assertEqual(decide(payload(sid='s-quick', command=self.BUILT))[0], 'deny')
+        with unittest.mock.patch.dict(sys.modules, route=None):   # any failure means not quick
+            self.assertEqual(decide(payload(sid='s-quick', command=self.BUILT))[0], 'ask')
+
+    def test_a_real_step_is_held_as_before(self):
+        for command in ('git push', 'npm publish', 'git push && ssh h ls', 'eval "$x"; terraform apply'):
+            want = decide(payload(command=command))
+            self.assertEqual(want[0], 'ask', command)
+            self.assertIn('Always surface effect', want[1])
+            self.assertEqual(self.sub(command), want, command)
+
+    def test_the_advice_fits_what_was_not_read_and_its_form_passes(self):
+        repo = make_repo(self)
+        write(repo, 'docs/decisions/0001-keep.md', '# 1\n\nInvariant: yes\n')
+        for command, advice, form in (
+                (self.BUILT, 'in place of variables', 'git log origin/main'),
+                ('gh api "$URL"', 'in place of variables', 'gh api repos/o/r/pulls'),
+                ('echo docs/decisions; rm "$F"', 'full path', 'echo docs/decisions; rm /tmp/x.txt'),
+                ('GIT_DIR=x git status', 'git -C <folder>', 'git -C /tmp/x status'),
+                ('env -C /tmp/x git status', 'cd <folder> &&', 'cd /tmp/x && git status'),
+                ("python3 -c 'import os; os.system(\"git push\")'", 'command of its own', "python3 -c 'print(1)' && git status"),
+                ('cat x | python3', 'run it by its path', 'python3 x.py'),
+                ('eval "$cmd"', 'write out the command', 'git status'),
+                ('cat x | bash', 'write out the command', 'ls && git status'),
+                ('git add --pathspec-from-file=x', 'one by one', 'git add -- a.py'),
+                ('cat x | xargs bash', 'on the command line', 'wc -l a.py'),
+                ('sudo --bogus ls', 'without that option', 'sudo ls'),
+                ('rg --pre x y', 'without that option', 'rg y')):
+            with self.subTest(command):
+                decision, reason = self.sub(command, agent=command, cwd=repo)
+                self.assertEqual(decision, 'deny')
+                self.assertIn(advice, reason)
+                self.assertLess(len(reason), 700)
+                allows(self, form, cwd=repo)
+        reason = self.sub('ssh h ls', agent='b')[1]
+        self.assertIn('no form of it passes', reason)
+
+    def test_a_second_refusal_of_the_same_step_says_to_stop(self):
+        stop = 'Do not try another form'
+        self.assertNotIn(stop, self.sub(self.BUILT)[1])
+        self.assertNotIn(stop, self.sub(self.BUILT, agent='a2')[1])   # another agent
+        self.assertNotIn(stop, self.sub('gh api "$URL" --jq .name')[1])   # another step
+        reason = self.sub('git "${V}" origin main')[1]
+        for words in (stop, 'Carry on', 'report it as open'):
+            self.assertIn(words, reason)
+        self.assertNotIn(stop, self.sub('cat notes.txt | bash')[1])
+
+    def test_the_record_stays_small_and_holds_no_command_text(self):
+        path = os.path.join(STATE, 'unread.jsonl')
+        self.sub('git $V zebra ' + ' '.join(f'word{i}' for i in range(3000)))
+        self.assertLess(os.path.getsize(path), 1000)
+        self.assertNotIn('zebra', open(path).read())
+        with open(path, 'a') as f:
+            f.write('not json\n' * 20000)
+        self.assertIn('Carry on', self.sub(self.BUILT)[1])
+        self.assertLess(os.path.getsize(path), invariants.UNREAD_BYTES)
+        self.assertIn('Do not try another form', self.sub(self.BUILT)[1])
+        os.remove(path)
+        os.mkdir(path)   # it cannot be written: the advice still comes
+        self.addCleanup(os.rmdir, path)
+        self.assertEqual(self.sub(self.BUILT)[0], 'deny')
+
+    def test_a_text_that_cannot_be_split_gets_the_same_note(self):
+        code, _, err = run(json.dumps(dict(payload(command='git status "oops'), agent_id='a1')))
+        self.assertEqual(code, 2)
+        self.assertIn('Carry on', err)
+        self.assertIn('must not be hidden', err)
+
+    def test_a_backtick_in_python_starts_no_program(self):
+        allows(self, "python3 -c 'print(\"`git push`\")'", "python3 - <<'EOF'\ns = 'run `gh api` or `git commit`'\nEOF",
+               "pypy3 -c 'print(\"`git push`\")'")
+        for command in ("python3 -c 'import os; os.system(\"git push\") # `x`'",
+                        "python3 - <<'EOF'\nimport subprocess\nsubprocess.run(['git', 'push'])  # `x`\nEOF",
+                        "python3 -c 'import os; os.popen(\"`git push`\")'", "perl -e '`git push`'", "ruby -e '`git push`'",
+                        "node -e 'x(`git push`)'", "php -r '`git push`;'"):
+            surfaces(self, command, 'inline code')
+        surfaces(self, 'python3 -c "`git push`"', 'git push')   # the shell runs this one
+
+
 class Regressions(unittest.TestCase):
     def test_runner_verbs_are_found_three_words_deep(self):
         for form in ('npm workspace a exec {}', 'yarn workspaces foreach exec {}', 'yarn workspaces foreach -A exec {}',
