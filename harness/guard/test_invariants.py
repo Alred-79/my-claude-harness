@@ -105,6 +105,34 @@ SURFACE_R1 = ['npm --registry x publish', 'npm publ', 'npm pu', 'gh pr -R a/b cr
               'vercel domains buy x', 'vercel domains add x', 'vercel dns add x', 'vercel env add X', 'vercel env rm X',
               'gh codespace create', 'docker build --push .', 'git subtree push', 'git lfs push']
 
+# Deploys through scripts: judged by the script or file name alone, never by what the file holds.
+SURFACE_SCRIPTS = ['npm run deploy', 'npm run-script deploy', 'npm run deploy:prod', 'npm --prefix web run deploy',
+                   'npm run -w api deploy', 'npm run --silent publish', 'npm run --workspaces release',
+                   'npm --loglevel silent run deploy', 'pnpm deploy', 'pnpm run deploy', 'pnpm --filter web deploy',
+                   'pnpm -w run release', 'pnpm -w deploy', 'pnpm -r deploy', 'yarn deploy', 'yarn run release',
+                   'yarn workspace web deploy', 'yarn workspaces foreach -A run deploy', 'bun run deploy',
+                   'bun run scripts/deploy.ts', 'bun deploy', 'cd web && npm run deploy', 'bash -c "npm run deploy"',
+                   'npm run release-notes', 'npm run publish-docs', 'bash deploy.sh', 'sh scripts/deploy.sh', 'zsh publish.sh',
+                   'bash -euo pipefail scripts/release.sh', 'bash "$DIR/deploy.sh"', './deploy.sh',
+                   './scripts/release.sh', './release-notes.sh', 'source deploy.sh', '. ./deploy.sh', 'sudo ./deploy.sh',
+                   'echo y | bash deploy.sh', 'prisma migrate deploy', 'npx prisma migrate deploy',
+                   'npx -y prisma@5 migrate deploy', 'pnpm prisma migrate deploy', 'pnpm exec prisma migrate deploy',
+                   'pnpm dlx prisma migrate deploy', 'yarn prisma migrate deploy', 'yarn run prisma migrate deploy',
+                   'yarn dlx prisma migrate deploy', 'bun prisma migrate deploy', 'bun run prisma migrate deploy',
+                   'bunx prisma migrate deploy', './node_modules/.bin/prisma migrate deploy',
+                   'npx prisma migrate --schema db/s.prisma deploy']
+ALLOWED_SCRIPTS = ['npm run build', 'npm test', 'npm run dev', 'npm run lint', 'npm start', 'yarn build',
+                   'pnpm test', 'bun run test', 'npm run', 'npm test -- deploy.test.ts',
+                   'npm run build -- --env release', 'pnpm test deploy.test.ts', 'bun test deploy.test.ts',
+                   'vitest run deploy.test.ts', 'yarn vitest run deploy.test.ts', 'npm -w deploy-pkg run build',
+                   'pnpm --filter release-tools build', 'npm --prefix publish-site run build',
+                   'npm install release-it', 'pnpm -r add release-it', 'yarn add x', 'yarn add release-it',
+                   'yarn publish --dry-run', 'pnpm publish --dry-run', 'cat deploy.sh', 'git add deploy.sh',
+                   'grep x deploy.sh', 'chmod +x deploy.sh', 'bash -n deploy.sh', 'bash -o noexec deploy.sh',
+                   'ls ./scripts/release.sh', 'git commit -m "add deploy script"', 'echo "npm run deploy"',
+                   'release-notes', 'npx prisma migrate dev', 'npx prisma migrate dev --name deploy',
+                   'npx prisma migrate status', 'npx prisma generate', 'pnpm prisma generate']
+
 MCP_SURFACE = ['mcp__claude_ai_Gmail__send_email', 'mcp__slack__post_message', 'mcp__slack__slack_post_message',
                'mcp__github__create_pull_request', 'mcp__claude_ai_Google_Drive__trash_file',
                'mcp__claude_ai_Google_Drive__share_file', 'mcp__vercel__deploy_to_vercel', 'mcp__notion__delete_page',
@@ -452,6 +480,23 @@ class Structural(unittest.TestCase):
         allows(self, 'git add a.py && git commit -m x', "git commit -F - <<'EOF'\nmsg\nEOF", 'git commit -m "$(cat msg.txt)"',
                'rm x 2>/dev/null', 'cd sub && git add a.py', 'gh pr view 1 | cat', 'git commit -m "fix (parser)"',
                'X=1 git commit -m x', f'cd "{repo}" && git add a && ls', cwd=repo)
+
+    def test_deploys_through_scripts_surface(self):
+        for command in SURFACE_SCRIPTS:
+            with self.subTest(command):
+                self.assertEqual(decide(payload(command=command))[0], 'ask', command)
+                decision, reason = decide(payload(sid='s-off', command=command))
+                self.assertEqual(decision, 'deny', command)
+                self.assertIn('waits for the user', reason, command)
+
+    def test_everyday_script_commands_pass(self):
+        for command in ALLOWED_SCRIPTS:
+            with self.subTest(command):
+                self.assertEqual(decide(payload(sid='s-off', command=command)), (None, ''), command)
+
+    def test_a_script_deploy_inside_a_compound_form_is_refused(self):
+        for command in ('if true; then npm run deploy; fi', '(./deploy.sh)', 'for e in a; do bash deploy.sh; done'):
+            self.assertEqual(decide(payload(command=command))[0], 'deny', command)
 
     def test_a_script_file_is_not_judged_by_its_name(self):
         allows(self, 'node scripts/publish-event.js', 'bash scripts/push-schema.sh', 'python3 scripts/upload_images.py',
@@ -1180,7 +1225,7 @@ class Review8(unittest.TestCase):
                         'aws --region r --profile p --output json ec2 run-instances --image-id x'):
             decision, reason = decide(payload(cwd=self.repo, command=command))
             self.assertEqual(decision, 'ask', command)
-        self.passes('npm run publish-docs', 'docker run img push', 'kubectl -n a get pods', 'aws --region r s3 ls',
+        self.passes('docker run img push', 'kubectl -n a get pods', 'aws --region r s3 ls',
                     'gcloud --project p config list', 'npm --prefix a test', 'helm --namespace a list',
                     'gcloud --project p config set project x', 'docker --context c ps')
 

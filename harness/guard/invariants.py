@@ -27,8 +27,10 @@ writes to a path that still holds a $.
 Known limits. A command built only from variables passes. Text given to a shell through bash -c, env -S, watch, trap or a
 here-string is read less strictly than eval: a variable that starts it is not refused. A command name built from braces or
 a glob inside a compound command is not read. A HOME or PWD set again in the same command is read as the real one. Script
-files are not read, so ./deploy.sh, bash deploy.sh, npm run deploy and make deploy pass. So do shell, git and gh aliases
-and git config set elsewhere, a deploy tool not listed here, database migration and push commands, curl and wget, git
+files are not read: a package script or shell script is guarded by its name alone (deploy, publish or release), so a
+deploy inside a script with another name passes, as does make deploy. So do shell, git and gh aliases and git config set
+elsewhere, a deploy tool not listed here, database migration and push commands other than prisma migrate deploy, curl and
+wget, git
 apply or an unpacked archive over an ADR, a commit message file (-F), a file a build writes before a commit in the same
 command, and a write to a path it cannot tell when nothing in the command looks like an ADR.
 
@@ -145,6 +147,11 @@ DEPLOYERS = {'lerna': {'publish'}, 'changeset': {'publish'}, 'sst': {'deploy', '
              'eas': {'submit', 'update'}, 'supabase': {'deploy'}}   # supabase functions deploy
 PUBLISH.update(DEPLOYERS)
 BARE_PUBLISHERS = {'gh-pages', 'semantic-release', 'np'}   # they publish with no verb
+# A script or file name that says it ships something. Only the name is matched: the file is never read.
+SHIPS = re.compile(r'deploy|publish|release', re.I)
+SCRIPT_RUN = {'run', 'run-script', 'rum', 'urn'}
+SCRIPT_STOP = {'add', 'install', 'i', 'remove', 'test', 'build', 'why', 'info', 'view'}   # what follows is no script
+SCRIPT_VALUED = {'-w', '--workspace', '--prefix', '--filter', '-F', '-C', '--dir', '--cwd'}
 # Outward verbs, aliases included (gh 2.73 `<group> <verb> --help` ALIASES: pr/issue/release/repo/gist new, secret and
 # variable remove; group aliases cs and rs).
 GH = {'pr': {'create', 'new', 'merge', 'comment', 'review', 'close', 'edit', 'ready', 'reopen', 'lock', 'unlock',
@@ -929,6 +936,8 @@ def simple(words, redirects, bodies, ctx, depth, piped=None, fed=False):
             opaque(ctx, f'the command name {words[0][:40]}, which is built when it runs')
         return
     name = unmark(name)
+    if SHIPS.search(name) and ('/' in first or name.endswith('.sh')):   # a script run by its own name
+        real(ctx, f'the script {name}')
     if name == 'rg' and any(a.split('=', 1)[0] in ('--pre', '--hostname-bin') for a in args):
         opaque(ctx, 'rg --pre or --hostname-bin, which runs a program')
     if name == 'less' and any((short(a) and ('o' in a or 'O' in a)) or lopt(a.lower(), '--log-file') for a in args):
@@ -961,7 +970,10 @@ def simple(words, redirects, bodies, ctx, depth, piped=None, fed=False):
         if fed and (stdin or op is None or op == '-' or op.startswith('/dev/') or op.isdigit()):
             if not here and not any(op == '<<<' for op, _ in redirects):   # else its text is read below
                 opaque(ctx, f'text fed into {name}')
-        elif op is not None and not stdin:   # a script file is not read, and its name says little
+        elif op is not None and not stdin:   # a script file is not read, only its name; -n only checks its syntax
+            noexec = 'noexec' in args[:j] or any(short(a) and 'n' in a for a in args[:j])
+            if SHIPS.search(os.path.basename(op)) and not noexec:
+                real(ctx, f'{name} {os.path.basename(op)}')
             return
         for op, target in redirects:
             if op == '<<<':
@@ -1045,6 +1057,10 @@ def simple(words, redirects, bodies, ctx, depth, piped=None, fed=False):
         tool = plain[2 if plain[0] == 'workspace' else 0:][:1] if plain else []
         if tool and tool[0] in {*CLOUD, *RUNNER_BIN, *DEPLOYERS, *BARE_PUBLISHERS}:
             return simple(runner(args[args.index(tool[0]):], ctx, depth), [], bodies, ctx, depth + 1)
+    if name in ('npm', 'pnpm', 'yarn', 'bun'):
+        package_script(name, args, bodies, ctx, depth)
+    elif name == 'prisma' and positionals(args, {'--schema', '--config', '--name'})[:2] == ['migrate', 'deploy']:
+        real(ctx, 'prisma migrate deploy')
     if name == 'git':
         git(args, ctx, depth)
     elif name.startswith('git-') and len(name) > 4:   # git-push and the other dashed binaries are git
@@ -1096,6 +1112,51 @@ def simple(words, redirects, bodies, ctx, depth, piped=None, fed=False):
                 for a in args[:-1]:
                     if not a.startswith('-'):
                         adr_target(a, ctx, tree=True)
+
+
+def positionals(args, valued):
+    """The words that are no option and no value of an option in valued, up to --."""
+    out, skip = [], False
+    for a in args:
+        if a == '--':
+            break
+        if not (skip or a.startswith('-')):
+            out.append(a)
+        skip = not skip and a in valued
+    return out
+
+
+def package_script(name, args, bodies, ctx, depth):
+    """The script npm, pnpm, yarn or bun would run: guarded by its name, and prisma read as the program it is."""
+    valued = SCRIPT_VALUED - ({'-w'} if name == 'pnpm' else set())   # pnpm -w is --workspace-root
+    args = args[:args.index('--')] if '--' in args else list(args)
+    words = positionals(args, valued)
+    if words[:1] in (['workspace'], ['workspaces']):   # yarn workspace <pkg>, yarn workspaces foreach
+        drop = [words[0], *words[1:2]] if words[0] == 'workspace' else [words[0], 'foreach']
+        args = [a for a in args if a not in drop]
+    plain, skip = [], False
+    for k, a in enumerate(args):
+        if a.startswith('-'):
+            skip = a in valued
+            continue
+        if not skip:
+            maybe = k > 0 and args[k - 1].startswith('-') and '=' not in args[k - 1]   # an option's value or the verb
+            plain.append((k, a, not maybe))
+        skip = False
+    after = False
+    for k, word, sure in plain:
+        if not after and word in SCRIPT_RUN:
+            after = True
+            continue
+        if after or name != 'npm':   # npm runs a script only after run
+            if not after and (word in PUBLISH.get(name, ()) or (name, word) == ('yarn', 'publish')):
+                return   # the publish verb, judged with its --dry-run below
+            if word == 'prisma':
+                return simple(args[k:], [], bodies, ctx, depth + 1)
+            if SHIPS.search(os.path.basename(word)):
+                return real(ctx, f'{name} run {word}')
+        if sure or word in SCRIPT_STOP:
+            return
 
 
 def full_path(path, ctx, base=None):
