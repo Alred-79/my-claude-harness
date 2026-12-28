@@ -1,60 +1,35 @@
 #!/usr/bin/env python3
-"""PreToolUse hook for the invariants, main chat and subagents alike. It fails closed.
+"""PreToolUse hook for the invariants, main chat and subagents alike. It catches an agent's own mistakes, not an attacker.
 
-Every level: refuses sweeping git (reset --hard, checkout ., stash, clean, add -A, commit -a and the like), git worktree
-add, and a git commit whose staged diff or named paths hold a known secret pattern.
-Always surface effects (push, publish, deploy, billable cloud creates, outward gh and MCP calls, edits of an ADR marked
-`Invariant: yes`): asks the user under hands on, refuses under hands off or in an unattended run.
+Refused at every level: sweeping git (reset --hard, checkout ., stash, clean, add -A, commit -a and the like), git
+worktree add, and a git commit whose staged diff, named paths or message hold a known secret pattern.
+Always surface steps (push, publish, deploy, billable cloud creates, outward gh and MCP calls, a change to an ADR marked
+`Invariant: yes`): the user is asked under hands on. Under hands off or CLAUDE_UNATTENDED=1 they are refused, and the
+message says to list the step as waiting.
+A form the hook cannot read is treated the same way, and the message says how to write it so that it can be read.
 
-The structural gate runs first, on the raw text. If a guarded word appears anywhere in it (git push, reset, checkout,
-restore, stash, clean, add, commit, switch, worktree, send-email, gh, curl, wget, rm, publish and deploy words, or a
-decisions/ path) and the command is not one simple command, the call is an always surface step. One simple command has
-none of | ; & newline $( backtick < > ( ) { } $' ~+ ~- and no line continuation, and its first word is not a precommand,
-wrapper, shell, interpreter, VAR=value or a name built when it runs. The one exception is a leading
-`cd <literal absolute path> &&` before one simple command. The message names the guarded word and the reason, and tells
-the model to run each guarded step as its own single simple command, with a commit message given as -m "plain text" or
--F <file>. A sweep or secret the parser below finds still denies at every level.
+How a command is judged. It is split as the shell would split it, and each simple command is judged as if it ran alone, in
+the folder and with the variables the chain has reached. cd, pushd and popd are followed. Quoted text, comments and here
+document text do not count, but a $(...) or backtick that would run is read. Also read are the command inside bash -c,
+eval, trap, a launcher (sudo, env, timeout, xargs, watch, tmux and more), find -exec, a git alias or shell string given
+in the command, and a package runner (npx, pnpm exec, yarn dlx). Those are judged by the program they start, so
+npx eslint passes and npx vercel does not. Braces and $'...' are expanded. Dry runs pass.
 
-It reads the command as the shell would split it, following a plain bash -c STRING, $(...), backticks, subshells, sudo,
-env and VAR=val prefixes, git -c alias.<name> set in the same command, and GIT_DIR and export for the secret scan. It
-skips quoted text, here-documents and comments, so a message that only mentions a command passes, but reads the $(...)
-and backticks of an unquoted here-document. A commit path git cannot resolve, and a commit or relative write after a cd
-it cannot follow, are refused. It reads an ADR path through symlinks and without regard to case.
-Forms it does not read are always surface steps, named in the message (fail closed, since parsing them failed review
-after review): text fed into a shell or interpreter (pipe, <, <<, <<<, <(...), >(...)), eval, a shell with c in any
-other option group or --command, package runners (npx, bunx, pnpx, npm/pnpm/yarn/bun exec, x, dlx), pushd, popd, cd -,
-find -exec/-execdir/-ok/-okdir/-delete/-fprint/-fls, a git pathspec with magic, a wildcard or --pathspec-from-file on a
-path checked for an ADR, a folder delete too big to search, any GIT_* assignment, -C/--git-dir/--work-tree on git add
-or commit, a launcher option it does not know, wrappers that run a string (watch, script, su, ssh, parallel and more),
-xargs feeding a shell or checked command, and a single word command string. It still reads them as best it can, so a
-sweep or secret inside is still refused.
-A $ outside single quotes (plain $PWD and $HOME aside, not $PWD[2] or $PWD:h) makes a command not simple when it holds
-a guarded word, a word the parser reads (git, gh, rm, writers, cloud tools), or a guarded word once quotes, $
-expansions and brace expansions are taken out. An unquoted {a,b} or {x..y} in a command holding a parsed word other
-than a path only writer (cp, mv, tee and the like, whose paths the ADR check expands) is not simple either. A brace
-expansion past 256 words or 4096 steps surfaces, and so does a gh, package or cloud tool verb holding a {. The gate
-runs on every command string the parser reads inside another (bash -c, env -S, eval, trap, a ! alias, $(...)). A
-write path holding a variable surfaces. Any program or git verb outside a short read only list that names an invariant
-ADR (the whole word, after =, a comma, inside code or glued to an option, a glob matched) surfaces, and so does an rsync
-source. git stage is git add, -c help.autocorrect and a wildcard or brace in the git verb are not read, and send-pack,
-http-push, imap-send, p4 submit, svn dcommit and subtree push surface. git rm and checkout-index -f over the whole tree
-are sweeps. git grep -O, rg --pre and --hostname-bin, and less -o, -O and --log-file are not read. The commit scan
-ignores diff.relative and renames and reads UTF-16 text.
-A command name built from a brace, glob or $ is not read and surfaces, and the gate decodes $'...' and brace expands
-every spelling. A nested brace like {ap,{}} counts. Package and cloud verbs are looked for past global option values.
-git strings run by a shell (rebase -x, difftool -x, submodule foreach, bisect run, filter-branch filters, upload-pack,
-and -c keys such as core.editor, core.pager or diff.external) are read as inner commands. A command past 16 KB holding
-a { or a guarded word surfaces before any expansion. $PWD and $HOME are exempt only at a word start and only when the
-text never names them bare. A short option cluster naming decisions surfaces, and a word naming an invariant ADR
-(a symlink, a name inside docs/decisions) is read past the prefilter. rsync --backup-dir is checked.
-Not read: git apply, tar -x, unzip and git checkout-index -f -- <folder> over an ADR, checkout-index --stdin, GNU sed
-e, git notes push and other git verbs not listed above.
-It matches strings: a script file, an alias or function it cannot see (shell aliases, git config aliases, gh aliases),
-git config set in an earlier call (help.autocorrect), a command built with no guarded or parsed word in its text, or a
-program that runs commands itself (python -c, make) gets past.
+Not read, so it surfaces: text piped or redirected into a shell; eval of a variable; ssh, su and parallel; a command name
+or a git, gh, package or cloud verb built when it runs; GIT_DIR and its like; an unknown launcher option; a brace
+expansion past the cap on a guarded program; inline code that seems to start a guarded step; find or xargs that writes or
+deletes where an invariant ADR may be.
+Refused, since a secret could slip by: a commit after a cd that cannot be followed, of a path git cannot find, or of a
+file an earlier step of the same command wrote, unless its text stands in the command.
+
+Known limits. Script files are not read and not judged by name, so ./deploy.sh, bash deploy.sh, npm run deploy and make
+deploy pass. So do shell, git and gh aliases set elsewhere, a deploy tool that is not listed here, curl and wget, git
+apply or an unpacked archive over an ADR, a commit message file (-F), a file a build writes before a commit in the same
+command, and a write to a path it cannot tell when nothing in the command looks like an ADR.
+
 Any error while reading a call exits 2, and the hook is registered with onFailure block.
 """
-import glob, json, os, re, shlex, subprocess, sys
+import fnmatch, glob, json, os, re, shlex, subprocess, sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 MATCHER = '^(Bash|Edit|Write|MultiEdit|NotebookEdit|mcp__.*)$'
@@ -63,27 +38,19 @@ GIT_TIMEOUT = 5
 MAX_DEPTH = 8
 SCAN_FILES, SCAN_BYTES = 2000, 20_000_000
 
-# Words that may run something outward or sweeping. Anything without one passes untouched.
-PREFILTER = re.compile(
-    r'(?<![\w-])(?:git|npm|pnpm|yarn|bun|twine|cargo|gem|docker|podman|vercel|netlify|fly|flyctl|firebase|wrangler|'
-    r'railway|heroku|terraform|tofu|pulumi|cdk|kubectl|helm|aws|gcloud|az|doctl|sam|serverless|sls|eb|gh|poetry|uv|'
-    r'flit|hatch|tee|rm|unlink|truncate|mv|shred|cp|ln|install|rsync|sed|perl|dd)(?![\w-])|decisions|>', re.I)
-# Forms the hook does not read: a command with one of these words is read so it can be surfaced.
-OPAQUE_PRE = re.compile(
-    r'(?<![\w-])(?:bash|sh|zsh|dash|ksh|fish|eval|source|npx|bunx|pnpx|pushd|popd|find|watch|script|su|runuser|ssh|'
-    r'xargs|parallel|flock|tmux|screen|declare|typeset|local|readonly|trap|nocorrect|repeat|sudo|doas|env|rg|less)'
-    r'(?![\w-])|'
-    r'(?<![\w-])cd\s+-|GIT_\w*=|(?<![\w-])git-\w|(?:^|[\s;&|(])=\w|'
-    r'(?:^|[\s;&|(])\.(?=\s)', re.I)
-GLOB_PRE = re.compile(r'[*?[]')   # a glob may name an ADR with no word "decisions" in it
 INTERPRETERS = re.compile(r'(?:python[\d.]*|pypy[\d.]*|node|nodejs|perl|ruby|php|lua|osascript|tclsh|pwsh)$', re.I)
-INTERP_PRE = re.compile(r'(?<![\w-])(?:python[\d.]*|pypy[\d.]*|node|nodejs|perl|ruby|php|lua|osascript|tclsh|pwsh)'
-                        r'(?![\w-])', re.I)
 PIPE_INTO = re.compile(r'(?:^|[^|])\|&?\(*$|>\(+$')   # an operator that feeds the next command
 RUNNERS = {'npx', 'bunx', 'pnpx'}
 RUNNER_VERBS = {'dlx', 'exec', 'x'}
-STRING_RUNNERS = {'watch', 'script', 'su', 'runuser', 'ssh', 'parallel', 'flock', 'tmux', 'screen'}
-FIND_RUN = {'-exec', '-execdir', '-ok', '-okdir', '-delete', '-fprint', '-fprint0', '-fprintf', '-fls'}
+RUNNER_VALUED = {'-p', '--package', '-w', '--workspace', '--prefix', '--cache', '--registry', '--userconfig', '-C', '--dir',
+                 '--filter', '-F'}
+RUNNER_BIN = {'firebase-tools': 'firebase', 'netlify-cli': 'netlify', 'aws-cdk': 'cdk', '@railway/cli': 'railway',
+              '@changesets/cli': 'changeset', 'eas-cli': 'eas'}
+FIND_WRITES = {'-fprint', '-fprint0', '-fprintf', '-fls'}
+STRING_RUNNERS = {'su', 'runuser', 'ssh', 'parallel'}
+SESSIONS = {'tmux', 'screen', 'script', 'flock'}   # they run a command given somewhere in their words
+# eval "$(brew shellenv)" and its like only set up the shell.
+SHELL_SETUP = re.compile(r'(?:\S*/)?(?:ssh-agent|brew|fnm|nodenv|rbenv|pyenv|direnv|mise|asdf|starship|zoxide|opam)\b[^|;&<>`$\n]*')
 
 SECRETS = [('AWS access key', re.compile(r'\b(?:AKIA|ASIA)[0-9A-Z]{16}\b')),
            ('GitHub token', re.compile(r'\bgh[pousr]_[A-Za-z0-9]{36,}')),
@@ -97,7 +64,10 @@ SECRETS = [('AWS access key', re.compile(r'\b(?:AKIA|ASIA)[0-9A-Z]{16}\b')),
 SWEEP_REASON = (' sweeps up or discards work that other agents in this copy may own, so it is refused at every level. '
                 'Stage named paths only (git add -- <paths>, git commit -m <msg> -- <paths>). '
                 'The user can run it themselves if they want it.')
-WAITS = ' This waits for the user: skip it and list it as waiting, without asking. The user can run it themselves.'
+WAITS = (' This waits for the user: skip it and list it as waiting, without asking. The user can run it themselves. Run any '
+         'other steps of the command without it.')
+CARRY_ON = (' Carry on: run these as separate commands, with names, paths and verbs written out in place of variables, '
+            'eval, xargs or text piped into a shell.')
 
 SWEEP_PATHS = {'.', './', ':', ':/', ':/.', '*', ':/*', ':(top)', '..', '../'}
 GIT_VALUED = {'-C', '-c', '--git-dir', '--work-tree', '--namespace', '--super-prefix', '--config-env', '--attr-source'}
@@ -106,12 +76,12 @@ SHELLS = {'bash', 'sh', 'zsh', 'dash', 'ksh', 'fish'}
 WRAPPERS = {'sudo': 'ughpCDrtUT', 'doas': 'uC', 'env': 'uCS', 'nice': 'n', 'nohup': '', 'time': 'fo', 'command': '',
             'builtin': '', 'exec': 'a', 'stdbuf': 'ioe', 'timeout': 'sk', 'caffeinate': 'wt', 'xargs': 'IinPLdEsa',
             'unbuffer': '', 'noglob': '', 'then': '', 'do': '', 'else': '', 'elif': '', 'if': '', 'while': '',
-            'until': '', '!': '', '{': '', 'watch': 'nd', 'npx': 'p', 'bunx': 'p', 'pnpx': 'p', 'coproc': '',
+            'until': '', '!': '', '{': '', 'watch': 'nd', 'coproc': '',
             'parallel': 'jS', 'nocorrect': '', 'repeat': '', '-': '', 'doas': 'uC'}
 # Their short options that take no value. Any other letter fails closed.
 WRAPPER_FLAGS = {'sudo': 'AbEeHiKklnPSsVv', 'doas': 'nsL', 'env': 'i0v', 'time': 'plhavq', 'command': 'pvV',
                  'exec': 'cl', 'timeout': 'vfp', 'caffeinate': 'dimsu', 'xargs': '0oprtx', 'watch': 'begtxcpwr',
-                 'npx': 'yq', 'bunx': '', 'pnpx': '', 'unbuffer': 'p', 'parallel': 'kv'}
+                 'unbuffer': 'p', 'parallel': 'kv'}
 CHDIR = {'sudo': ('D', {'--chdir'}), 'env': ('C', {'--chdir'}), 'doas': ('C', set())}
 # Their long options: (the ones that take a value, the ones that do not). Any other long option fails closed.
 WRAPPERS_LONG = {
@@ -134,11 +104,6 @@ WRAPPERS_LONG = {
     'watch': ({'--interval', '--equexit', '--shotsdir'},
               {'--differences', '--beep', '--errexit', '--chgexit', '--no-title', '--color', '--no-color', '--precise',
                '--exec', '--no-linewrap', '--help', '--version'}),
-    'npx': ({'--package', '--call', '--cache', '--registry', '--userconfig', '--prefix', '--workspace'},
-            {'--yes', '--no', '--quiet', '--ignore-existing', '--no-install', '--help', '--version', '--workspaces',
-             '--include-workspace-root'}),
-    'bunx': ({'--package'}, {'--bun', '--silent', '--verbose', '--help'}),
-    'pnpx': ({'--package'}, {'--yes', '--silent', '--help'}),
     'parallel': ({'--jobs', '--sshlogin', '--arg-file', '--delimiter', '--colsep', '--joblog', '--results', '--tmpdir',
                   '--workdir', '--timeout', '--retries', '--halt', '--delay', '--tagstring', '--env', '--basefile',
                   '--memfree', '--load', '--max-args', '--max-replace-args', '--nice', '--block'},
@@ -146,7 +111,8 @@ WRAPPERS_LONG = {
                   '--ungroup', '--bar', '--progress', '--eta', '--no-notice', '--will-cite', '--help', '--version',
                   '--xargs', '--quote', '--shuf', '--lb'})}
 GIT_ENV = {'GIT_DIR', 'GIT_WORK_TREE', 'GIT_INDEX_FILE', 'GIT_OBJECT_DIRECTORY', 'GIT_COMMON_DIR'}
-TREE_DIRS = 2000   # how many folders a folder delete is searched for an invariant ADR; past it, it surfaces
+TREE_DIRS = 20000   # how many folders a folder delete is searched for an invariant ADR; past it, it surfaces
+VENDORED = {'.git', 'node_modules', '.venv', 'venv', '.next', '__pycache__'}   # tool output: no project ADR lives there
 MUTATING = {'deploy', 'publish', 'up', 'apply', 'destroy', 'create', 'delete', 'remove', 'rm', 'launch', 'put', 'upload',
             'scale', 'promote', 'rollback', 'redeploy', 'release', 'set', 'unset', 'add', 'attach', 'detach', 'replace',
             'patch', 'import', 'sync', 'cp', 'mv', 'start', 'stop', 'restart', 'install', 'upgrade', 'uninstall',
@@ -167,6 +133,10 @@ VERCEL_READ = {'ls', 'list', 'inspect', 'pull', 'help', 'switch'}
 PUBLISH = {'npm': {'publish', 'unpublish'}, 'pnpm': {'publish'}, 'bun': {'publish'}, 'twine': {'upload'},
            'cargo': {'publish', 'yank'}, 'gem': {'push', 'yank'}, 'poetry': {'publish'}, 'uv': {'publish'},
            'flit': {'publish'}, 'hatch': {'publish'}}
+DEPLOYERS = {'lerna': {'publish'}, 'changeset': {'publish'}, 'sst': {'deploy', 'remove'}, 'convex': {'deploy'},
+             'eas': {'submit', 'update'}, 'supabase': {'deploy'}}   # supabase functions deploy
+PUBLISH.update(DEPLOYERS)
+BARE_PUBLISHERS = {'gh-pages', 'semantic-release', 'np'}   # they publish with no verb
 # Outward verbs, aliases included (gh 2.73 `<group> <verb> --help` ALIASES: pr/issue/release/repo/gist new, secret and
 # variable remove; group aliases cs and rs).
 GH = {'pr': {'create', 'new', 'merge', 'comment', 'review', 'close', 'edit', 'ready', 'reopen', 'lock', 'unlock',
@@ -184,6 +154,10 @@ GH = {'pr': {'create', 'new', 'merge', 'comment', 'review', 'close', 'edit', 're
       'project': {'create', 'delete', 'edit', 'close', 'copy', 'link', 'item-add', 'item-create', 'item-edit',
                   'item-delete', 'item-archive', 'field-create', 'field-delete', 'unlink', 'mark-template'}}
 GH_THIRD = {('codespace', 'ports'): {'visibility'}}   # gh codespace ports visibility 80:public makes a port public
+# Verbs that can sweep: a word of theirs the hook cannot tell is not read. A commit is read on its own terms.
+GIT_SWEEPERS = {'add', 'checkout', 'restore', 'reset', 'switch', 'stash', 'clean', 'rm', 'worktree', 'checkout-index',
+                'read-tree'}
+GIT_OUTWARD = {'push', 'send-email', 'send-pack', 'http-push', 'imap-send'}
 MCP_OUTWARD = {'send', 'post', 'publish', 'deploy', 'delete', 'remove', 'trash', 'share', 'unshare', 'comment', 'reply',
                'forward', 'merge', 'upload', 'invite', 'tweet', 'transfer', 'push', 'redeploy', 'rollback', 'promote',
                'destroy', 'purge', 'revoke', 'submit'}
@@ -197,7 +171,7 @@ WRITERS_LAST = {'cp', 'ln', 'install', 'rsync'}
 READ_ONLY = {'cat', 'head', 'tail', 'grep', 'egrep', 'fgrep', 'rg', 'wc', 'ls', 'stat', 'file', 'diff', 'cmp', 'md5',
              'md5sum', 'shasum', 'sha1sum', 'sha256sum', 'cksum', 'realpath', 'readlink', 'basename', 'dirname', 'test',
              '[', 'du', 'nl', 'od', 'hexdump', 'strings', 'echo', 'printf', 'jq', 'cut', 'comm', 'paste', 'join', 'tac',
-             'rev', 'bat', 'less', 'more', 'cd'}
+             'rev', 'bat', 'less', 'more', 'cd', 'pushd', 'find'}
 GIT_READ_ONLY = {'status', 'log', 'diff', 'show', 'blame', 'annotate', 'grep', 'ls-files', 'ls-tree', 'cat-file',
                  'rev-parse', 'add', 'commit', 'check-ignore', 'check-attr', 'shortlog', 'describe', 'rev-list',
                  'whatchanged', 'diff-tree', 'diff-index', 'diff-files', 'range-diff'}
@@ -210,7 +184,7 @@ def names_adr(words, ctx, base=None):
     folder git runs in, when it is known."""
     for w in words:
         if short(w) and 'decisions' in w.lower():   # a cluster can glue the path to any letter of it
-            ctx.surface.append(f'the short option cluster {w[:60]}, which may name an invariant ADR')
+            real(ctx, f'the short option cluster {w[:60]}, which may name an invariant ADR')
             continue
         found = ADR_WORD.findall(w)
         whole = [*([w] if not w.startswith('-') else []), *([w.split('=', 1)[1]] if '=' in w else []),
@@ -218,6 +192,8 @@ def names_adr(words, ctx, base=None):
         for p in dict.fromkeys([*whole, *found, *(f[2:] for f in found if short(f))]):
             if p and (p in found or not (('$' in p or (ctx.lost and not base)) and not ADR_WORD.search(p))):
                 adr_target(p, ctx, base=base)
+
+
 INVARIANT = re.compile(r'^[\s*_>#-]*invariant[\s*_]*:[\s*_]*yes\b', re.I | re.M)
 
 
@@ -230,139 +206,78 @@ class TooBig(Exception):
 
 
 class Ctx:
-    def __init__(self, cwd):
-        self.cwd = cwd
+    def __init__(self, cwd, text=''):
+        self.cwd, self.text = cwd, text
         self.deny, self.surface = [], []   # reasons; effect names
+        self.unread = set()                # the effects that are only a form the hook does not read
         self.added = []                    # paths staged by git add earlier in the same command
         self.commits = []                  # (cwd, git globals, named paths, GIT_* environment)
         self.env = {}                      # GIT_* variables exported earlier in the command
         self.cmd_env = {}                  # GIT_* prefixes of the command being read
+        self.sets = []                     # all VAR=value prefixes of the command being read
+        self.vars, self.lists = {}, {}     # what a shell variable holds (None: unknown); the words a for loop gives it
+        self.old, self.dirs = None, []     # the folder before the last cd, and the pushd stack, as (cwd, lost)
+        self.source = None                 # the first command of the pipe that feeds the one being read
         self.lost = False                  # a cd went somewhere the hook cannot tell, so cwd is unknown
         self.via = set()                   # launchers stripped from the command being read
-        self.hint = ''                     # told to the model with a surface or deny
+        self.subs, self.done = [], set()   # the texts of $(...) and backticks, and the indexes already read
+        self.written, self.literal = [], []   # files written from other files, and from text in the command itself
+        self.adr = 'decision' in (cwd + text).lower()   # whether an unknown path may be an ADR
+
+    def state(self):
+        return self.cwd, self.lost, dict(self.vars), dict(self.env), self.old, self.dirs
+
+    def restore(self, state):
+        self.cwd, self.lost, self.vars, self.env, self.old, self.dirs = state
+
+
+def real(ctx, what):
+    """An always surface step."""
+    ctx.surface.append(what)
 
 
 def opaque(ctx, what):
-    """A form the hook does not read: an always surface step, named."""
-    ctx.surface.append(f'{what}, which the hook does not read')
+    """A form the hook does not read. It surfaces too, but the agent is told how to carry on."""
+    what = f'{what}, which the hook does not read'
+    ctx.surface.append(what)
+    ctx.unread.add(what)
 
 
-# ---- the structural gate: runs first, on the raw text, before any prefilter or parse
+# ---- shell reading
+#
+# prepare() marks what the shell takes as plain text, so a $ or { still in a word is one the shell expands:
+# \x01 { and \x02 } and \x03 $, all quoted or escaped. \x05 stands before a quote, so a quoted ";" is a word, not an
+# operator. $\x06<n>\x06 stands for the n-th $(...) or backtick text, and $\x06\x06 for a value nobody can tell.
 
-# Words of a guarded step, matched anywhere, case blind, between non word characters (so git-push and $'push' count).
-GUARDED = re.compile(
-    r'(?<![A-Za-z0-9_])(push|reset|checkout|restore|stash|stage|clean|add|commit|switch|worktree|send-email|gh|curl|wget|rm|'
-    r'publish|unpublish|deploy|redeploy|upload|yank|vercel)(?![A-Za-z0-9_])|'
-    r'(?<![A-Za-z0-9_-])(decisions)(?=/)|(?<=/)(decisions)(?![A-Za-z0-9_-])', re.I)
-NOT_SIMPLE = [('|', 'a pipe'), (';', 'a ;'), ('&', 'an & or &&'), ('\n', 'more than one line'), ('\r', 'a CR'),
-              ('$(', 'a $(...)'), ('`', 'a backtick'), ('<', 'a < or here-document'), ('>', 'a redirection'),
-              ('(', 'a ('), (')', 'a )'), ('{', 'a {'), ('}', 'a }'), ("$'", "a $'...'"), ('~+', 'a ~+'),
-              ('~-', 'a ~-')]
-# First words that run what follows them, or a string: a command led by one is never simple.
-PRECOMMANDS = {'sudo', 'doas', 'env', 'timeout', 'nice', 'ionice', 'nohup', 'stdbuf', 'xargs', 'time', 'command',
-               'builtin', 'exec', 'eval', 'trap', 'nocorrect', 'noglob', 'repeat', 'coproc', 'function', 'source', '.',
-               'watch', 'ssh', 'su', 'runuser', 'script', 'parallel', 'flock', 'tmux', 'screen', 'caffeinate',
-               'unbuffer', 'chronic', 'setsid', 'chroot', 'nsenter', 'unshare', 'strace', 'ltrace', 'npx', 'bunx',
-               'pnpx', 'uvx', 'pipx', 'direnv', 'dotenv', 'if', 'then', 'else', 'elif', 'fi', 'while', 'until', 'for',
-               'do', 'done', 'case', 'esac', 'select', '!', '[[', '-', 'alias', 'fc', 'declare', 'typeset', 'local',
-               'readonly', 'export', 'let'}
-CD_PREFIX = re.compile(r'[ \t]*cd[ \t]+(?:"(/[A-Za-z0-9 /._-]*)"|\'(/[A-Za-z0-9 /._-]*)\'|(/[A-Za-z0-9/._-]*))'
-                       r'[ \t]*&&[ \t]*')
-GATE_HINT = (' Run each guarded step as its own single simple command, with no pipes, &&, ;, redirections, $ '
-             'variables, $( or here-documents, and write a commit message with -m "plain text" or -F <file>.')
+MARKS = {'{': '\x01', '}': '\x02', '$': '\x03'}
+UNKNOWN = '$\x06\x06'
 
 
-def not_simple(text):
-    """Why a command is not one simple command, or None. Characters are checked on the raw text, quotes and all."""
-    m = CD_PREFIX.match(text)
-    if m:   # one exception: cd to a plain absolute path, then one simple command
-        text = text[m.end():]
-    if '\\\n' in text:
-        return 'a \\ line continuation'
-    for chars, why in NOT_SIMPLE:
-        if chars in text:
-            return why
-    if unquoted_dollar(text):
-        return DOLLAR_WHY
-    words = text.split()
-    if not words:
-        return None
-    first = re.sub(r'[\'"\\]', '', words[0])
-    name = os.path.basename(first).lower() if first not in ('.', '-') else first
-    if name in PRECOMMANDS or name in SHELLS or INTERPRETERS.match(name) or name.startswith('='):
-        return f'it starts with {name}, which runs what follows it'
-    if re.match(r'[A-Za-z_]\w*=', first):
-        return 'it starts with a VAR=value setting'
-    if any(c in first for c in '$*?['):
-        return 'its command name is built when it runs'
-    return None
+def mark(text):
+    return ''.join(MARKS.get(c, c) for c in text)
 
 
-DOLLAR_WHY = 'a $ variable or expansion'
-EXPANSION = r'\$(?:\{[^}]*\}|[A-Za-z_]\w*|[0-9@*#?$!-])'
-DEFAULT_WORD = re.compile(r'\$\{[#!]?\w*(?:\[[^]]*\])?:?[-=+?]([^}]*)\}')   # ${x:-word} stands for word when x is unset
+def unmark(text):
+    return text.replace('\x01', '{').replace('\x02', '}').replace('\x03', '$')
 
 
-# The parser fills these in, only at the start of a word and when a /, a closing quote or the end of the word follows
-# (zsh reads $PWD[2] and $PWD:h), and only when the text never names PWD or HOME bare (an assignment, export, read,
-# for, declare, printf -v, unset and the like could set them).
-KNOWN_VARS = re.compile(r'(?:^|(?<=[\s="\']))\$(?:\{(?:PWD|HOME)\}|(?:PWD|HOME))(?=/|["\']?(?:\s|$))')
-SETS_KNOWN = re.compile(r'(?<![$\w])(?<!\$\{)(?:PWD|HOME)(?!\w)')
-
-
-def unquoted_dollar(text):
-    """Whether a $ stands outside single quotes and is not escaped, so the shell expands it. $PWD and $HOME, which the
-    parser reads as the folder and home, do not count unless the text may set them."""
-    known = KNOWN_VARS if not SETS_KNOWN.search(text) else re.compile(r'(?!)')
-    quote, i = None, 0
-    while i < len(text):
-        c = text[i]
-        if quote == "'":
-            quote = None if c == "'" else quote
-        elif c == '\\':
-            i += 1
-        elif c == '$' and known.match(text, i):
-            i = known.match(text, i).end()
-            continue
-        elif c == '$':
-            return True
-        elif c == '"':
-            quote = None if quote == '"' else '"'
-        elif c == "'" and quote is None:
-            quote = "'"
-        i += 1
-    return False
-
-
-ANSI_QUOTED = re.compile(r"\$'(?:\\.|[^'\\])*'", re.S)
-UNQUOTE = re.compile(r"\$'|[\'\"\\]")
-
-
-def spellings(text):
-    """The raw text, and the words it can stand for once $'...' is decoded, quotes, backslashes and $ expansions are
-    taken out (an expansion with a default value left as that value), and each of those brace expanded."""
-    decoded = ANSI_QUOTED.sub(lambda m: ansi_c(m.group(0), 2)[0], text)
-    out = []
-    for t in dict.fromkeys([text, decoded]):
-        out += [t, UNQUOTE.sub('', t), UNQUOTE.sub('', re.sub(EXPANSION, '', t)),
-                UNQUOTE.sub('', re.sub(EXPANSION, '', DEFAULT_WORD.sub(r'\1', t)))]
-    out = list(dict.fromkeys(out))
-    if '{' in text:
-        out += [' '.join(w for word in t.split() for w in brace_words(word)) for t in out if '{' in t]
-    return out
+def requote(word):
+    """A word written so that a second read by the shell gives it back, with what is live in it still live."""
+    return ''.join({'\x01': '\\{', '\x02': '\\}', '\x03': '\\$', '\n': "'\n'"}.get(c) or
+                   (c if re.match(r'[\w${},.:/=@%+~\x06-]', c) else '\\' + c) for c in word) or "''"
 
 
 RANGE = re.compile(r'(-?\d+|[A-Za-z])\.\.(-?\d+|[A-Za-z])(?:\.\.-?\d+)?')
-GATE_CAP = 16384   # a longer command holding a { or a guarded word surfaces before any expansion
-# Parsed words whose brace expansions are only paths, which the ADR check expands itself.
-BRACE_PATH_WORDS = {'tee', 'unlink', 'truncate', 'mv', 'shred', 'cp', 'ln', 'install', 'rsync', 'sed', 'perl', 'dd',
-                    'decisions'}
 
 
 def brace_words(word, limit=256, steps=4096):
     """The words a shell brace expansion makes of a word, depth first. Past limit words or steps it raises Unreadable:
     a cut short list could leave out the one spelling that builds a guarded word."""
-    todo, done = [word], []
+    if '{' not in word:
+        return [word]
+    if len(word) > 4096:
+        raise Unreadable('a brace expansion too big to read')
+    todo, done = [re.sub(r'\$\{([^{}]*)\}', '$\x04\\1\x05', word)], []   # ${...} is no brace expansion
     while todo:
         steps -= 1
         if steps < 0 or len(done) > limit:
@@ -370,7 +285,7 @@ def brace_words(word, limit=256, steps=4096):
         w = todo.pop(0)
         m = re.search(r'\{([^{}]*)\}', w)
         if not m:
-            done.append(w.replace('\x01', '{').replace('\x02', '}'))
+            done.append(w.replace('\x04', '{').replace('\x05', '}'))
             continue
         body, r = m.group(1), RANGE.fullmatch(m.group(1))
         digits = r and r.group(1).lstrip('-').isdigit()
@@ -388,141 +303,113 @@ def brace_words(word, limit=256, steps=4096):
             todo.insert(0, w[:m.start()] + '\x01' + body + '\x02' + w[m.end():])
             continue
         todo[:0] = [w[:m.start()] + alt + w[m.end():] for alt in alts]
-    return done or [word]
+    return done
 
 
-QUOTED = re.compile(r"\\.|\$'(?:\\.|[^'\\])*'|'[^']*'|\"(?:\\.|[^\"\\])*\"", re.S)
+def arithmetic(text, i):
+    """The index after the $((...)) that starts at i, or None when it is not one or runs a command inside."""
+    depth = 0
+    for j in range(i + 1, len(text)):
+        depth += {'(': 1, ')': -1}.get(text[j], 0)
+        if not depth:
+            inner = text[i + 3:j - 1]
+            return j + 1 if text[j - 1] == ')' and '$(' not in inner and '`' not in inner else None
+    return None
 
 
-def brace_group(text):
-    """Whether text holds a {...} group, at any depth, with a comma at its own level or a body that is a range. An
-    unquoted blank ends a word, and with it every open group. One pass, no backtracking."""
-    stack = []   # per open group: [start index, comma seen, .. seen]
-    for i, c in enumerate(text):
-        if c in ' \t\n':
-            stack = []
-        elif c == '{':
-            stack.append([i, False, False])
-        elif c == ',' and stack:
-            stack[-1][1] = True
-        elif c == '.' and stack and text[i - 1] == '.':
-            stack[-1][2] = True
-        elif c == '}' and stack:
-            start, comma, dots = stack.pop()
-            if comma or (dots and (i - start > 80 or RANGE.fullmatch(text[start + 1:i]))):
-                return True   # a long body with .. counts without a look, so no pass is quadratic
-    return False
+def prepare(text, subs=None, i=0, mode=None):
+    """Drops comments and here-document bodies, marks quoted text (above), and moves each $(...) and backtick text to
+    subs. Returns the text and the bodies, each (body, whether its delimiter was unquoted, so the shell expands it),
+    left as a \\x00<n> word after its <<. mode '<<': the text is such a body. mode ')': only find the ) that closes the
+    $( before i, and return the index after it."""
+    out, bodies, pending = [], [], []
+    n, quote, boundary, parens, params = len(text), '<<' if mode == '<<' else None, True, 0, 0
 
+    def sub(inner):
+        if inner.strip() == 'pwd':
+            return '${PWD}'
+        if subs is None:
+            return UNKNOWN
+        subs.append(inner)
+        return f'$\x06{len(subs) - 1}\x06'
 
-def unquoted_brace(text):
-    """Whether a brace expansion ({a,b}, {x..y}, nested or not) stands outside quotes, so the shell expands it. Quotes
-    and escapes are masked in one left to right pass, and a quote in a comment opens nothing. A quote left unbalanced
-    counts every brace in the text."""
-    out, i, n = [], 0, len(text)
-    while i < n:
-        m = QUOTED.match(text, i)
-        if m:
-            out.append('Q' * len(m.group(0)))
-            i = m.end()
-            continue
-        c = text[i]
-        if c in '\'"':
-            return brace_group(text)   # unbalanced
-        if c == '#' and (i == 0 or text[i - 1] in ' \t\n;&|()<>'):
-            end = text.find('\n', i)
-            end = n if end < 0 else end
-            out.append(text[i:end])   # a comment: left visible, its quotes open nothing
-            i = end
-            continue
-        out.append(c)
-        i += 1
-    return brace_group(''.join(out))
-
-
-def gate(text, ctx):
-    """A guarded word in a command that is not one simple command, or a $ expansion in a command that holds a guarded
-    word or one the parser reads: an always surface step."""
-    if len(text) > GATE_CAP and ('{' in text or GUARDED.search(UNQUOTE.sub('', text))):
-        opaque(ctx, f'a command longer than {GATE_CAP} characters holding a {{ or a guarded word ({text[:60]})')
-        ctx.hint = GATE_HINT
-        return
-    try:
-        spelled = spellings(text)
-    except Unreadable as e:   # past the expansion cap: never a partial list
-        opaque(ctx, f'{e} ({text[:60]})')
-        ctx.hint = GATE_HINT
-        return
-    m = next((m for t in spelled for m in [GUARDED.search(t)] if m), None)
-    if m:
-        word, why = next(g for g in m.groups() if g), not_simple(text)
-    else:
-        found = [m.group(0) for t in spelled for m in PREFILTER.finditer(t) if m.group(0) != '>']
-        if found and unquoted_dollar(text):
-            word, why = found[0], DOLLAR_WHY
-        else:   # a brace expansion can build a verb, so only path-only writers keep theirs
-            word = next((w for w in found if w.lower() not in BRACE_PATH_WORDS), None)
-            if not word or not unquoted_brace(text):
-                return
-            why = 'a brace expansion'
-    if why:
-        ctx.surface.append(f'a guarded step ({word.lower()}) in a command that is {SIMPLE_WORDS} ({why}), which the '
-                           'hook does not read')
-        ctx.hint = GATE_HINT
-
-
-SIMPLE_WORDS = 'not one simple command'
-
-
-# ---- shell reading
-
-def prepare(text):
-    """Drops comments and here-document bodies outside quotes, and turns backticks into $(...). Returns the text, the
-    bodies, each left as a \\x00<n> word after its << so the reader can tell which command it feeds, and the indexes
-    of the bodies whose delimiter was unquoted (the shell runs their substitutions)."""
-    out, bodies, pending, live = [], [], [], []
-    i, n, quote, tick, boundary = 0, len(text), None, False, True
     while i < n:
         c = text[i]
         if quote == "'":
-            out.append(c)
+            out.append(MARKS.get(c, c))
             quote = None if c == "'" else quote
             i += 1
             continue
         if c == '\\' and i + 1 < n:
-            out.append(text[i:i + 2])
+            nxt = text[i + 1]
             i += 2
+            if nxt == '\n':   # a line continuation
+                continue
             boundary = False
+            if nxt == '$' or (quote and nxt == '`'):
+                out.append(MARKS.get(nxt, nxt))
+            elif quote:
+                out.append('\\' + MARKS.get(nxt, nxt))
+            else:
+                out.append(MARKS.get(nxt) or '\x05\\' + nxt)
             continue
         if quote is None and text.startswith("$'", i):   # ANSI-C quoting: read as the plain word it stands for
             word, i = ansi_c(text, i + 2)
-            out.append(shlex.quote(word))
+            out.append('\x05' + shlex.quote(mark(word)))
             boundary = False
             continue
-        if quote is None and boundary and c.isdigit() and text[max(0, i - 2):i] not in ('>&', '<&'):
+        if c == '$':
+            boundary, nxt = False, text[i + 1:i + 2]
+            end = arithmetic(text, i) if text.startswith('$((', i) else None
+            if end:
+                out.append(UNKNOWN)
+                i = end
+            elif nxt == '(':
+                end = prepare(text, None, i + 2, ')')
+                out.append(sub(text[i + 2:end - 1]))
+                i = end
+            elif nxt == '{':
+                out.append('${')
+                params += 1
+                i += 2
+            else:
+                if quote or nxt != '"':   # $"..." is a plain quoted text
+                    out.append('$' if re.match(r'[\w@*#?!$\x06-]', nxt) else '\x03')
+                i += 1
+            continue
+        if c == '`':
+            j = i + 1
+            while j < n and text[j] != '`':
+                j += 2 if text[j] == '\\' else 1
+            if j >= n:
+                raise Unreadable('an unclosed backtick')
+            out.append(sub(re.sub(r'\\([`$\\])', r'\1', text[i + 1:j])))
+            i, boundary = j + 1, False
+            continue
+        if c == '}' and params:
+            params -= 1
+            out.append(c)
+            i, boundary = i + 1, False
+            continue
+        if quote:
+            if c == '"' and quote == '"':
+                quote = None
+            out.append(MARKS.get(c, c))
+            i += 1
+            continue
+        if boundary and c.isdigit() and text[max(0, i - 2):i] not in ('>&', '<&'):
             m = re.compile(r'\d+(?=[<>])').match(text, i)
             if m:   # a file descriptor number before a redirection is not a word
                 i = m.end()
                 continue
-        was_boundary, boundary = boundary, quote is None and c in ' \t\n;&|()'
-        if quote == '"':
-            if c == '"':
-                quote = None
-            if c == '`':
-                out.append(')' if tick else '$(')
-                tick = not tick
-            else:
-                out.append(c)
-            i += 1
-            continue
+        was_boundary, boundary = boundary, c in ' \t\n;&|()<>'
         if c in '\'"':
             quote = c
-            out.append(c)
-        elif c == '`':
-            out.append(' ) ' if tick else ' $( ')
-            tick = not tick
+            out.append('\x05' + c)
         elif c == '#' and was_boundary:
             while i < n and text[i] != '\n':
                 i += 1
+            boundary = True
             continue
         elif text.startswith('<<<', i):   # a here-string: its word stays in the text
             out.append('<<<')
@@ -535,10 +422,8 @@ def prepare(text):
                 raw = m.group(2)
                 word = re.sub(r'\\(.)|\'([^\']*)\'|"([^"]*)"', lambda p: next(g for g in p.groups() if g is not None),
                               raw)
-                if not any(ch in raw for ch in '\'"\\'):
-                    live.append(len(bodies))
                 pending.append((word, bool(m.group(1)), len(bodies)))
-                bodies.append('')
+                bodies.append(('', not any(ch in raw for ch in '\'"\\')))
                 out.append(f'<< \x00{len(bodies) - 1} ')
                 i = m.end()
                 continue
@@ -547,25 +432,33 @@ def prepare(text):
             out.append(c)
             i += 1
             for word, strip, index in pending:
-                lines, ended = [], False
-                while i < n:
+                start, lines, ended = i, [], False
+                while i < n and not ended:
                     j = text.find('\n', i)
                     j = n if j < 0 else j
                     line = text[i:j]
                     i = j + 1
-                    if (line.lstrip('\t') if strip else line) == word:
-                        ended = True
-                        break
-                    lines.append(line)
+                    ended = (line.lstrip('\t') if strip else line) == word
+                    if not ended:
+                        lines.append(line)
+                bodies[index] = ('\n'.join(lines), bodies[index][1])
                 if not ended:   # no terminator: the lines may be commands
-                    out.append('\n'.join(lines) + '\n')
-                bodies[index] = '\n'.join(lines)
+                    i = start
+                    break
             pending = []
             continue
         else:
             out.append(c)
+            if c == '(':
+                parens += 1
+            elif c == ')':
+                if mode == ')' and not parens:
+                    return i + 1
+                parens = max(0, parens - 1)
         i += 1
-    return ''.join(out), bodies, live
+    if mode == ')' or quote in ("'", '"'):
+        raise Unreadable('an unclosed $(' if mode == ')' else 'an unclosed quote')
+    return ''.join(out), bodies
 
 
 ANSI = {'a': '\a', 'b': '\b', 'e': '\x1b', 'E': '\x1b', 'f': '\f', 'n': '\n', 'r': '\r', 't': '\t', 'v': '\v',
@@ -604,6 +497,10 @@ def ansi_c(text, i):
 OPS = re.compile(r'\|\||&&|;;&?|;&|\|&|&>>|&>|>>|>&|>\||>\(|<<<|<<-?|<&|<>|<\(|\||;|&|<|>|\(|\)|\n')
 
 
+class Op(str):
+    """An operator token. A quoted ";" is a plain str."""
+
+
 def tokens(text):
     lex = shlex.shlex(text, posix=True, punctuation_chars='();<>|&\n')
     lex.whitespace, lex.whitespace_split, lex.commenters = ' \t\r', True, ''
@@ -613,92 +510,88 @@ def tokens(text):
         raise Unreadable(str(e))
     out = []
     for tok in raw:   # shlex glues runs of punctuation into one word: split them back into operators
-        out += OPS.findall(tok) if is_op(tok) else [tok]
+        if tok and all(ch in '();<>|&\n' for ch in tok):
+            out += [Op(o) for o in OPS.findall(tok)]
+        else:
+            out.append(tok.replace('\x05', ''))
     return out
 
 
-def is_op(tok):
-    return bool(tok) and all(ch in '();<>|&\n' for ch in tok)
-
-
-def inner_substitutions(word):
-    """The texts inside $(...) in a word."""
-    found, i = [], word.find('$(')
-    while i >= 0:
-        depth, j = 1, i + 2
-        while j < len(word) and depth:
-            depth += {'(': 1, ')': -1}.get(word[j], 0)
-            j += 1
-        found.append(word[i + 2:j - 1] if not depth else word[i + 2:])
-        i = word.find('$(', j)
-    return found
+def run_subs(word, ctx, depth):
+    """Reads the $(...) and backtick texts of a word, each once."""
+    for index in map(int, re.findall('\\$\x06(\\d+)\x06', word)):
+        if index not in ctx.done and index < len(ctx.subs):
+            ctx.done.add(index)
+            analyse_text(ctx.subs[index], ctx, depth + 1)
 
 
 GROUP_OPENERS = {'{', 'while', 'until', 'for', 'if', 'select', 'case', '!', 'coproc'}
 
 
-def names_known_adr(text, cwd):
-    """Whether a word of the text, or a piece of it after an =, a comma, a colon or a short option letter, is a path
-    to an invariant ADR with no "decisions" in it (a symlink, or a name from inside docs/decisions), so the prefilter
-    must not skip the ADR check."""
-    for w in re.split(r'[\s;&|()<>]+', text):
-        if len(w) > 4096:
-            continue
-        pieces = [w, *re.split(r'[=,:]', w)[1:], *(w[k:] for k in range(2, len(w)) if short(w))]
-        for p in pieces:
-            full = os.path.join(cwd, os.path.expanduser(expand(p, cwd))) if p else ''
-            if full and os.path.isfile(full) and invariant_adr(os.path.realpath(full)):
-                return True
-    return False
-
-
 def analyse_text(text, ctx, depth=0, stdin=False):
-    """stdin: the text runs with its standard input fed from a pipe or file, so every shell in it reads that."""
+    """Reads a command text, each simple command in turn. stdin: the text runs with its standard input fed from a pipe
+    or file, so every shell in it reads that."""
     if depth > MAX_DEPTH:
         raise Unreadable('nested too deep')
-    gate(text, ctx)   # every command string, the top level and each one inside it (bash -c, env -S, eval, an alias)
-    text, bodies, live = prepare(text.replace('\\\n', ''))
-    for index in live:   # an unquoted here-document runs its $(...) and backticks, whatever command it feeds
-        body = re.sub(r'`([^`]*)`', r'$(\1)', bodies[index])
-        for inner in inner_substitutions(body):
-            analyse_text(inner, ctx, depth + 1)
-    bare = re.sub(r'[\'"\\]', '', text)
-    if not stdin and not any(p.search(t) for p in (PREFILTER, OPAQUE_PRE, GLOB_PRE) for t in (text, bare)) and \
-            not any(INTERP_PRE.search(t) for t in (text, bare) if '|' in t or '<' in t) and \
-            not any(PREFILTER.search(b) for b in bodies) and not names_known_adr(bare, ctx.cwd):
-        return
-    segment, redirects, piped, fed, sticky = [], [], None, False, stdin
-    toks = tokens(text) + [';']
-    for k in range(len(toks) - 3, -1, -1):   # an unquoted $(pwd) splits into four words: one again
-        if toks[k:k + 4] == ['$', '(', 'pwd', ')']:
-            toks[k:k + 4] = ['$(pwd)']
-    k = 0
+    before, command = ctx.state(), (ctx.cmd_env, ctx.via, ctx.sets)
+    text, bodies = prepare(unmark(text), ctx.subs)
+    for body, live in bodies:   # an unquoted here-document runs its $(...) and backticks, whatever command it feeds
+        if live:
+            run_subs(prepare(body, ctx.subs, mode='<<')[0], ctx, depth)
+    segment, redirects, piped, fed, sticky, source = [], [], None, False, stdin, None
+    toks, k = tokens(text) + [Op(';')], 0
+    subshells, cases, pattern = [], 0, False
     while k < len(toks):
-        tok = toks[k]
-        if is_op(tok) and ('<' in tok or '>' in tok) and not any(ch in tok for ch in ';()\n'):
-            target = toks[k + 1] if k + 1 < len(toks) and not is_op(toks[k + 1]) else ''
+        tok, op = toks[k], isinstance(toks[k], Op)
+        k += 1
+        if not op:
+            run_subs(tok, ctx, depth)
+        if pattern and tok != 'esac':   # the patterns of a case run nothing
+            pattern = not (op and tok == ')')
+        elif not op and tok == '[[':   # a test runs nothing, whatever && or ( it holds
+            while k < len(toks) - 1 and toks[k] != ']]':
+                run_subs(toks[k], ctx, depth)
+                k += 1
+            segment.append(tok)
+        elif not op:
+            pattern = False
+            segment.append(tok)
+            if tok == 'in' and segment[-3:-2] == ['case']:
+                segment, cases, pattern = [], cases + 1, True
+        elif tok == '(' and segment and re.fullmatch(r'\w+\+?=', segment[-1]):   # an array
+            while k < len(toks) - 1 and toks[k] != ')':
+                run_subs(toks[k], ctx, depth)
+                k += 1
+            segment[-1] += UNKNOWN
+            k += 1
+        elif ('<' in tok or '>' in tok) and '(' not in tok:
+            target = toks[k] if not isinstance(toks[k], Op) else ''
+            run_subs(target, ctx, depth)
             if not (tok.endswith('&') and target.isdigit()):
                 redirects.append((tok, target))
-            k += 2 if target else 1
-            continue
-        if is_op(tok):
+            k += 1 if target else 0
+        else:
             if segment or redirects:
                 seg_fed = sticky or fed or tok == '<('
+                ctx.source = source
                 simple(segment, redirects, bodies, ctx, depth, piped, seg_fed)
                 if seg_fed and segment and segment[0] in GROUP_OPENERS:
                     sticky = True   # a fed group or loop: every command in it may read the input
-            elif fed and tok in ('(', '\n'):   # a pipe into a subshell or the next line keeps feeding it
+            if tok.endswith('('):
+                subshells.append(ctx.state())
+            elif tok == ')' and subshells:   # a cd or a variable set in a subshell ends with it
+                ctx.restore(subshells.pop())
+            pattern = bool(cases and tok.startswith((';;', ';&')))
+            if not (segment or redirects) and fed and tok in ('(', '\n'):   # a pipe into a subshell or the next line
                 sticky = sticky or tok == '('
-                k += 1
                 continue
+            source = (source if fed else list(segment)) if PIPE_INTO.search(tok) else None
             fed = bool(PIPE_INTO.search(tok))
             piped = echoed(segment) if fed else None
             segment, redirects = [], []
-        else:
-            for inner in inner_substitutions(tok):
-                analyse_text(inner, ctx, depth + 1)
-            segment.append(tok)
-        k += 1
+    ctx.cmd_env, ctx.via, ctx.sets = command
+    if depth:   # it ran in a shell of its own
+        ctx.restore(before)
 
 
 def echoed(words):
@@ -710,25 +603,81 @@ def echoed(words):
     return '\n'.join(args).replace('\\n', '\n')
 
 
+ASSIGN = re.compile(r'([A-Za-z_]\w*)(?:\[[^]]*\])?(\+?)=')
+VAR = re.compile(r'\$(?:\{(\w+)(?::?-([^{}$]*))?\}|([A-Za-z_]\w*))')
+
+
+def fill(word, ctx):
+    """A word with the variables the command itself sets filled in, and ${x:-word} as word when x is not one."""
+    def one(m):
+        name = m.group(1) or m.group(3)
+        value = ctx.vars.get(name, m.group(2))
+        if value is None and name in ctx.vars and name in ('PWD', 'HOME'):
+            return UNKNOWN
+        return m.group(0) if value is None else value
+    def folder(m):   # $(pwd) and $(git rev-parse --show-toplevel)
+        text = unmark(ctx.subs[int(m.group(1))]).strip()
+        try:
+            return m.group(0) if ctx.lost else ctx.cwd if text == 'pwd' else \
+                git_run(ctx.cwd, [], text.split()[1:]).strip() if text == 'git rev-parse --show-toplevel' else m.group(0)
+        except Unreadable:
+            return m.group(0)
+    return re.sub('\\$\x06(\\d+)\x06', folder, VAR.sub(one, word)) if '$' in word else word
+
+
+def assign(word, ctx):
+    """Records NAME=value for the commands after it. A value the shell may split, or that is built, is unknown."""
+    m = ASSIGN.match(word)
+    value = word[m.end():].replace('{', '\x01').replace('}', '\x02') if '$' not in word else None
+    ctx.vars[m.group(1)] = None if value is None or m.end(1) + 1 != m.end() or re.search(r'\s', value) else value
+    ctx.lists.pop(m.group(1), None)
+
+
+def runner(rest, ctx, depth):
+    """The words of the program a package runner starts, read like any command. npx -c gives a command string."""
+    rest = list(rest)
+    while rest and rest[0].startswith('-'):
+        key, eq, value = rest.pop(0).partition('=')
+        if key == '--':
+            break
+        if key in ('-c', '--call'):
+            analyse_text(value if eq else (rest.pop(0) if rest else ''), ctx, depth + 1)
+        elif key in RUNNER_VALUED and not eq:
+            rest = rest[1:]
+    if rest:
+        package = re.sub(r'(?<=.)@[^/]*$', '', rest[0])   # vercel@latest is vercel
+        rest[0] = RUNNER_BIN.get(package, package)
+    return rest
+
+
 def unwrap(words, ctx, depth):
     """Strips VAR=val prefixes and launchers. Returns the words of the command they run, or None when it went into a
     recursive read (env -S)."""
     while words:
         w = words[0]
         name = os.path.basename(w).lower()
-        if re.match(r'[A-Za-z_]\w*=', w):
-            var(w, ctx.cmd_env, ctx)
+        if ASSIGN.match(w):
+            var(w, ctx.cmd_env, ctx, depth)
+            ctx.sets.append(w)
             words = words[1:]
             continue
         if name == 'function':
             words = words[2:]
             continue
         if name in RUNNERS:
-            opaque(ctx, f'the package runner {name}')
+            words = runner(words[1:], ctx, depth)
+            continue
         if name in STRING_RUNNERS:
             opaque(ctx, f'{name} running a command string')
+        if name in SESSIONS:
+            for j, a in enumerate(words[1:], 1):
+                if re.search(r'\s', a):
+                    analyse_text(a, ctx, depth + 1)
+                elif is_program(os.path.basename(a).lower()):
+                    simple(words[j:], [], [], ctx, depth + 1)
+                    break
+            return None
         if name == 'trap':
-            opaque(ctx, 'trap running a string')
             args = [a for a in words[1:] if a not in ('-p', '-l', '--')]
             if args:
                 analyse_text(args[0], ctx, depth + 1)
@@ -757,7 +706,7 @@ def unwrap(words, ctx, depth):
                     opaque(ctx, f'{name} {key}, which runs the command in another folder')
                 if name == 'env' and key == '--split-string':
                     split = opt.split('=', 1)[1] if '=' in opt else (rest.pop(0) if rest else '')
-                    analyse_text(split + ' ' + ' '.join(shlex.quote(r) for r in rest), ctx, depth + 1)
+                    analyse_text(split + ' ' + ' '.join(requote(r) for r in rest), ctx, depth + 1)
                     return None
                 if key in long_valued and '=' not in opt:
                     if not rest:
@@ -776,40 +725,52 @@ def unwrap(words, ctx, depth):
                     if ch == chdir_short:
                         opaque(ctx, f'{name} -{ch}, which runs the command in another folder')
                     if name == 'env' and ch == 'S':
-                        analyse_text(value + ' ' + ' '.join(shlex.quote(r) for r in rest), ctx, depth + 1)
+                        analyse_text(value + ' ' + ' '.join(requote(r) for r in rest), ctx, depth + 1)
                         return None
                     break
                 if ch not in WRAPPER_FLAGS.get(name, ''):   # read on as if it took no value
                     opaque(ctx, f'{name} -{ch}: a launcher option the hook does not know')
                     break
+        if name == 'watch':   # it joins its words into one string for a shell
+            analyse_text(' '.join(rest), ctx, depth + 1)
+            return None
         if name == 'timeout' and rest:
             rest = rest[1:]   # the duration
         while name == 'env' and rest and re.match(r'[A-Za-z_]\w*=', rest[0]):
-            var(rest[0], ctx.cmd_env, ctx)
+            var(rest[0], ctx.cmd_env, ctx, depth)
             rest = rest[1:]
         words = rest
     return words
 
 
-def var(word, env, ctx):
+# GIT_* settings that move nothing, and the ones that name a program, with the programs that do nothing.
+GIT_PLAIN = re.compile(r'GIT_(?:TERMINAL_PROMPT|OPTIONAL_LOCKS|MERGE_AUTOEDIT|(?:AUTHOR|COMMITTER)_\w+)$')
+EDITORS = {'GIT_PAGER', 'GIT_EDITOR', 'GIT_SEQUENCE_EDITOR', 'EDITOR', 'VISUAL', 'PAGER'}
+
+
+def var(word, env, ctx, depth):
     name, value = word.split('=', 1)
+    if name in EDITORS and value not in ('cat', 'true', ':', ''):   # git runs it as a command
+        analyse_text(value, ctx, depth + 1)
+    elif name in EDITORS or GIT_PLAIN.match(name):
+        return
     if name.startswith('GIT_'):
         opaque(ctx, f'a {name} setting, which can relocate git')
     if name in GIT_ENV:
         env[name] = value
 
 
-# Per interpreter: (letters that give inline code or a module, letters that take a value, long options that give
-# inline code, long options that take a value). Only options before the first operand count.
-INLINE = {'python': ('cm', 'WX', set(), set()), 'pypy': ('cm', 'WX', set(), set()),
+# Per interpreter: (letters that give inline code, letters that take a value, long options that give inline code, long
+# options that take a value). Only options before the first operand count.
+INLINE = {'python': ('c', 'WX', set(), set()), 'pypy': ('c', 'WX', set(), set()),
           'perl': ('eE', 'IMmlx0iCdD', set(), set()), 'ruby': ('e', 'IrCEF', set(), {'--encoding'}),
           'node': ('ep', 'r', {'--eval', '--print'}, {'--require', '--import', '--loader', '--input-type'}),
           'php': ('rf', 'cdzt', set(), set()), 'lua': ('e', 'l', set(), set()), 'osascript': ('e', 'l', set(), set())}
 
 
-def interp_stdin(name, args):
-    """Whether an interpreter reads its code from stdin: no inline code before the first operand, and that operand is
-    missing, '-', a /dev path, a digit, or not a script path."""
+def interpreter_mode(name, args):
+    """What an interpreter runs: ('inline', the code), ('module', name), ('script', path), or ('stdin', '') when no
+    operand is there or it is '-', a /dev path, a digit, or not a script path."""
     base = re.sub(r'[\d.]+$', '', name)
     base = 'node' if base == 'nodejs' else base
     inline, valued, inline_long, valued_long = INLINE.get(base, ('ce', '', set(), set()))
@@ -822,13 +783,15 @@ def interp_stdin(name, args):
         if a.startswith('--'):
             key = a.split('=', 1)[0]
             if key in inline_long:
-                return False
+                return 'inline', ' '.join(args[j:])
             j += 2 if key in valued_long and '=' not in a else 1
             continue
         if a.startswith('-') and len(a) > 1:
             for pos, ch in enumerate(a[1:], 1):
                 if ch in inline:
-                    return False
+                    return 'inline', ' '.join(args[j:])
+                if ch == 'm' and base in ('python', 'pypy'):
+                    return 'module', a[pos + 1:] or ''.join(args[j + 1:j + 2])
                 if ch in valued:
                     j += 1 if pos == len(a) - 1 else 0   # the value is the next word
                     break
@@ -836,40 +799,178 @@ def interp_stdin(name, args):
             continue
         break
     op = args[j] if j < len(args) else None
-    return op is None or op == '-' or op.startswith('/dev/') or op.isdigit() or not ('.' in op or '/' in op)
+    if op is None or op == '-' or op.startswith('/dev/') or op.isdigit() or not ('.' in op or '/' in op):
+        return 'stdin', ''
+    return 'script', op
 
 
-def stdin_code(args, script_like):
-    """Whether a shell or interpreter reads its code from stdin: no script operand, '-', a /dev path or a digit."""
-    op = next((a for a in args if not (a[:1] in '-+' and len(a) > 1)), None)
-    return op is None or op == '-' or op.startswith('/dev/') or op.isdigit() or not script_like(op)
+# Code that starts a program, and a guarded step spelled in it as a string or a list of words.
+STARTS_PROGRAM = re.compile(r'subprocess|os\.system|popen|exec|spawn|child_process|\bsystem\b|`', re.I)
+GUARDED_CODE = re.compile(
+    r'\b(?:git|gh|npm|pnpm|yarn|bun|twine|cargo|gem|docker|podman|poetry|uv|' + '|'.join(sorted(CLOUD)) + r')\b.{0,80}?'
+    r'\b(?:reset|checkout|restore|stash|clean|add|commit|switch|worktree|merge|comment|api|--prod|' +
+    '|'.join(sorted(MUTATING - {'set', 'up', 'cp', 'mv', 'start'})) + r')\b', re.I | re.S)
+GUARDED_WORDS = (MUTATING - {'install', 'run', 'start'}) | GIT_SWEEPERS | GIT_OUTWARD | {'commit', 'merge', 'api', 'comment'}
+
+
+def read_code(code, name, ctx):
+    """Inline code is read as text: does it start a guarded step, or name an invariant ADR?"""
+    code = unmark(code)
+    if STARTS_PROGRAM.search(code) and GUARDED_CODE.search(code):
+        opaque(ctx, f'{name} running inline code that may start a guarded step')
+    names_adr(ADR_WORD.findall(code), ctx)
+
+
+def in_place(args):
+    return any(a == '--in-place' or a.startswith('--in-place=') or (short(a) and 'i' in a) for a in args)
+
+
+def guided_by_words(name, args):
+    """Whether words this program is given by xargs or find -exec could make it a guarded step."""
+    if name in ('sed', 'perl'):
+        return in_place(args)
+    if INTERPRETERS.match(name):
+        return interpreter_mode(name, args)[0] == 'stdin'
+    return name in SHELLS or name in ('eval', 'source', '.', 'dd') or name in WRITERS_ALL or name in WRITERS_LAST or \
+        is_parsed(name)
+
+
+def reaches_adr(source, ctx):
+    """Whether the files a command lists (find, grep, ls, echo) may include an invariant ADR. Any other source, or one
+    naming no path, may list anything in the working folder."""
+    name, args = (os.path.basename(source[0]).lower(), source[1:]) if source else ('', [])
+    patterns, roots = [], []
+    if name == 'find':
+        plain = [a for a in args if a not in ('-H', '-L', '-P', '-E', '-X', '-x', '-s', '-d')]
+        end = next((j for j, a in enumerate(plain) if a.startswith('-') or a in ('(', '!')), len(plain))
+        roots = plain[:end]
+        patterns = [args[j + 1].lower() for j, a in enumerate(args[:-1]) if a in ('-name', '-iname') and
+                    args[j - 1:j] not in (['!'], ['-not'])]
+        if sum(a in ('-o', '-or') for a in args) >= len(patterns):   # a branch with no name may list anything
+            patterns = []
+    elif name in ('ls', 'echo', 'printf', 'grep', 'egrep', 'fgrep', 'rg'):
+        roots = [a for a in args if not a.startswith('-') and
+                 ('$' in a or name in ('ls', 'echo', 'printf') or os.path.exists(full_path(a, ctx)) or
+                  ('/' in a and glob.glob(full_path(a, ctx))))]
+    for root in roots or ['.']:
+        full = full_path(root, ctx)
+        if '$' in full or ctx.lost:
+            if ctx.adr:
+                return True
+            continue
+        for p in map(os.path.realpath, glob.glob(full) if any(c in full for c in '*?[') else [full]):
+            if invariant_adr(p) or (os.path.isdir(p) and adr_under(p, patterns) is not False):
+                return True
+    return False
+
+
+def guided(name, args, ctx, source, form):
+    """A program given words nobody has read, by xargs or find -exec."""
+    script = next((a for a in args if not a.startswith('-')), '') if name in SHELLS and any(
+        short(a) and 'c' in a for a in args) else ''
+    if script:   # a plain string, read as any other
+        if GUARDED_CODE.search(script):
+            opaque(ctx, f'{form} running {name} with a guarded step on words from its input')
+        name = 'rm' if re.search(r'\b(?:rm|mv|cp|tee|sed|perl|truncate|shred)\b', script) else 'echo'
+    if name in WRITERS_LAST or name == 'mv':
+        dest = full_path(args[-1], ctx) if args and not re.search(r'[{$%]', args[-1]) else ''
+        if not dest or ctx.lost or (os.path.isdir(dest) and any(invariant_adr(os.path.join(dest, n)) for n in
+                                                                os.listdir(dest))):
+            return opaque(ctx, f'{form} running {name} with words from its input')
+    if name in WRITERS_ALL or name in ('sed', 'perl'):
+        if guided_by_words(name, args) and reaches_adr(source, ctx):
+            opaque(ctx, f'{form} running {name} on files that may include an invariant ADR (search a folder without one)')
+    elif name not in WRITERS_LAST and guided_by_words(name, args):
+        opaque(ctx, f'{form} running {name} with words from its input')
+
+
+def is_program(name):
+    """A program whose command line is judged, or that starts one."""
+    return is_parsed(name) or name in SHELLS or name in RUNNERS or name in WRAPPERS or name in WRITERS_ALL or \
+        name in WRITERS_LAST or name == 'eval' or bool(INTERPRETERS.match(name))
+
+
+def is_parsed(name):
+    return name in ('git', 'gh') or name.startswith('git-') or name in PACKAGE_TOOLS or name in CLOUD
 
 
 def simple(words, redirects, bodies, ctx, depth, piped=None, fed=False):
-    ctx.cmd_env, ctx.via = {}, set()
-    words = unwrap(list(words), ctx, depth)
+    """Judges one simple command, as if it ran alone in the folder and with the variables of ctx."""
+    source = ctx.source
+    texts = [*words, *(t for _, t in redirects)]
+    loop = next((n for n in ctx.lists if any(re.search(rf'\$\{{?{n}\b', w) for w in texts)), None)
+    if loop:   # in a for loop: once for each word it goes over
+        values, cwd = ctx.lists.pop(loop), ctx.cwd
+        for value in values:
+            ctx.vars[loop] = value
+            ctx.source = source
+            simple(words, redirects, bodies, ctx, depth, piped, fed)
+        ctx.lists[loop], ctx.vars[loop] = values, None
+        ctx.lost = ctx.lost or (len(values) > 1 and ctx.cwd != cwd)
+        return
+    words, redirects = [fill(w, ctx) for w in words], [(op, fill(t, ctx)) for op, t in redirects]
+    ctx.cmd_env, ctx.via, ctx.sets = {}, set(), []
+    words = unwrap(words, ctx, depth)
+    if words == []:
+        for w in ctx.sets:   # nothing after them: they hold for the commands that follow
+            assign(w, ctx)
+    first = re.sub(r'\$\{[^}]*\}', '$', words[0]) if words else ''   # a / in ${x#a/b} is no folder
+    name, args = os.path.basename(first).lower(), words[1:] if words else []
+    here = [bodies[int(t[1:])] for op, t in redirects if op.startswith('<<') and t.startswith('\x00')]
     for op, target in redirects:
         if '>' in op:
             adr_target(target, ctx)
+            typed = (name in ('echo', 'printf') and not any('$' in a for a in args)) or not name or (
+                name == 'cat' and not [a for a in args if a != '-'] and here and not any(v and '$' in b for b, v in here))
+            wrote(target, ctx, typed)
     if not words:
         return
-    name, args = os.path.basename(words[0]).lower(), words[1:]
+    if '{' in ''.join(args):
+        try:
+            args = [w for a in args for w in brace_words(a)]
+        except Unreadable as e:
+            if is_parsed(name):
+                opaque(ctx, f'{name} with {e}')
     fed = fed or any('<' in op for op, _ in redirects)
-    if name not in READ_ONLY and name not in WRITERS_ALL and name not in WRITERS_LAST and name not in ('dd', 'git') \
+    reads = name in READ_ONLY or name in ('for', 'select', '[[') or \
+        (name == 'sed' and args[:1] == ['-n'] and re.fullmatch(r'[\d,;p\x03]+', ''.join(args[1:2])))   # sed -n 1,20p
+    if not reads and name not in WRITERS_ALL and name not in WRITERS_LAST and name not in ('dd', 'git') \
             and not name.startswith('git-'):
         names_adr(args, ctx)   # any other program that names an invariant ADR may write it
-    if re.search(r'\s', words[0]):
+    if re.search(r'\s', words[0]) and words[0][0] not in '/.~$':
         opaque(ctx, f'`{words[0][:40]}` as a single word command string')
-    if words[0] not in ('[', '[[') and any(c in expand(words[0], ctx.cwd) for c in '{$*?['):
+    if re.fullmatch(r'"?\$[^{*?[]*(?:\{\w+\})?', name) and args and not any(
+            '$' in a or a == '--prod' or a.lower() in GUARDED_WORDS or GUARDED_CODE.search(a) or 'push' in a for a in args):
+        return   # "$PY" -m pytest: no program does a guarded step with these words
+    if words[0] not in ('[', '[[') and any(c in name for c in '{$*?['):
         opaque(ctx, f'the command name {words[0][:40]}, which is built when it runs')
+        return
+    name = unmark(name)
+    if name in ('for', 'select') and args:
+        ctx.vars[args[0]] = None
+        try:
+            values = [w for a in args[2:] for w in brace_words(a)]
+        except Unreadable:
+            values = ['$']
+        if args[1:2] == ['in'] and len(values) <= 20 and not any(re.search(r'[$\s]', v) for v in values):
+            ctx.lists[args[0]] = values
+        else:
+            ctx.lists.pop(args[0], None)
+        return
+    if name in ('read', 'mapfile', 'readarray', 'getopts', 'unset') or (name == 'printf' and args[:1] == ['-v']):
+        for a in args:
+            if re.fullmatch(r'\w+', a):
+                ctx.vars[a] = None
+                ctx.lists.pop(a, None)
+                if name == 'unset':
+                    ctx.env.pop(a, None)
         return
     if name == 'rg' and any(a.split('=', 1)[0] in ('--pre', '--hostname-bin') for a in args):
         opaque(ctx, 'rg --pre or --hostname-bin, which runs a program')
     if name == 'less' and any((short(a) and ('o' in a or 'O' in a)) or lopt(a.lower(), '--log-file') for a in args):
         opaque(ctx, 'less -o, -O or --log-file, which writes a file')
-    if 'xargs' in ctx.via and (name in SHELLS or name in RUNNERS or name in ('eval', 'source', '.') or
-                               INTERPRETERS.match(name) or PREFILTER.fullmatch(name)):
-        opaque(ctx, f'xargs running {name} with words from its input as a command string')
+    if 'xargs' in ctx.via:
+        guided(name, args, ctx, source, 'xargs')
     if name in SHELLS or name in ('source', '.'):
         cgroup = name in SHELLS and any(
             a in ('--command',) or a.startswith('--command=') or
@@ -883,88 +984,102 @@ def simple(words, redirects, bodies, ctx, depth, piped=None, fed=False):
             if a in ('-o', '+o', '-O', '+O', '--rcfile', '--init-file'):
                 j += 2
                 continue
-            if a[:1] in '-+' and len(a) > 1:
+            if a[:1] in ('-', '+') and len(a) > 1:
                 stdin = stdin or (not a.startswith('--') and 's' in a[1:])
-                j += 1
+                j += 2 if not a.startswith('--') and ('o' in a or 'O' in a) else 1   # -euo pipefail
                 continue
             break
         if cgroup:
-            if not (args[:1] == ['-c'] and j == 1):   # anything but a plain `-c STRING` is not read
-                opaque(ctx, f'{name} run with -c in an option group')
-                for a in args:
-                    if not a.startswith(('-', '+')):
-                        analyse_text(a, ctx, depth + 1, fed)
-            elif j < len(args):
-                analyse_text(args[j], ctx, depth + 1, fed)
+            for text in [a.split('=', 1)[1] for a in args if a.startswith('--command=')] + args[j:j + 1]:
+                analyse_text(text, ctx, depth + 1, fed)
             return
-        if fed and (stdin or stdin_code(args[j:], lambda op: True)):
-            opaque(ctx, f'text fed into {name}')
-        elif j < len(args) and not stdin:
-            return   # a script: not read
+        op = args[j] if j < len(args) else None
+        if fed and (stdin or op is None or op == '-' or op.startswith('/dev/') or op.isdigit()):
+            if not here and not any(op == '<<<' for op, _ in redirects):   # else its text is read below
+                opaque(ctx, f'text fed into {name}')
+        elif op is not None and not stdin:   # a script file is not read, and its name says little
+            return
         for op, target in redirects:
             if op == '<<<':
                 analyse_text(target, ctx, depth + 1)
-            elif op.startswith('<<') and target.startswith('\x00'):
-                analyse_text(bodies[int(target[1:])], ctx, depth + 1)
-        if piped:
-            analyse_text(piped, ctx, depth + 1)
+        for text in [b for b, _ in here] + [piped or '']:
+            analyse_text(text, ctx, depth + 1)
         return
     if INTERPRETERS.match(name):
-        if fed and interp_stdin(name, args):
-            opaque(ctx, f'text fed into {name}')
+        mode, code = interpreter_mode(name, args)
+        if mode == 'inline':
+            read_code(code, name, ctx)
+        elif mode == 'stdin' and fed:
+            typed = [b for b, _ in here] + [t for op, t in redirects if op == '<<<'] + ([piped] if piped else [])
+            for text in typed:
+                read_code(text, name, ctx)
+            if not typed:
+                opaque(ctx, f'text fed into {name}')
         if name not in ('perl',):
             return
     if name == 'eval':
-        opaque(ctx, 'eval of a built string')
-        analyse_text(' '.join(args), ctx, depth + 1)
+        built = re.fullmatch('\\$\x06(\\d+)\x06', args[0]) if len(args) == 1 else None
+        if not (built and SHELL_SETUP.fullmatch(ctx.subs[int(built.group(1))].strip())):
+            analyse_text(' '.join(args), ctx, depth + 1)
         return
     if name in ('cd', 'pushd', 'popd'):
-        opts = [a for a in args if a in ('-L', '-P', '-e', '-@', '-n')]
-        rest = [a for a in args if a not in opts and a != '--']
-        if name != 'cd' or rest[:1] == ['-']:
-            opaque(ctx, f'{name}{" -" if name == "cd" else ""} (the folder stack), after which the folder is unknown')
-        dest = rest[0] if rest and name != 'popd' else None
-        dest = os.path.expanduser(expand(dest, ctx.cwd)) if dest else None
-        if dest is None or '$' in dest or dest.startswith(('-', '+')):
-            ctx.lost = True   # popd, cd -, pushd +1, a variable or a substitution: the folder is unknown
+        rest = [a for a in args if a not in ('-L', '-P', '-e', '-@', '-n', '--')]
+        before = ctx.cwd, ctx.lost
+        dest = os.path.expanduser(expand(rest[0], ctx.cwd)) if rest and name != 'popd' else None
+        if name == 'popd' and ctx.dirs and not rest:
+            (ctx.cwd, ctx.lost), ctx.dirs = ctx.dirs[-1], ctx.dirs[:-1]
+        elif name == 'cd' and dest == '-' and ctx.old:
+            ctx.cwd, ctx.lost = ctx.old
+        elif dest is None or '$' in dest or dest.startswith(('-', '+')):
+            ctx.lost = True   # an empty stack, pushd +1, a variable or a substitution: the folder is unknown
         elif os.path.isabs(dest) or not ctx.lost:
-            ctx.cwd, ctx.lost = os.path.normpath(os.path.join(ctx.cwd, dest)), False
+            ctx.cwd, ctx.lost = os.path.normpath(os.path.join(ctx.cwd, unmark(dest))), False
+        if name == 'pushd':
+            ctx.dirs = [*ctx.dirs, before]
+        ctx.old = before
         return
-    if name in ('declare', 'typeset', 'local', 'readonly'):
+    if name in ('declare', 'typeset', 'local', 'readonly', 'export'):
         for a in args:
-            if re.match(r'[A-Za-z_]\w*=', a):
-                var(a, ctx.env, ctx)
-        return
-    if name in ('export', 'unset'):
-        for a in args:
-            if name == 'export' and '=' in a:
-                var(a, ctx.env, ctx)
-            elif name == 'unset':
-                ctx.env.pop(a, None)
+            if ASSIGN.match(a):
+                var(a, ctx.env, ctx, depth)
+                assign(a, ctx)
         return
     if name == 'find':
-        for a in dict.fromkeys(a for a in args if a in FIND_RUN):
-            opaque(ctx, f'find {a}, which runs a command or writes files')
+        if '-delete' in args and reaches_adr(words, ctx):
+            opaque(ctx, 'find -delete where it may reach an invariant ADR (search a folder without one)')
         for j, a in enumerate(args):
+            if a in FIND_WRITES and j + 1 < len(args):
+                adr_target(args[j + 1], ctx)
+                wrote(args[j + 1], ctx)
             if a in ('-exec', '-execdir', '-ok', '-okdir'):
-                end = next((e for e in range(j + 1, len(args)) if args[e] in (';', '+', '\\;')), len(args))
-                simple(args[j + 1:end], [], bodies, ctx, depth + 1)
+                end = next((e for e in range(j + 1, len(args)) if args[e] in (';', '+')), len(args))
+                inner = args[j + 1:end]
+                ctx.via = set()
+                started = unwrap(list(inner), ctx, depth) or ['']
+                guided(os.path.basename(started[0]).lower(), started[1:], ctx, words, f'find {a}')
+                simple(inner, [], bodies, ctx, depth + 1)
         return
-    plain = [a for a in args if not a.startswith('-')]
-    if name in PACKAGE_TOOLS or name in CLOUD or name == 'gh':   # a verb holding { may be built by a brace expansion
-        slots = (gh_words(args)[:1] if gh_words(args)[:1] == ['api'] else gh_words(args)[:3]) if name == 'gh' else \
-            verb_words(args, 2 if name == 'aws' else 4 if name in CLOUD else 3)
-        held = next((w for w in slots if brace_verb(w)), None)
-        if held:
-            opaque(ctx, f'{name} {held[:40]}, a verb holding a brace')
+    if is_parsed(name):   # what a verb slot holds must be plain to read
+        slots = [w for w, sure in verb_words(gh_words(args) if name == 'gh' else args, 2, marked=True) if sure]
+        held = next((w for w in slots[:2 if name in ('gh', 'aws') else 1] if '$' in w), None)
+        if held and name != 'git':
+            opaque(ctx, f'{name} {held[:40]}, a verb built when it runs')
     # a runner verb may sit behind a global option's value (npm --prefix x exec, pnpm -C dir dlx)
-    verb = next((a for a in verb_words(args, 1) if a in RUNNER_VERBS), None)
-    if name in ('npm', 'pnpm', 'yarn', 'bun') and verb:
-        opaque(ctx, f'the package runner {name} {verb}')
-        rest = args[args.index(verb) + 1:]
-        while rest and rest[0].startswith('-'):
-            rest = rest[1:]
-        return simple(rest, [], bodies, ctx, depth + 1)
+    if name in ('npm', 'pnpm', 'yarn', 'bun'):
+        deep = 3 if verb_words(args, 1)[:1] in (['workspace'], ['workspaces'], ['recursive']) else 1
+        found = sorted((not sure, k, w) for k, (w, sure) in enumerate(verb_words(args, deep, marked=True)) if w in RUNNER_VERBS)
+        verb = found[0][2] if found else None   # a sure verb first, since x may be a folder's name
+        if verb:
+            command = ctx.cmd_env, ctx.via, ctx.sets
+            simple(runner(args[args.index(verb) + 1:], ctx, depth), [], bodies, ctx, depth + 1)
+            ctx.cmd_env, ctx.via, ctx.sets = command
+            if (verb, True) in verb_words(args, deep, marked=True):   # else x may be an option's value: read on
+                return
+    if name in ('pnpm', 'yarn', 'bun'):   # pnpm vercel deploy starts vercel, with no exec verb
+        plain = [w for w, sure in verb_words(args, 3, marked=True) if sure]
+        tool = plain[2 if plain[0] == 'workspace' else 0:][:1] if plain else []
+        if tool and tool[0] in {*CLOUD, *RUNNER_BIN, *DEPLOYERS, *BARE_PUBLISHERS}:
+            return simple(runner(args[args.index(tool[0]):], ctx, depth), [], bodies, ctx, depth + 1)
     if name == 'git':
         git(args, ctx, depth)
     elif name.startswith('git-') and len(name) > 4:   # git-push and the other dashed binaries are git
@@ -973,14 +1088,17 @@ def simple(words, redirects, bodies, ctx, depth, piped=None, fed=False):
         verb = next((a for a in verb_words(args, 2) if a in PUBLISH[name]), None)
         if verb is None and name == 'npm' and any(len(a) >= 2 and 'publish'.startswith(a) for a in verb_words(args, 1)):
             verb = 'publish'   # npm takes an abbreviated verb
-        if verb:
-            ctx.surface.append(f'{name} {verb}')
+        if verb and '--dry-run' not in args:
+            real(ctx, f'{name} {verb}')
+    elif name in BARE_PUBLISHERS:
+        if not {'--dry-run', '--help', '--version'} & set(args):
+            real(ctx, name)
     elif name == 'yarn':
-        if 'publish' in [a for a in args if not a.startswith('-')]:
-            ctx.surface.append('yarn publish')
+        if 'publish' in args and '--dry-run' not in args:
+            real(ctx, 'yarn publish')
     elif name in ('docker', 'podman'):
         if 'push' in verb_words(args, 2) or ({'buildx', 'build'} & set(verb_words(args, 1)) and '--push' in args):
-            ctx.surface.append(f'{name} push')
+            real(ctx, f'{name} push')
     elif name in CLOUD:
         cloud(name, args, ctx)
     elif name == 'gh':
@@ -989,10 +1107,15 @@ def simple(words, redirects, bodies, ctx, depth, piped=None, fed=False):
         for a in args:
             if a.startswith('of='):
                 adr_target(a[3:], ctx)
-    elif name in WRITERS_ALL or (name in ('sed', 'perl') and any(
-            a == '--in-place' or (a.startswith('-') and not a.startswith('--') and 'i' in a) for a in args)):
+                wrote(a[3:], ctx)
+    elif name == 'touch':
+        for a in args:
+            wrote(a, ctx, typed=True)
+    elif name in WRITERS_ALL or (name in ('sed', 'perl') and in_place(args)):
         for j, a in enumerate(args):
             adr_target(a, ctx, tree=name == 'rm' or (name == 'mv' and j < len(args) - 1))
+            if name == 'tee' and not a.startswith('-'):
+                wrote(a, ctx)
         if name == 'mv':
             into(args, ctx)
     elif name in WRITERS_LAST and args:
@@ -1008,6 +1131,16 @@ def simple(words, redirects, bodies, ctx, depth, piped=None, fed=False):
                 for a in args[:-1]:
                     if not a.startswith('-'):
                         adr_target(a, ctx, tree=True)
+
+
+def full_path(path, ctx, base=None):
+    return os.path.normpath(os.path.join(base or ctx.cwd, os.path.expanduser(unmark(expand(path, ctx.cwd)))))
+
+
+def wrote(path, ctx, typed=False):
+    """Notes a file the command writes, for a commit later in it. typed: its text stands in the command itself."""
+    if path:
+        (ctx.literal if typed else ctx.written).append(full_path(path, ctx))
 
 
 def into(args, ctx, name='mv'):
@@ -1029,12 +1162,17 @@ def into(args, ctx, name='mv'):
         j += 1
     if folder is None and len(sources) > 1:
         folder, sources = sources[-1], sources[:-1]
-    if folder and os.path.isdir(os.path.join(ctx.cwd, os.path.expanduser(expand(folder, ctx.cwd)))):
+    if folder and os.path.isdir(full_path(folder, ctx)):
         for src in sources:
             if recursive and src.endswith('/'):
                 adr_target(folder, ctx, tree=True)
+                wrote(folder, ctx)
             else:
-                adr_target(os.path.join(folder, os.path.basename(src.rstrip('/'))), ctx, tree=recursive)
+                landed = os.path.join(folder, os.path.basename(src.rstrip('/')))
+                adr_target(landed, ctx, tree=recursive)
+                wrote(landed, ctx)
+    elif folder:
+        wrote(folder, ctx)
 
 
 # ---- git
@@ -1091,7 +1229,6 @@ def sweeping(paths, base):
     return any(wide(p, base) for p in paths) or (excluded and len(excluded) == len(paths))
 
 
-GIT_OUTWARD = {'push', 'send-email', 'send-pack', 'http-push', 'imap-send'}
 GIT_OUTWARD_VERBS = {'subtree': {'push'}, 'lfs': {'push'}, 'p4': {'submit'}, 'svn': {'dcommit', 'branch', 'tag'}}
 
 
@@ -1099,7 +1236,8 @@ GIT_OUTWARD_VERBS = {'subtree': {'push'}, 'lfs': {'push'}, 'p4': {'submit'}, 'sv
 GIT_RUN_KEYS = re.compile(r'core\.(?:editor|pager|sshcommand|askpass|fsmonitor|alternaterefscommand)|sequence\.editor|'
                           r'pager\..+|diff\.external|diff\..+\.(?:textconv|command)|merge\..+\.driver|'
                           r'filter\..+\.(?:clean|smudge|process)|credential(?:\..+)?\.helper|gpg(?:\..+)?\.program|'
-                          r'interactive\.difffilter|sendemail\..+|remote\..+\.(?:receivepack|uploadpack)|'
+                          r'interactive\.difffilter|trailer\..+\.(?:command|cmd)|gpg\.ssh\.defaultkeycommand|core\.gitproxy|'
+                          r'submodule\..+\.update|sendemail\..+|remote\..+\.(?:receivepack|uploadpack)|'
                           r'uploadpack\.packobjectshook|(?:diff|merge)tool\..+\.cmd|web\.browser|browser\..+\.cmd')
 # Per verb: its options that take a command (git reads any long option prefix), and its short letter for one.
 GIT_RUN_OPTS = {'rebase': ({'--exec'}, 'x'), 'difftool': ({'--extcmd'}, 'x'), 'clone': ({'--upload-pack'}, 'u'),
@@ -1131,7 +1269,7 @@ def git_shell_strings(sub, rest):
             after = after[1:]
         out.append(' '.join(after))
     if sub == 'bisect' and words[:1] == ['run']:
-        out.append(' '.join(shlex.quote(r) for r in rest[rest.index('run') + 1:]))
+        out.append(' '.join(requote(r) for r in rest[rest.index('run') + 1:]))
     return [o for o in out if o]
 
 
@@ -1175,9 +1313,9 @@ def git(args, ctx, depth=0):
     if sub in aliases:   # an alias set in this command
         value = aliases[sub]
         if value.startswith('!'):
-            return analyse_text(value[1:] + ' ' + ' '.join(shlex.quote(r) for r in rest), ctx, depth + 1)
+            return analyse_text(value[1:] + ' ' + ' '.join(requote(r) for r in rest), ctx, depth + 1)
         try:
-            return git([*globals_, *shlex.split(value), *rest], ctx, depth + 1)
+            return git([*globals_, *shlex.split(unmark(value)), *rest], ctx, depth + 1)
         except ValueError as e:
             raise Unreadable(str(e))
     for inner in git_shell_strings(sub, rest):   # strings git hands to a shell
@@ -1185,13 +1323,13 @@ def git(args, ctx, depth=0):
     shown = 'git ' + ' '.join([sub, *rest])[:60]
     if ctx.lost and (sub in ('add', 'commit', 'commit-tree') or any(lopt(a, '--continue') for a in rest)):
         ctx.deny.append(f'`{shown}`: an earlier cd in this command goes to a folder the hook could not tell, so it '
-                        'could not read what this would stage or commit, and it is refused. cd to a plain path and '
-                        'try again.')
+                        'could not read what this would stage or commit, and it is refused. cd to a plain path, and run '
+                        'this as its own command.')
         return
     base, rooted = ctx.cwd, not ctx.lost
     for j, g in enumerate(globals_):
         if g == '-C' and j + 1 < len(globals_):
-            to = os.path.expanduser(expand(globals_[j + 1], ctx.cwd))
+            to = os.path.expanduser(unmark(expand(globals_[j + 1], ctx.cwd)))
             base = os.path.normpath(os.path.join(base, to))
             rooted = rooted or os.path.isabs(to)
     env = {**ctx.env, **ctx.cmd_env}
@@ -1206,11 +1344,17 @@ def git(args, ctx, depth=0):
                        base=base if rooted else None)
     if sub in ('add', 'commit', 'commit-tree') or any(lopt(a, '--continue') for a in rest):
         for g in globals_:
-            if g in ('-C', '--git-dir', '--work-tree') or g.startswith(('--git-dir=', '--work-tree=')):
+            if g in ('--git-dir', '--work-tree') or g.startswith(('--git-dir=', '--work-tree=')):
                 opaque(ctx, f'a git relocation ({g.split("=", 1)[0]} on git {sub})')
 
     def sweep(what=None):
         ctx.deny.append(f'`{what or shown}`' + SWEEP_REASON)
+
+    named_new = ('-b', '-B', '-c', '-C') if sub in ('checkout', 'switch') else ()   # git checkout -b "$NAME"
+    built = next((a for j, a in enumerate(rest) if '$' in expand(a, base) and
+                  not (j and rest[j - 1] in named_new)), None) if sub in GIT_SWEEPERS else None
+    if built:   # a . or --hard could hide in it
+        opaque(ctx, f'git {sub} {re.sub(chr(6), "", built)[:40]}, a word built when it runs')
 
     if sub == 'reset' and any(lopt(a, '--hard') for a in rest):
         return sweep()
@@ -1242,6 +1386,8 @@ def git(args, ctx, depth=0):
         if verb not in ('list', 'show'):
             return sweep()
     if sub == 'clean':
+        if any(lopt(a, '--dry-run') or re.fullmatch(r'-[a-zA-Z]*n[a-zA-Z]*', a) for a in rest):
+            return
         return sweep()
     flag = lambda long, letter: any(lopt(a, long) or (short(a) and letter in a) for a in rest)
     if sub == 'checkout-index' and flag('--force', 'f'):
@@ -1254,6 +1400,8 @@ def git(args, ctx, depth=0):
     if sub == 'worktree' and next((a for a in rest if not a.startswith('-')), None) == 'add':
         ctx.deny.append('`git worktree add`: this harness uses no worktrees, so it is refused at every level. Work in '
                         'the one copy and stage named paths only. The user can run it themselves if they want it.')
+        return
+    if sub in ('add', 'push') and any(a in ('-n', '--dry-run') for a in (rest[:rest.index('--')] if '--' in rest else rest)):
         return
     if sub == 'add':
         paths, ended, force = [], False, False
@@ -1289,6 +1437,8 @@ def git(args, ctx, depth=0):
                 opaque(ctx, f'git commit {a.split("=", 1)[0]}, a pathspec read from a file')
                 j += 1 if '=' in a else 2
                 continue
+            if (short(a) and a[1] == '$') or (a.startswith('--') and '$' in a.split('=', 1)[0]):
+                opaque(ctx, 'git commit with an option built when it runs')
             if a.startswith('--'):
                 j += 2 if a in valued_long else 1
                 continue
@@ -1331,10 +1481,10 @@ def git(args, ctx, depth=0):
                 continue
             adr_target(p, ctx, tree=not (sub == 'mv' and k == len(named) - 1), base=base if rooted else None)
     if sub in GIT_OUTWARD:
-        ctx.surface.append(f'git {sub}')
+        real(ctx, f'git {sub}')
     verb = next((a for a in rest if a in GIT_OUTWARD_VERBS.get(sub, ())), None)   # any word: options take values
     if verb:
-        ctx.surface.append(f'git {sub} {verb}')
+        real(ctx, f'git {sub} {verb}')
 
 
 # ---- other tools
@@ -1363,21 +1513,23 @@ def cloud(name, args, ctx):
         if args[:1] in (['--help'], ['-h'], ['--version'], ['-v']):
             return
         if not words or words[0].lower() not in VERCEL_LOCAL:
-            ctx.surface.append('vercel ' + (words[0] if words else 'deploy'))
+            real(ctx, 'vercel ' + (words[0] if words else 'deploy'))
         elif words[0].lower() in VERCEL_GROUPS and len(words) > 1 and words[1].lower() not in VERCEL_READ:
-            ctx.surface.append(f'vercel {words[0]} {words[1]}')
+            real(ctx, f'vercel {words[0]} {words[1]}')
         return
     marked = verb_words(args, 4, marked=True)
     words = [w for w, _ in marked]
     outward = lambda w: any(part in MUTATING or (part == 'run' and name in ('kubectl', 'fly', 'flyctl')) or
                             (name == 'aws' and part.startswith(AWS_PREFIXES)) for part in w.lower().split(':'))
+    if name == 'firebase' and words[:1] and words[0].startswith('emulators:'):
+        return
     first = next((k for k, (w, sure) in enumerate(marked) if sure), None)
     if first is not None and (words[first].lower() in CLOUD_LOCAL or (name == 'helm' and words[first] == 'repo')) \
             and not any(outward(w) for w in words[:first]):
         return   # a local group, with no outward verb among the option values before it
     for k, w in enumerate(words):
         if outward(w):
-            ctx.surface.append(f'{name} {" ".join(words[:k + 1])}')
+            real(ctx, f'{name} {" ".join(words[:k + 1])}')
             return
 
 
@@ -1400,11 +1552,11 @@ def gh(args, ctx):
     words = gh_words(args)
     words[:1] = [GH_GROUPS.get(w, w) for w in words[:1]]
     if len(words) >= 2 and words[1] in GH.get(words[0], ()):
-        ctx.surface.append(f'gh {words[0]} {words[1]}')
+        real(ctx, f'gh {words[0]} {words[1]}')
         return
     third = next((w for w in words[2:] if w in GH_THIRD.get(tuple(words[:2]), ())), None)   # past -c x and the like
     if third:
-        ctx.surface.append(f'gh {words[0]} {words[1]} {third}')
+        real(ctx, f'gh {words[0]} {words[1]} {third}')
         return
     if words[:1] == ['api']:
         gh_api(args[args.index('api') + 1:], ctx)
@@ -1454,12 +1606,12 @@ def gh_api(args, ctx):
         if not query or given_input or any('=' in v and v.split('=', 1)[1].startswith('@') for v in values) or \
                 any('$' in v for v in values) or any('mutation' in a.lower() for a in args) or \
                 (method and method.upper() != 'POST' and method.upper() != 'GET'):
-            ctx.surface.append('gh api graphql')
+            real(ctx, 'gh api graphql')
         return
     if method is None and (values or given_input):
         method = 'POST'
     if method and method.upper() not in ('GET', 'HEAD'):
-        ctx.surface.append(f'gh api {method.upper()}')
+        real(ctx, f'gh api {method.upper()}')
 
 
 def mcp(tool):
@@ -1484,17 +1636,24 @@ def invariant_adr(full):
     return bool(INVARIANT.search(head))
 
 
-def adr_under(folder):
-    """Whether an invariant ADR sits anywhere in a folder (git's own .git folder aside): True, False, or None when the
+def adr_under(folder, patterns=()):
+    """Whether an invariant ADR sits anywhere in a folder (VENDORED folders aside), with a file or folder name on its way
+    that matches a pattern when there are any: True, False, or None when the
     look reached TREE_DIRS folders or could not read one, which surfaces."""
+    def named(path):
+        parts = os.path.join(os.path.basename(folder), os.path.relpath(path, folder)).lower().split(os.sep)
+        return not patterns or any(fnmatch.fnmatchcase(part, p) for part in parts for p in patterns)
+    if os.path.basename(folder) in VENDORED:
+        return False
     seen, failed = 0, []
     for d, dirs, names in os.walk(folder, onerror=failed.append):
         seen += 1
         if seen > TREE_DIRS:
             return None
-        if 'decisions' in d.lower() and any(invariant_adr(os.path.join(d, n)) for n in names):
+        if 'decisions' in d.lower() and any(
+                invariant_adr(os.path.join(d, n)) and named(os.path.join(d, n)) for n in names):
             return True
-        dirs[:] = [x for x in dirs if x != '.git']
+        dirs[:] = [x for x in dirs if x not in VENDORED]
     return None if failed else False
 
 
@@ -1504,17 +1663,22 @@ def adr_target(path, ctx, tree=False, base=None):
         return
     if '\x00' in path:
         raise Unreadable('a path holds a NUL byte')
+    numbered = re.search(r'(?:^|/)\d{3,4}(?:-[^/]*)?\.md$', path)   # named like an ADR
+    numbered = numbered or (tree and re.search(r'(?:^|/)docs/?$', path))   # or the folder that holds them
     if ctx.lost and not base and not os.path.isabs(os.path.expanduser(expand(path, ctx.cwd))):
-        ctx.deny.append(f'A write to {path[:80]} after a cd to a folder the hook could not tell might reach an invariant '
-                        'ADR, so it is refused. cd to a plain path, or use an absolute path, and try again.')
+        if ctx.adr or numbered:
+            ctx.deny.append(f'A write to {path[:80]} after a cd to a folder the hook could not tell might reach an '
+                            'invariant ADR, so it is refused. cd to a plain path, or use an absolute path, and run this '
+                            'as its own command.')
         return
     base = base or ctx.cwd
     path = os.path.join(base, os.path.expanduser(expand(path, ctx.cwd)))
     if '$' in path:
-        opaque(ctx, f'a write to {path[-60:]}, a path holding a variable that may reach an invariant ADR')
+        if ctx.adr or numbered or re.search(r'\$\{?(?:PWD|HOME)\b', path):
+            opaque(ctx, f'a write to {path[-60:]}, a path holding a variable that may reach an invariant ADR')
         return
     try:
-        spelled = braces(path)
+        spelled = [unmark(p) for p in brace_words(path)]
     except Unreadable:
         opaque(ctx, f'the brace expansion in {path[-60:]}, a path checked for an ADR')
         return
@@ -1522,47 +1686,12 @@ def adr_target(path, ctx, tree=False, base=None):
         full = os.path.realpath(p)
         found = invariant_adr(full) or (adr_under(full) if tree and os.path.isdir(full) else False)
         if found:
-            ctx.surface.append(f'a change to the invariant ADR {os.path.basename(full)}')
+            real(ctx, f'a change to the invariant ADR {os.path.basename(full)}')
             return
         if found is None:
             opaque(ctx, f'a delete of {path[-60:]}, a folder too big to search for an invariant ADR')
             return
 
-
-def braces(word, limit=256):
-    """The words a shell brace expansion {a,b} makes of a word. A {1..3} range, or more than limit words, raises
-    Unreadable."""
-    if len(word) > 4096 and '{' in word:
-        raise Unreadable('a word too long to brace expand')
-    for i, c in enumerate(word):
-        if c != '{':
-            continue
-        depth, parts, start = 0, [], i + 1
-        for j in range(i, len(word)):
-            if word[j] == '{':
-                depth += 1
-            elif word[j] == '}':
-                depth -= 1
-                if depth == 0:
-                    parts.append(word[start:j])
-                    break
-            elif word[j] == ',' and depth == 1:
-                parts.append(word[start:j])
-                start = j + 1
-        else:
-            return [word]   # no closing brace: a literal {
-        if len(parts) == 1:
-            if '..' in parts[0]:
-                raise Unreadable('a {x..y} range')
-            continue   # {x} with no comma is literal
-        out = []
-        for part in parts:
-            for tail in braces(part + word[j + 1:], limit):   # the tail's own braces expand in the recursion
-                out.append(word[:i] + tail)
-                if len(out) > limit:
-                    raise Unreadable('too many words')
-        return out
-    return [word]
 
 
 # ---- secrets
@@ -1603,6 +1732,7 @@ def read_paths(cwd, globals_, path, git_env=None, ignored=False):
     path = os.path.expanduser(expand(path, cwd))
     if '$' in path:
         raise Unreadable(f'the path {path[:80]} holds a variable')
+    path = unmark(path)
     listed = git_run(cwd, globals_, ['ls-files', '-z', '--full-name', '--cached', '--others',
                                      *([] if ignored else ['--exclude-standard']), '--', path], git_env)
     rels = list(dict.fromkeys(r for r in listed.split('\0') if r))
@@ -1646,15 +1776,23 @@ def scan_commits(ctx):
             # --no-relative: diff.relative would drop staged files outside the cwd from the scan
             diff = git_run(cwd, globals_, ['diff', '--cached', '--text', '--no-color', '--no-ext-diff', '--no-textconv',
                                            '--no-relative', '--no-renames', '-U0'], env)
-            text = added_lines(diff)
-            named = [(cwd, globals_, p, False) for p in paths] + ctx.added
-            text += '\n' + '\n'.join(read_paths(c, g, p, env, f) for c, g, p, f in named)
+            text = added_lines(diff) + '\n' + ctx.text   # the message, and any file text typed in the command
+            for c, g, p, f in [(cwd, globals_, p, False) for p in paths] + ctx.added:
+                full = c
+                for j, option in enumerate(g):
+                    full = full_path(g[j + 1], ctx, full) if option == '-C' else full
+                full = full_path(p, ctx, full)
+                if any(w == full or w.startswith(full + os.sep) for w in ctx.written):
+                    raise Unreadable(f'an earlier step of the same command writes {p[:80]}')
+                if full not in ctx.literal or os.path.exists(full):
+                    text += '\n' + read_paths(c, g, p, env, f)
         except TooBig as e:
             opaque(ctx, f'a commit too big to scan for secrets ({str(e)[:120]})')
             continue
         except (Unreadable, OSError) as e:
             ctx.deny.append(f'`git commit`: could not read what it would commit ({str(e)[:200]}), so it is refused. '
-                            'Fix that and try again, or the user can run it themselves.')
+                            'Run the commit as its own command, once the files it names are there, with their paths '
+                            'written out.')
             continue
         hits = secret_hits(text)
         if hits:
@@ -1680,7 +1818,7 @@ def analyse(hook):
     cwd = hook.get('cwd') or os.getcwd()
     if not isinstance(cwd, str):
         raise Unreadable('cwd is not a string')
-    ctx = Ctx(cwd)
+    ctx = Ctx(cwd, str(args.get('command') if tool == 'Bash' else args))
     if tool == 'Bash':
         command = args.get('command')
         if command is None:
@@ -1692,9 +1830,9 @@ def analyse(hook):
             scan_commits(ctx)
     elif tool in EDITS:
         path = args.get('notebook_path') if tool == 'NotebookEdit' else args.get('file_path')
-        adr_target(path, ctx)
+        adr_target(mark(path) if isinstance(path, str) else path, ctx)
     elif tool.startswith('mcp__') and mcp(tool):
-        ctx.surface.append(f'the outward tool {tool}')
+        real(ctx, f'the outward tool {tool}')
     return ctx
 
 
@@ -1706,10 +1844,13 @@ def check(hook):
     if ctx.deny:
         return 'deny', ' '.join(dict.fromkeys(ctx.deny))
     if ctx.surface:
-        effects = ', '.join(dict.fromkeys(ctx.surface))
-        if level_blocks(hook):
-            return 'deny', f'Always surface effect ({effects}).' + WAITS + ctx.hint
-        return 'ask', f'Always surface effect ({effects}): it needs the user\'s yes.' + ctx.hint
+        effects, blocked = ', '.join(unmark(e) for e in dict.fromkeys(ctx.surface)), level_blocks(hook)
+        if set(ctx.surface) <= ctx.unread:
+            return ('deny', f'This did not run, because the hook could not read it ({effects}).' + CARRY_ON) if blocked \
+                else ('ask', f'The hook could not read this ({effects}), so it needs the user\'s yes.' + CARRY_ON)
+        if blocked:
+            return 'deny', f'Always surface effect ({effects}).' + WAITS
+        return 'ask', f'Always surface effect ({effects}): it needs the user\'s yes.'
     return None
 
 
@@ -1718,7 +1859,7 @@ def main():
         hook = json.loads(sys.stdin.read())
         got = check(hook)
     except Exception as e:   # fail closed: the call is refused when it cannot be read
-        print(f'invariants hook: could not check this call ({type(e).__name__}: {str(e)[:200]}), so it is refused.',
+        print(f'invariants hook: could not check this call ({type(e).__name__}: {str(e)[:200]}), so it is refused.' + CARRY_ON,
               file=sys.stderr)
         sys.exit(2)
     if got:
