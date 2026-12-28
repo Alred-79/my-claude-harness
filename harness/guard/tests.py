@@ -3898,7 +3898,7 @@ class Save(ProjectCase):
         items = ('1. Use Postgres for storage. Why: many users. Replaces: Use SQLite for storage. Why: one user.\n'
                  '2. Mobile app back on. Replaces: Not doing a mobile app: no demand\n3. R2. WHEN three fail, THEN lock. Replaces: R2. WHEN five fail, THEN lock.')
         self.assertEqual(self.ready(items), '\n'.join([
-            *items.split('\n'), '', 'Recorded decisions this save takes out, rewords or retags (answer keep <n> to keep one):',
+            *items.split('\n'), '', 'Recorded decisions this save takes out, rewords, retags or moves (answer keep <n> to keep one):',
             '4. docs/PROJECT.md: Use SQLite for storage. Why: one user. (2026-12-01)',
             '5. docs/PROJECT.md: Not doing a mobile app: no demand. (2026-12-01)',
             '6. docs/specs/login.md: R2. WHEN five fail, THEN lock.']))
@@ -3910,7 +3910,7 @@ class Save(ProjectCase):
         self.put('docs/specs/login.md', built)  # the orchestrator's correction and check result
         self.draft('docs/STATE.md', 'docs/specs/login.md')
         self.assertEqual(self.lines[1:], ['clean\tdocs/STATE.md', 'uncommitted\tdocs/specs/login.md'])
-        self.assertEqual(self.ready('1. Done: login. Replaces: R2. WHEN five fail, THEN lock.'), '1. Done: login. Replaces: R2. WHEN five fail, THEN lock.\n\nRecorded decisions this save takes out, rewords or retags (answer keep <n> to keep one):\n'
+        self.assertEqual(self.ready('1. Done: login. Replaces: R2. WHEN five fail, THEN lock.'), '1. Done: login. Replaces: R2. WHEN five fail, THEN lock.\n\nRecorded decisions this save takes out, rewords, retags or moves (answer keep <n> to keep one):\n'
                                                       '2. docs/specs/login.md: R2. WHEN five fail, THEN lock.')
         self.assertIn('Saved: Save (', self.apply())
         self.assertEqual(self.git('show', 'HEAD:docs/specs/login.md'), built)
@@ -3923,7 +3923,7 @@ class Save(ProjectCase):
         line = '- Use SQLite for storage. Why: one user. (2026-12-01)'
         self.edit(at, 'docs/PROJECT.md', lambda t: t.replace(line + '\n', ''))
         self.edit(at, 'docs/specs/login.md', lambda t: t + f'\n## Decisions\n{line}\n')
-        self.assertEqual(self.ready('1. Moved'), '1. Moved')
+        self.assertEqual(self.ready('1. Moved'), f'1. Moved\n\n{project.RECORDED}\n2. docs/PROJECT.md: a recorded decision is moved out of its place (now in docs/specs/login.md, # Login / ## Decisions): {line[2:]}')
 
     def test_a_reversal_that_leaves_the_old_choice_elsewhere_is_refused_until_every_copy_is_changed(self):
         self.repo()
@@ -4553,7 +4553,7 @@ class Save(ProjectCase):
         at = self.draft('docs/notes/data.md')
         self.edit(at, 'docs/notes/data.md', '# Data\n')
         self.assertEqual(self.ready('1. Tidy. Replaces: Keep a year of logs. Why: audits.\n2. Replaces: Back up nightly to the second disk.'
-                                    '\n3. Replaces: Cards only. Why: fees.\n4. Replaces: Show a total.\n5. Replaces: R9: passed').split('Recorded decisions this save takes out, rewords or retags (answer keep <n> to keep one):')[1],
+                                    '\n3. Replaces: Cards only. Why: fees.\n4. Replaces: Show a total.\n5. Replaces: R9: passed').split('Recorded decisions this save takes out, rewords, retags or moves (answer keep <n> to keep one):')[1],
                          '\n6. docs/notes/data.md: Keep a year of logs. Why: audits. (you, 2026-12-01)'
                          '\n7. docs/notes/data.md: Back up nightly to the second disk. (agreed, 2026-12-01)'
                          '\n8. docs/notes/data.md: **Cards only.** Why: fees.'
@@ -4643,7 +4643,9 @@ class Save(ProjectCase):
         self.edit(at, 'docs/PROJECT.md', self.add('Use Kafka. Why: queues.'))
         self.edit(at, 'docs/STATE.md', lambda t: project.set_progress(t, '- specs/login.md: R1 building (2026-12-20 10:00)'))
         shown = self.ready('Decided\n1. Use Redis. Why: speed.\n2. Use Kafka. Why: queues. You said: "kafka"')
-        self.assertEqual(shown, 'Decided\n1. Use Redis. Why: speed.\n2. Use Kafka. Why: queues. You said: "kafka"')
+        moved = 'docs/PROJECT.md: a recorded decision is moved out of its place (now in docs/PROJECT.md, # Title / ## Choices): '  # their heading changes
+        self.assertEqual(shown, 'Decided\n1. Use Redis. Why: speed.\n2. Use Kafka. Why: queues. You said: "kafka"\n\n' + project.RECORDED
+                         + f'\n3. {moved}Use SQLite for storage. Why: one user. (2026-12-01)\n4. {moved}Not doing a mobile app: no demand. (2026-12-01)')
         log = self.read(f'docs/work/save-log/{os.path.basename(at)[len("save-"):]}.md')
         for line in ('## Choices', '## Plans', '- Use Redis. Why: the CEO insists.', '## Progress', 'We decided to sell to banks.',
                      '- Drop consumers. Why: money.', '## Progressive rollout', 'Ship to all.', '- Use Kafka. Why: queues.'):
@@ -10089,7 +10091,7 @@ class SaveCleanup(ProjectCase):
 class SaveShrink(ProjectCase):
     """docs/plans/save-shrink.md: the list shows the worker's items and then only the recorded decisions a save takes out,
     rewords or retags (D1, D3). The rest is silent and goes to a log in docs/work/save-log/ (D2, F1)."""
-    HEADING = 'Recorded decisions this save takes out, rewords or retags (answer keep <n> to keep one):'
+    HEADING = 'Recorded decisions this save takes out, rewords, retags or moves (answer keep <n> to keep one):'
 
     def shown_list(self, items, headline='Save'):
         return self.ready(items, headline).split('\n\nNote warnings', 1)[0]
@@ -10138,7 +10140,7 @@ class SaveShrink(ProjectCase):
             '5. docs/notes/data.md: Back up nightly. (agreed, 2026-12-20)',
             '6. docs/notes/data.md: Use tabs.']))  # D3: the assumed line goes silently; an untagged one in notes/ does not
 
-    def test_d2_a_tag_change_is_always_listed_and_a_date_change_is_not(self):
+    def test_d2_a_tag_or_date_change_is_always_listed(self):
         self.repo()
         self.notes()
         self.put('docs/PROJECT.md', self.add('Cache in memory. (assumed, 2026-12-01)')(self.read('docs/PROJECT.md')))
@@ -10153,8 +10155,9 @@ class SaveShrink(ProjectCase):
         self.assertEqual(self.shown_list('1. Replaces: Ship weekly'), '\n'.join([
             '1. Replaces: Ship weekly', '', self.HEADING,
             '2. docs/PROJECT.md: tag none to you: Use SQLite for storage. Why: one user. (2026-12-01)',
-            '3. docs/PROJECT.md: tag assumed to you: Cache in memory. (assumed, 2026-12-01)',
-            '4. docs/notes/data.md: tag you to assumed: Ship weekly. (you, 2026-12-01)']))
+            '3. docs/PROJECT.md: tag (2026-12-01) to (2026-12-05): Not doing a mobile app: no demand. (2026-12-01)',
+            '4. docs/PROJECT.md: tag assumed to you: Cache in memory. (assumed, 2026-12-01)',
+            '5. docs/notes/data.md: tag you to assumed: Ship weekly. (you, 2026-12-01)']))
 
     def test_d1_an_agreed_specs_requirement_reworded_is_listed_but_not_a_drafts(self):
         for status in ('Status: Agreed 2026-12-01', 'Status: Draft'):
@@ -10183,7 +10186,7 @@ class SaveShrink(ProjectCase):
                          'with 3 recorded decisions: R1. WHEN a password is wrong, THEN say so.; R2. WHEN five fail, THEN lock.; '
                          'R3. WHEN locked, THEN mail the user.')
 
-    def test_a_whole_file_whose_recorded_lines_moved_is_not_listed(self):
+    def test_a_whole_file_whose_recorded_lines_moved_lists_the_move(self):
         self.repo()
         self.notes()
         line = '- Export as CSV. Why: asked. (you, 2026-12-20)'
@@ -10192,7 +10195,7 @@ class SaveShrink(ProjectCase):
         at = self.draft('docs/PROJECT.md', 'docs/plans/export.md')
         self.edit(at, 'docs/plans/export.md', None)
         self.edit(at, 'docs/PROJECT.md', self.add(line[2:]))
-        self.assertEqual(self.shown_list('1. Done: export'), '1. Done: export')
+        self.assertEqual(self.shown_list('1. Done: export'), f'1. Done: export\n\n{self.HEADING}\n2. docs/plans/export.md: a recorded decision is moved out of its place (now in docs/PROJECT.md, # Title / ## Decisions): {line[2:]}')
 
     def test_a_long_recorded_line_is_cut_near_160_characters(self):
         self.repo()
@@ -10420,7 +10423,7 @@ class SaveShrink(ProjectCase):
         line = '- Use SQLite for storage. Why: one user. (2026-12-01)'
         at = self.save_of({}, {'docs/PROJECT.md': lambda t: t.replace(line + '\n', '- Storage: [notes](notes/storage.md)\n'),
                                'docs/notes/storage.md': f'# Storage\n\n{line}\n'})
-        self.assertEqual(self.shown_list('1. x'), '1. x')  # a move, and the pointer line is no decision
+        self.assertEqual(self.shown_list('1. x'), f'1. x\n\n{self.HEADING}\n2. docs/PROJECT.md: a recorded decision is moved out of its place (now in docs/notes/storage.md, # Storage): {line[2:]}')  # and the pointer line is no decision
         self.apply()
         at = self.draft('docs/notes/storage.md')
         self.edit(at, 'docs/notes/storage.md', '# Storage\n\n- Use Postgres.\n')
@@ -10439,11 +10442,12 @@ class SaveShrink(ProjectCase):
                      'Lint _(you, 2026-01-04)_', '~~Old idea~~ (you, 2026-01-04)', 'We will not use Postgres for jobs. (you, 2026-01-01)'):
             self.assertIn(f'takes out the recorded decision "{line}"', out)
 
-    def test_r1_punctuation_and_markup_around_a_tag_are_no_change(self):
+    def test_r1_punctuation_and_markup_around_a_tag_are_listed_and_need_no_item(self):
         self.save_of({'docs/PROJECT.md': self.add('Use Postgres (you, 2026-01-01)')},
                      {'docs/PROJECT.md': lambda t: t.replace('- Use Postgres (you, 2026-01-01)', '- **Use Postgres** (you, 2026-01-01).')
                       .replace('one user. (2026-12-01)', 'one user. (2026-12-01).')})
-        self.assertEqual(self.shown_list('1. x'), '1. x')
+        self.assertEqual(self.shown_list('1. x'), f'1. x\n\n{self.HEADING}\n2. docs/PROJECT.md: ** or a final period changed: Use SQLite for storage. Why: one user. (2026-12-01)\n'
+                         '3. docs/PROJECT.md: ** or a final period changed: Use Postgres (you, 2026-01-01)')
 
     def test_r1_a_whole_file_shows_up_to_three_of_its_recorded_lines(self):
         self.save_of({'docs/notes/a.md': '# A\n\n- One.\n- Two.\n- Three.\n- Four.\n- Five (assumed, 2026-01-01)\n'},
@@ -10669,7 +10673,7 @@ class SaveShrink(ProjectCase):
         self.root = os.path.realpath(tempfile.mkdtemp(dir=TMP))
         self.save_of({'docs/PROJECT.md': self.add(old)}, {'docs/PROJECT.md': lambda t: t.replace(old, new)})
         own = asked + 'Already approved: Use Postgres for storage. Why: scale. Replaces: Use SQLite for storage. Why: one user.'
-        self.assertEqual(self.shown_list(own), '\n'.join([own, '', self.HEADING, f'2. docs/PROJECT.md: tag you to none: {old}']))
+        self.assertEqual(self.shown_list(own), '\n'.join([own, '', self.HEADING, f'2. docs/PROJECT.md: {old}']))
 
     def test_z4b_an_inline_already_approved_line_states_only_its_own_text(self):
         line, needs = 'Use Redis for the cache. Why: speed. (you, 2026-12-24)', 'Needs your call\n1. Assumed: monorepo layout. Recommended: keep.\n'
