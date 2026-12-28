@@ -132,7 +132,12 @@ SURFACE_SCRIPTS = ['npm run deploy', 'npm run-script deploy', 'npm run deploy:pr
                    'npm -w deploy-pkg run build',
                    'pnpm --filter release-tools build', 'npm --prefix publish-site run build',
                    'npm run --silent lint -- deploy', 'npx tsx scripts/deploy.ts', 'npx hardhat run scripts/deploy.ts --network x',
-                   'sudo env A=1 npx release-it', 'pnpm --filter web add release-it']
+                   'sudo env A=1 npx release-it', 'pnpm --filter web add release-it',
+                   # an option that is not on the short list takes no value, and only a test file is data
+                   'npm run --silent deploy', 'pnpm --recursive publish', 'pnpm run --recursive release',
+                   'npx nx run-many --target deploy', 'npx turbo run --force deploy', 'npx prisma migrate --skip-seed reset',
+                   'npx prisma db push --force-reset=true', 'npm run build -- --channel release',
+                   'npx tsx scripts/deploy-all.ts', 'npm run x release.config.js', 'npm run lint -- --deploy=x']
 ALLOWED_SCRIPTS = ['npm run build', 'npm test', 'npm run dev', 'npm run lint', 'npm start', 'yarn build',
                    'pnpm test', 'bun run test', 'npm run', 'vitest run deploy.test.ts', 'npm install release-it', 'pnpm -r add release-it', 'yarn add x',
                    'yarn add release-it',
@@ -144,12 +149,13 @@ ALLOWED_SCRIPTS = ['npm run build', 'npm test', 'npm run dev', 'npm run lint', '
                    'npm run dev -- --port 3000', 'npm run lint -- --fix',
                    'npm install semantic-release', 'npm i -D release-it', 'yarn add x-deploy', 'pnpm remove release-it',
                    'npm ci', 'npx vitest run', 'npm publish --dry-run',
-                   # after the script or tool name, an option's value and a file that is no deploy script are data
+                   # the value of --name, --mode, --env and the like and a test file are data
                    'npm test -- deploy.test.ts', 'npm run build -- --env release', 'pnpm test deploy.test.ts',
                    'bun test deploy.test.ts', 'yarn vitest run deploy.test.ts', 'npx prisma migrate dev --name deploy',
                    'npm run test -- deploy.test.ts', 'npm run build -- --mode release', 'npm run build -- --mode=release',
                    'npx prisma migrate dev --name reset', 'prisma migrate dev --name reset',
-                   'npm run --silent test -- deploy.test.ts', 'npx jest src/publish.spec.tsx']
+                   'npm run --silent test -- deploy.test.ts', 'npx jest src/publish.spec.tsx',
+                   'npx playwright test e2e/deploy.spec.ts:12', 'npx playwright test --grep deploy', 'npx wrangler dev --env=release']
 
 MCP_SURFACE = ['mcp__claude_ai_Gmail__send_email', 'mcp__slack__post_message', 'mcp__slack__slack_post_message',
                'mcp__github__create_pull_request', 'mcp__claude_ai_Google_Drive__trash_file',
@@ -164,7 +170,17 @@ MCP_SURFACE = ['mcp__claude_ai_Gmail__send_email', 'mcp__slack__post_message', '
                'mcp__claude_ai_Google_Calendar__update_event', 'mcp__github__issue_write', 'mcp__github__update_issue',
                'mcp__notion__notion-update-page', 'mcp__shop__purchase', 'mcp__linear__save_issue', 'mcp__x__editPost',
                'mcp__supabase__execute_sql', 'mcp__gmail__mark_as_read', 'mcp__claude_ai_Gmail__send_draft',
-               'mcp__claude-in-chrome__upload_image']
+               'mcp__claude-in-chrome__upload_image',
+               # a draft that is no mail draft
+               'mcp__github__create_draft_pull_request', 'mcp__github__create_draft_release', 'mcp__github__update_draft_release',
+               'mcp__claude_ai_Canva__create-brand-template-draft', 'mcp__claude_ai_Vercel__modify_team_firewall_config_draft',
+               'mcp__claude_ai_Gmail__delete_draft',
+               # resolve changes a thread; only a library lookup may use it
+               'mcp__github__resolve_review_thread', 'mcp__sentry__resolve_issue', 'mcp__linear__resolve_comment',
+               'mcp__claude_ai_Canva__resolve-shortlink',
+               # a read verb with an outward verb after it
+               'mcp__x__get_and_delete', 'mcp__x__read_then_post', 'mcp__slack__fetch_and_send_message', 'mcp__x__check_and_merge',
+               'mcp__x__find_remove_user', 'mcp__claude_ai_Vercel__get_or_create_drive', 'mcp__x__listAndPublish']
 MCP_ALLOWED = ['mcp__claude-artifacts__create_artifact', 'mcp__claude-artifacts__publish',
                'mcp__claude-artifacts__update_artifact', 'mcp__claude_ai_Gmail__create_draft',
                'mcp__github__get_issue', 'mcp__plugin_playwright_playwright__browser_click', 'mcp__posthog__query_run',
@@ -180,11 +196,19 @@ MCP_ALLOWED = ['mcp__claude-artifacts__create_artifact', 'mcp__claude-artifacts_
                'mcp__Claude_Browser__computer', 'mcp__Claude_in_Chrome__javascript_tool', 'mcp__open-websearch__search',
                'mcp__open-websearch__fetchWebContent', 'mcp__ccd_session__mark_chapter', 'mcp__ccd_session__spawn_task',
                'mcp__claude-vscode__getOpenEditors', 'mcp__claude-vscode__suggestSession', 'mcp__easel__chart',
-               'mcp__claude_ai_Canva__resolve-shortlink', 'mcp__claude_ai_Canva__read-design',
+               'mcp__claude_ai_Canva__read-design', 'mcp__docs__resolve-library-id',
                'mcp__claude_ai_Gmail__download_gmail_attachment', 'mcp__claude_ai_Gmail__update_draft',
                'mcp__claude_ai_Vercel__list_deployment_events', 'mcp__claude_ai_Vercel__web_fetch_vercel_url',
                'mcp__claude_ai_Vercel__wait_for_board_changes', 'mcp__notion__notion-get-comments', 'mcp__github__issue_read',
-               'mcp__posthog__feature-flag-get-all', 'mcp__claude_ai_Notion__authenticate']
+               'mcp__posthog__feature-flag-get-all', 'mcp__claude_ai_Notion__authenticate',
+               'mcp__claude_ai_Gmail__get_draft', 'mcp__claude_ai_Gmail__list_drafts', 'mcp__outlook__create_draft',
+               'mcp__google__create_email_draft',
+               # an outward word that is a plain noun
+               'mcp__slack__get_post', 'mcp__github__get_comment', 'mcp__github__get_pull_request_comments', 'mcp__x__list_post_replies',
+               'mcp__x__get_share_link', 'mcp__x__get_deploy_logs', 'mcp__x__check_merge_status', 'mcp__x__get_upload_url',
+               'mcp__claude_ai_Vercel__get_deployment', 'mcp__claude_ai_Vercel__list_promote_aliases',
+               'mcp__claude-artifacts__describe_capabilities',
+               'mcp__claude-artifacts__get_artifact', 'mcp__claude-artifacts__list_artifacts', 'mcp__claude-artifacts__db_write']
 
 
 class Commands(unittest.TestCase):
@@ -724,17 +748,27 @@ class Structural(unittest.TestCase):
         for command in ('gh api graphql -f query=x', 'gh api -H accept:x repos/o/r', 'gh api --paginate repos/o/r'):
             self.assertEqual(decide(payload(command=command)), (None, ''), command)
 
+    def test_a_gh_api_endpoint_that_starts_with_a_variable_is_not_read(self):
+        for command in ('gh api $EP', 'gh api "$EP"', 'gh api "$EP/pulls"', 'gh api --paginate ${EP}', 'gh api $(cat ep)',
+                        'gh api -q .x "/$EP"'):
+            with self.subTest(command):
+                surfaces(self, command, 'gh api')
+        allows(self, 'gh api repos/$O/$R/pulls', 'gh api "/repos/$O/$R/issues?per_page=5"', 'gh api "users/$U"',
+               'gh api repos/o/r/pulls -q "$Q"', 'gh api "repos/$(basename "$PWD")/x"')
+
 
 class Mcp(unittest.TestCase):
     def test_outward_mcp_tools_ask_or_are_refused(self):
         for tool in MCP_SURFACE:
-            self.assertEqual(decide(payload(tool=tool))[0], 'ask', tool)
-            self.assertEqual(decide(payload(tool=tool, sid='s-off'))[0], 'deny', tool)
+            with self.subTest(tool):
+                self.assertEqual(decide(payload(tool=tool))[0], 'ask', tool)
+                self.assertEqual(decide(payload(tool=tool, sid='s-off'))[0], 'deny', tool)
 
     def test_other_mcp_tools_pass(self):
         for tool in MCP_ALLOWED:
-            for sid in ('s-on', 's-off'):
-                self.assertEqual(decide(payload(tool=tool, sid=sid)), (None, ''), tool)
+            for sid, unattended in (('s-on', ''), ('s-off', ''), ('s-on', '1')):
+                with self.subTest(tool), unittest.mock.patch.dict(os.environ, CLAUDE_UNATTENDED=unattended):
+                    self.assertEqual(decide(payload(tool=tool, sid=sid)), (None, ''), tool)
 
 
 def make_repo(test):
@@ -1433,6 +1467,11 @@ EVERYDAY = [
     # package runners, dev servers, loops and pipes
     'npx playwright test', 'npx playwright install', 'npx vitest run', 'yarn jest', 'pnpm exec tsc --noEmit',
     'npx eslint .', 'npx create-next-app x', 'npx vercel --version', 'pnpm test', 'npm run build && npm test',
+    'npx playwright test --project chromium', 'npx playwright test --ui', 'npx playwright test e2e/login.spec.ts --headed',
+    'npx playwright show-report', 'npx playwright codegen localhost:3000', 'npx playwright screenshot localhost:3000 /tmp/a.png',
+    'npx playwright install --with-deps chromium', 'npm run dev > /tmp/dev.log 2>&1 & sleep 3; npx playwright test',
+    'npx vitest run --reporter verbose', 'npm run build -- --base /app', 'npx ctx7 docs /vercel/next.js "app router"',
+    'curl -s "https://context7.com/api/v1/search?query=react"', 'npm docs react', 'npm view react version',
     'npx cowsay hi', 'nohup npm run dev > /tmp/dev.log 2>&1 &', 'pkill -f "next dev"', 'lsof -ti:3000 | xargs kill -9',
     'for i in $(seq 1 30); do curl -sf localhost:3000 && break; sleep 1; done', 'rm -rf node_modules && npm ci',
     'find . -type d -name __pycache__ -exec rm -rf {} +', 'find . -name __pycache__ | xargs rm -rf',
@@ -1685,7 +1724,10 @@ CLOUD_CHANGES = [
     'gcloud compute instances reset vm', 'gcloud compute disks resize d --size 10', 'gcloud functions call f',
     'gcloud run services update-traffic s --to-latest', 'gcloud sql backups restore b', 'gcloud run jobs execute j',
     'az vm deallocate -n v', 'az storage account keys renew -n x', 'az role assignment create --role r',
-    'az functionapp keys regenerate -n x', 'az vm run-command invoke -n v', 'az webapp up -n x']
+    'az functionapp keys regenerate -n x', 'az vm run-command invoke -n v', 'az webapp up -n x',
+    # AWS Config is a service, not this machine's settings
+    'aws config put-config-rule --config-rule file://r', 'aws config delete-config-rule --config-rule-name r',
+    'aws configservice put-config-rule --config-rule file://r', 'aws auth create-x']
 CLOUD_READS = [
     'aws s3 ls', 'aws s3 ls s3://b --recursive', 'aws --no-cli-pager s3 ls s3://b', 'aws sts get-caller-identity',
     'aws sts get-caller-identity --profile deploy', 'aws ec2 describe-instances --region r', 'aws logs tail /aws/lambda/f --follow',
@@ -1695,6 +1737,7 @@ CLOUD_READS = [
     'aws s3api list-buckets', 'aws s3 presign s3://b/k', 'aws cloudformation wait stack-create-complete --stack-name s',
     'aws cloudformation validate-template --template-body file://t', 'aws configure list', 'aws sso login', 'aws help',
     'aws ec2 help', 'aws --version', 'aws ecr get-login-password | docker login -u AWS --password-stdin x',
+    'aws configure', 'aws configure set region us-east-1', 'aws sso logout', 'aws logout', 'aws configservice describe-config-rules',
     'aws eks update-kubeconfig --name c', 'aws lambda list-functions', 'aws cloudtrail lookup-events', 'aws s3 help',
     'gcloud config list', 'gcloud config set project p', 'gcloud auth login', 'gcloud projects list', 'gcloud info',
     'gcloud run services list', 'gcloud run services describe update-svc', 'gcloud logging read "severity>=ERROR"',
@@ -1785,7 +1828,7 @@ class Install(unittest.TestCase):
                                env=env, capture_output=True, text=True, timeout=180)
             self.assertEqual(r.returncode, 0, r.stderr)
         install('--skip-plugins')
-        for name in ('invariants.py', 'tests.py', 'test_invariants.py', 'test_record.py'):   # tests.py loads the last two
+        for name in ('invariants.py', 'tests.py', 'test_invariants.py', 'test_record.py', 'test_chatend.py'):   # tests.py loads the last three
             self.assertTrue(os.path.exists(os.path.join(cfg, 'harness', 'guard', name)), name)
         with open(os.path.join(cfg, 'settings.json')) as f:
             pre = json.load(f)['hooks']['PreToolUse']

@@ -27,10 +27,11 @@ writes to a path that still holds a $.
 Known limits. A command built only from variables passes. Text given to a shell through bash -c, env -S, watch, trap or a
 here-string is read less strictly than eval: a variable that starts it is not refused. A command name built from braces or
 a glob inside a compound command is not read. A HOME or PWD set again in the same command is read as the real one. Script
-files are not read: a package runner command is guarded when a word that can name what runs (naming_words) holds deploy,
-publish or release or when such words hold a whole FORCED entry, a make target by the same words, a shell script by its
-name and a Python or Node one only when it is named exactly deploy, publish or release. So a deploy inside a script with
-another name passes, and so does a verb right after a --flag that takes no value (npx nx run-many --target deploy too).
+files are not read: a package runner command is guarded when any word holds deploy, publish or release or when its words
+hold a whole FORCED entry, save the value of a DATA_OPTIONS option and a test file (deploy.test.ts). A make target is
+judged by the same three words, a shell script by its name and a Python or Node one only when it is named exactly deploy,
+publish or release. So a deploy inside a script with another name passes, and npx eslint src/deploy.ts is refused.
+PowerShell is read with Unix shell rules.
 MCP tools are judged by name: a server's tool that starts with a read verb and still changes something passes. So do
 shell, git and gh aliases and git config set elsewhere, a deploy tool not listed here, SQL from a file or a pipe, gcloud
 and az verbs not listed, a command run in a container (docker compose exec), curl and wget, git apply or
@@ -53,7 +54,6 @@ INTERPRETERS = re.compile(r'(?:python[\d.]*|pypy[\d.]*|node|nodejs|perl|ruby|php
 PIPE_INTO = re.compile(r'(?:^|[^|])\|&?\(*$|>\(+$')   # an operator that feeds the next command
 RUNNERS = {'npx', 'bunx', 'pnpx'}
 RUNNER_VERBS = {'dlx', 'exec', 'x'}
-RUN_WORDS = {*RUNNER_VERBS, 'run', 'run-script'}   # the script or tool is named after them
 RUNNER_VALUED = {'-p', '--package', '-w', '--workspace', '--prefix', '--cache', '--registry', '--userconfig', '-C', '--dir',
                  '--filter', '-F'}
 RUNNER_BIN = {'firebase-tools': 'firebase', 'netlify-cli': 'netlify', 'aws-cdk': 'cdk', '@railway/cli': 'railway',
@@ -136,6 +136,7 @@ CLOUD = {'vercel', 'netlify', 'fly', 'flyctl', 'firebase', 'wrangler', 'railway'
          'cdk', 'kubectl', 'helm', 'aws', 'gcloud', 'az', 'doctl', 'sam', 'serverless', 'sls', 'eb'}
 CLOUD_LOCAL = {'config', 'configure', 'auth', 'login', 'logout', 'help', 'version', 'components', 'completion',
                'extension', 'plugins', 'plugin', 'emulators', 'dev'}
+AWS_LOCAL = {'configure', 'login', 'logout', 'help', 'sso'}   # aws config is the AWS Config service
 # An aws verb that only reads, or only sets up this machine. Any other surfaces.
 AWS_READ = re.compile(r'(?:batch-)?(?:get|describe|list|check)-|(?:head|lookup|search|query|scan|filter|tail|wait|validate|'
                       r'estimate|simulate|preview|select|decode|download)(?:-|$)|(?:ls|presign|help|login|start-query|'
@@ -161,7 +162,8 @@ BARE_PUBLISHERS = {'gh-pages', 'semantic-release', 'np'}   # they publish with n
 # A word that says something ships. Only the word is matched: no script or file is read.
 SHIPS = re.compile(r'deploy|publish|release', re.I)
 SHIP_FILE = re.compile(r'(?:.*/)?(?:deploy|publish|release)\.\w+$', re.I | re.S)   # a script file with exactly that name
-FILE = re.compile(r'.*\.[a-z]\w{0,4}$', re.I | re.S)
+TEST_FILE = re.compile(r'\.(?:test|spec)\.\w+(?::\d+)*$', re.I)   # deploy.test.ts, deploy.spec.ts:12
+DATA_OPTIONS = {'--name', '--mode', '--env', '--grep', '--testNamePattern'}   # the word after one names no script or tool
 MAKES = {'make', 'gmake', 'just', 'rake'}
 DROPS = re.compile(r'\bdrop\s+(?:database|schema)\b', re.I)
 # Forced database and push commands: the tool and the words that together are guarded, wherever they sit.
@@ -200,10 +202,15 @@ MCP_PRIVATE = ('claude_docs', 'claude_in_chrome', 'computer_use', 'context7', 'c
                'visualize', 'easel', 'mcp_registry', 'scheduled_tasks', 'filesystem', 'memory', 'thinking')
 # On any other server a tool surfaces unless its name says it reads.
 MCP_READ = {'get', 'list', 'search', 'read', 'query', 'view', 'describe', 'check', 'count', 'find', 'fetch', 'download',
-            'resolve', 'suggest', 'aggregate', 'filter', 'lookup', 'wait', 'guide', 'help', 'explain', 'explore', 'inspect',
+            'suggest', 'aggregate', 'filter', 'lookup', 'wait', 'guide', 'help', 'explain', 'explore', 'inspect',
             'ask', 'screenshot', 'whoami', 'authenticate', 'authentication'}
 MCP_CHANGES = MCP_OUTWARD | MUTATING | {'write', 'mark', 'move', 'rename', 'save', 'insert', 'upsert', 'execute', 'enable',
                                         'disable', 'cancel', 'archive', 'approve', 'respond', 'buy', 'purchase'}
+MCP_LOOKUPS = {'resolve-library-id'}   # docs lookups whose first word is no read verb
+MCP_MAIL = ('mail', 'outlook')   # a draft on one of these servers, or with email in its name, is a mail draft
+# After a read verb these are never a noun (get_and_delete). Others may be (get_comment), so they count only after a joiner.
+MCP_VERBS = {'send', 'publish', 'delete', 'remove', 'unshare', 'redeploy', 'destroy', 'purge', 'revoke', 'submit'}
+MCP_JOINERS = {'and', 'or', 'then'}
 ARTIFACT_OUTWARD = {'delete', 'remove', 'trash', 'share', 'unshare', 'send', 'post', 'comment'}
 WRITERS_ALL = {'tee', 'rm', 'unlink', 'truncate', 'mv', 'shred'}
 WRITERS_LAST = {'cp', 'ln', 'install', 'rsync'}
@@ -670,20 +677,14 @@ def runner(rest, ctx, depth):
 
 
 def naming_words(args):
-    """The words that can say what runs. The first plain word names the script or tool. After it, a value (--name x,
-    --name=x) and a file that is no deploy script (deploy.test.ts) are data."""
-    out, named, prev = [], False, ''
+    """The words that can say what runs: all but the value of a DATA_OPTIONS option and a test file."""
+    out, prev = [], ''
     for a in args:
         a = unmark(a)
-        if a == '--':
-            named = named or any(not w.startswith('-') and w not in RUN_WORDS for w in out)
-        elif a.startswith('-'):
-            out.append(a.split('=', 1)[0] if named else a)
-        elif not named:
-            out.append(a)
-            named = a not in RUN_WORDS and (prev == '--' or not prev.startswith('-'))
-        elif not (prev.startswith('--') and prev != '--' and '=' not in prev) and \
-                (SHIP_FILE.match(a) or not FILE.match(a)):
+        key = a.split('=', 1)[0]
+        if key in DATA_OPTIONS:
+            out.append(key)
+        elif prev not in DATA_OPTIONS and not TEST_FILE.search(a):
             out.append(a)
         prev = a
     return out
@@ -698,7 +699,7 @@ def ship_words(name, args, ctx):
 
 
 def forced(words, ctx):
-    words = {re.sub(r'(?<=.)@[^/]*$', '', w) for w in naming_words(words)}   # prisma@5 is prisma
+    words = {re.sub(r'(?<=.)@[^/]*$|(?<=.)=.*', '', w) for w in naming_words(words)}   # prisma@5 is prisma
     for entry in FORCED:
         if words.issuperset(entry):
             real(ctx, ' '.join(entry))
@@ -1594,7 +1595,7 @@ def cloud(name, args, ctx):
     if name == 'aws':   # aws <service> <verb>
         sure = [w.lower() for w, ok in verb_words([a for a in args if not a.startswith('--no-') and a != '--debug'], 2,
                                                   marked=True) if ok]
-        if len(sure) > 1 and sure[0] not in {*CLOUD_LOCAL, 'sso'} and not AWS_READ.match(sure[1]) and \
+        if len(sure) > 1 and sure[0] not in AWS_LOCAL and not AWS_READ.match(sure[1]) and \
                 not {'--dry-run', '--dryrun'} & set(args):
             real(ctx, f'aws {sure[0]} {sure[1]}')
         return
@@ -1687,6 +1688,8 @@ def gh_api(args, ctx):
         elif a != '--' and endpoint is None:
             endpoint = a
         j += 1
+    if endpoint and endpoint.lstrip('/').startswith('$'):   # repos/$O/$R is fine, a whole endpoint in a variable is not
+        opaque(ctx, f'gh api {endpoint[:40]}, an endpoint built when it runs')
     if endpoint == 'graphql':   # a read only when the query is on the command line and is no mutation
         query = [v.split('=', 1)[1] for v in values if v.startswith('query=')]
         if not query or given_input or any('=' in v and v.split('=', 1)[1].startswith('@') for v in values) or \
@@ -1710,12 +1713,17 @@ def mcp(tool):
         return bool(ARTIFACT_OUTWARD & set(words))
     if any(s in place for s in MCP_BROWSERS):
         return False
-    if MCP_OUTWARD.isdisjoint(words) and ('draft' in words or any(s in place for s in MCP_PRIVATE)):
+    mail_draft = 'draft' in words and (any(s in place for s in MCP_MAIL) or {'mail', 'email'} & set(words))
+    if MCP_OUTWARD.isdisjoint(words) and (mail_draft or any(s in place for s in MCP_PRIVATE)):
         return False
     if any(s in place for s in MCP_PRIVATE):
         return True
+    if '__'.join(parts[2:]) in MCP_LOOKUPS:
+        return False
     while words and words[0] in split(server):   # notion-get-comments, slack_list_channels
         words = words[1:]
+    if any(w in MCP_VERBS or (before in MCP_JOINERS and w in MCP_CHANGES) for before, w in zip(words, words[1:])):
+        return True
     # the verb comes first (get_deployment), or last with no changing word (feature-flag-get-all)
     return not (words[:1] and words[0] in MCP_READ or (MCP_READ & set(words) and MCP_CHANGES.isdisjoint(words)))
 

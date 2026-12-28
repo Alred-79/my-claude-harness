@@ -37,7 +37,7 @@ OLD_WINDOW = 400000  # what versions set that did not record it in the manifest
 # installed loop-me runs it), so no worker gets it either.
 MAIN_SKILLS = {'save', 'brainstorming', 'grilling'}
 GUARD_FILES = ['guard.py', 'burst.py', 'route.py', 'context.py', 'project.py', 'wrapup.py', 'autosave.py', 'usage.py', 'statusline.py', 'lock.py', 'pushguard.py', 'agentview.py', 'handoff.py', 'pause.py', 'handslevel.py', 'invariants.py', 'chatend.py', 'cq',
-               'tests.py', 'test_invariants.py', 'test_record.py', 'test_chatend.py']  # tests.py loads test_invariants and test_record
+               'tests.py', 'test_invariants.py', 'test_record.py', 'test_chatend.py']  # tests.py loads the last three
 RULE_FILES = ['shared.md', 'main.md', 'routing.md', 'subagent.md']
 # Left by earlier versions: one rules file, the main rules' old name, the orchestrator launcher,
 # the skill cards as one file.
