@@ -28,11 +28,18 @@ path checked for an ADR, a folder delete too big to search, any GIT_* assignment
 or commit, a launcher option it does not know, wrappers that run a string (watch, script, su, ssh, parallel and more),
 xargs feeding a shell or checked command, and a single word command string. It still reads them as best it can, so a
 sweep or secret inside is still refused.
-A $ outside single quotes ($PWD and $HOME aside) makes a command not simple when it holds a guarded word, a word the
-parser reads (git, gh, rm, writers, cloud tools), or a guarded word once quotes and $ expansions are taken out. A write
-path holding a variable surfaces. Any program or git verb outside a short read only list that names an invariant ADR
-(also after =, a comma, inside code or glued to an option) surfaces. git stage is git add, -c help.autocorrect and a
-wildcard in the git verb are not read, and send-pack, http-push, imap-send, p4 submit and svn dcommit surface.
+A $ outside single quotes (plain $PWD and $HOME aside, not $PWD[2] or $PWD:h) makes a command not simple when it holds
+a guarded word, a word the parser reads (git, gh, rm, writers, cloud tools), or a guarded word once quotes, $
+expansions and brace expansions are taken out. An unquoted {a,b} or {x..y} in a command holding a parsed word other
+than a path only writer (cp, mv, tee and the like, whose paths the ADR check expands) is not simple either. A brace
+expansion past 256 words or 4096 steps surfaces, and so does a gh, package or cloud tool verb holding a {. The gate
+runs on every command string the parser reads inside another (bash -c, env -S, eval, trap, a ! alias, $(...)). A
+write path holding a variable surfaces. Any program or git verb outside a short read only list that names an invariant
+ADR (the whole word, after =, a comma, inside code or glued to an option, a glob matched) surfaces, and so does an rsync
+source. git stage is git add, -c help.autocorrect and a wildcard or brace in the git verb are not read, and send-pack,
+http-push, imap-send, p4 submit, svn dcommit and subtree push surface. git rm and checkout-index -f over the whole tree
+are sweeps. git grep -O, rg --pre and --hostname-bin, and less -o, -O and --log-file are not read. The commit scan
+ignores diff.relative and renames and reads UTF-16 text.
 It matches strings: a script file, an alias or function it cannot see (shell aliases, git config aliases, gh aliases),
 git config set in an earlier call (help.autocorrect), a command built with no guarded or parsed word in its text, or a
 program that runs commands itself (python -c, make) gets past.
@@ -55,9 +62,11 @@ PREFILTER = re.compile(
 # Forms the hook does not read: a command with one of these words is read so it can be surfaced.
 OPAQUE_PRE = re.compile(
     r'(?<![\w-])(?:bash|sh|zsh|dash|ksh|fish|eval|source|npx|bunx|pnpx|pushd|popd|find|watch|script|su|runuser|ssh|'
-    r'xargs|parallel|flock|tmux|screen|declare|typeset|local|readonly|trap|nocorrect|repeat|sudo|doas|env)(?![\w-])|'
+    r'xargs|parallel|flock|tmux|screen|declare|typeset|local|readonly|trap|nocorrect|repeat|sudo|doas|env|rg|less)'
+    r'(?![\w-])|'
     r'(?<![\w-])cd\s+-|GIT_\w*=|(?<![\w-])git-\w|(?:^|[\s;&|(])=\w|'
     r'(?:^|[\s;&|(])\.(?=\s)', re.I)
+GLOB_PRE = re.compile(r'[*?[]')   # a glob may name an ADR with no word "decisions" in it
 INTERPRETERS = re.compile(r'(?:python[\d.]*|pypy[\d.]*|node|nodejs|perl|ruby|php|lua|osascript|tclsh|pwsh)$', re.I)
 INTERP_PRE = re.compile(r'(?<![\w-])(?:python[\d.]*|pypy[\d.]*|node|nodejs|perl|ruby|php|lua|osascript|tclsh|pwsh)'
                         r'(?![\w-])', re.I)
@@ -161,10 +170,11 @@ GH = {'pr': {'create', 'new', 'merge', 'comment', 'review', 'close', 'edit', 're
       'gist': {'create', 'new', 'delete', 'edit', 'rename'}, 'workflow': {'run', 'enable', 'disable'},
       'run': {'rerun', 'cancel', 'delete'}, 'ssh-key': {'add', 'delete'}, 'gpg-key': {'add', 'delete'},
       'secret': {'set', 'delete', 'remove'}, 'variable': {'set', 'delete', 'remove'}, 'label': {'create', 'edit', 'delete', 'clone'},
-      'cache': {'delete'}, 'codespace': {'create', 'delete', 'edit'},
+      'cache': {'delete'}, 'codespace': {'create', 'delete', 'edit', 'stop', 'rebuild'},
       'discussion': {'create', 'comment', 'close', 'delete', 'edit'}, 'ruleset': {'create', 'delete', 'edit'},
       'project': {'create', 'delete', 'edit', 'close', 'copy', 'link', 'item-add', 'item-create', 'item-edit',
-                  'item-delete', 'item-archive', 'field-create', 'field-delete'}}
+                  'item-delete', 'item-archive', 'field-create', 'field-delete', 'unlink', 'mark-template'}}
+GH_THIRD = {('codespace', 'ports'): {'visibility'}}   # gh codespace ports visibility 80:public makes a port public
 MCP_OUTWARD = {'send', 'post', 'publish', 'deploy', 'delete', 'remove', 'trash', 'share', 'unshare', 'comment', 'reply',
                'forward', 'merge', 'upload', 'invite', 'tweet', 'transfer', 'push', 'redeploy', 'rollback', 'promote',
                'destroy', 'purge', 'revoke', 'submit'}
@@ -185,13 +195,17 @@ GIT_READ_ONLY = {'status', 'log', 'diff', 'show', 'blame', 'annotate', 'grep', '
 ADR_WORD = re.compile(r'[^\s\'"=,:;()<>|&`]*decisions[^\s\'"=,:;()<>|&`]*', re.I)
 
 
-def names_adr(words, ctx):
-    """Surfaces a word that names an invariant ADR anywhere in it (after an =, a comma, inside code, or glued to a
-    short option)."""
+def names_adr(words, ctx, base=None):
+    """Surfaces a word that names an invariant ADR: the whole word, the text after its first = or a two character
+    short option, and any piece holding "decisions" (after an =, a comma, inside code). A glob is matched. base: the
+    folder git runs in, when it is known."""
     for w in words:
-        for found in ADR_WORD.findall(w):
-            for p in [found, *([found[2:]] if short(found) else [])]:
-                adr_target(p, ctx)
+        found = ADR_WORD.findall(w)
+        whole = [*([w] if not w.startswith('-') else []), *([w.split('=', 1)[1]] if '=' in w else []),
+                 *([w[2:]] if short(w) and len(w) > 2 else [])]
+        for p in dict.fromkeys([*whole, *found, *(f[2:] for f in found if short(f))]):
+            if p and (p in found or not (('$' in p or (ctx.lost and not base)) and not ADR_WORD.search(p))):
+                adr_target(p, ctx, base=base)
 INVARIANT = re.compile(r'^[\s*_>#-]*invariant[\s*_]*:[\s*_]*yes\b', re.I | re.M)
 
 
@@ -277,7 +291,8 @@ EXPANSION = r'\$(?:\{[^}]*\}|[A-Za-z_]\w*|[0-9@*#?$!-])'
 DEFAULT_WORD = re.compile(r'\$\{[#!]?\w*(?:\[[^]]*\])?:?[-=+?]([^}]*)\}')   # ${x:-word} stands for word when x is unset
 
 
-KNOWN_VARS = re.compile(r'\$(?:\{(?:PWD|HOME)\}|(?:PWD|HOME)(?![A-Za-z0-9_]))')   # the parser fills these in
+# The parser fills these in, only when a /, a quote, a space or the end follows (zsh reads $PWD[2] and $PWD:h).
+KNOWN_VARS = re.compile(r'\$(?:\{(?:PWD|HOME)\}|(?:PWD|HOME))(?=[/\'"\s]|$)')
 
 
 def unquoted_dollar(text):
@@ -307,22 +322,97 @@ def spellings(text):
     """The raw text, and the words it can stand for once quotes, backslashes and $ expansions are taken out (an
     expansion with a default value left as that value)."""
     unquote = lambda t: re.sub(r"\$'|[\'\"\\]", '', t)
-    return [text, unquote(text), unquote(re.sub(EXPANSION, '', text)),
-            unquote(re.sub(EXPANSION, '', DEFAULT_WORD.sub(r'\1', text)))]
+    out = [text, unquote(text), unquote(re.sub(EXPANSION, '', text)),
+           unquote(re.sub(EXPANSION, '', DEFAULT_WORD.sub(r'\1', text)))]
+    return out + [' '.join(w for word in out[1].split() for w in brace_words(word))] if '{' in text else out
+
+
+BRACE = re.compile(r'\{[^\s{}]*(?:,|\.\.)[^\s{}]*\}')
+RANGE = re.compile(r'(-?\d+|[A-Za-z])\.\.(-?\d+|[A-Za-z])(?:\.\.-?\d+)?')
+# Parsed words whose brace expansions are only paths, which the ADR check expands itself.
+BRACE_PATH_WORDS = {'tee', 'unlink', 'truncate', 'mv', 'shred', 'cp', 'ln', 'install', 'rsync', 'sed', 'perl', 'dd',
+                    'decisions'}
+
+
+def brace_words(word, limit=256, steps=4096):
+    """The words a shell brace expansion makes of a word, depth first. Past limit words or steps it raises Unreadable:
+    a cut short list could leave out the one spelling that builds a guarded word."""
+    todo, done = [word], []
+    while todo:
+        steps -= 1
+        if steps < 0 or len(done) > limit:
+            raise Unreadable('a brace expansion too big to read')
+        w = todo.pop(0)
+        m = re.search(r'\{([^{}]*)\}', w)
+        if not m:
+            done.append(w.replace('\x01', '{').replace('\x02', '}'))
+            continue
+        body, r = m.group(1), RANGE.fullmatch(m.group(1))
+        digits = r and r.group(1).lstrip('-').isdigit()
+        if ',' in body:
+            alts = body.split(',')
+        elif r and digits == r.group(2).lstrip('-').isdigit():
+            lo, hi = (int(r.group(1)), int(r.group(2))) if digits else (ord(r.group(1)), ord(r.group(2)))
+            step = 1 if hi >= lo else -1
+            if abs(hi - lo) >= limit:
+                raise Unreadable('a brace expansion too big to read')
+            alts = [str(x) if digits else chr(x) for x in range(lo, hi + step, step)]
+        else:   # {x}, or a form the shell leaves as it is
+            todo.insert(0, w[:m.start()] + '\x01' + body + '\x02' + w[m.end():])
+            continue
+        todo[:0] = [w[:m.start()] + alt + w[m.end():] for alt in alts]
+    return done or [word]
+
+
+QUOTED = re.compile(r"\\.|\$'(?:\\.|[^'\\])*'|'[^']*'|\"(?:\\.|[^\"\\])*\"", re.S)
+
+
+def unquoted_brace(text):
+    """Whether a brace expansion ({a,b} or {x..y}) stands outside quotes, so the shell expands it. Quotes and escapes
+    are masked in one left to right pass, and a quote in a comment opens nothing. A quote left unbalanced counts
+    every brace in the text."""
+    out, i, n = [], 0, len(text)
+    while i < n:
+        m = QUOTED.match(text, i)
+        if m:
+            out.append('Q' * len(m.group(0)))
+            i = m.end()
+            continue
+        c = text[i]
+        if c in '\'"':
+            return bool(BRACE.search(text))   # unbalanced
+        if c == '#' and (i == 0 or text[i - 1] in ' \t\n;&|()<>'):
+            end = text.find('\n', i)
+            end = n if end < 0 else end
+            out.append(text[i:end])   # a comment: left visible, its quotes open nothing
+            i = end
+            continue
+        out.append(c)
+        i += 1
+    return bool(BRACE.search(''.join(out)))
 
 
 def gate(text, ctx):
     """A guarded word in a command that is not one simple command, or a $ expansion in a command that holds a guarded
     word or one the parser reads: an always surface step."""
-    spelled = spellings(text)
+    try:
+        spelled = spellings(text)
+    except Unreadable as e:   # past the expansion cap: never a partial list
+        opaque(ctx, f'{e} ({text[:60]})')
+        ctx.hint = GATE_HINT
+        return
     m = next((m for t in spelled for m in [GUARDED.search(t)] if m), None)
     if m:
         word, why = next(g for g in m.groups() if g), not_simple(text)
     else:
-        m = next((m for t in spelled for m in PREFILTER.finditer(t) if m.group(0) != '>'), None)
-        if not m or not unquoted_dollar(text):
-            return
-        word, why = m.group(0), DOLLAR_WHY
+        found = [m.group(0) for t in spelled for m in PREFILTER.finditer(t) if m.group(0) != '>']
+        if found and unquoted_dollar(text):
+            word, why = found[0], DOLLAR_WHY
+        else:   # a brace expansion can build a verb, so only path-only writers keep theirs
+            word = next((w for w in found if w.lower() not in BRACE_PATH_WORDS), None)
+            if not word or not unquoted_brace(text):
+                return
+            why = 'a brace expansion'
     if why:
         ctx.surface.append(f'a guarded step ({word.lower()}) in a command that is {SIMPLE_WORDS} ({why}), which the '
                            'hook does not read')
@@ -500,13 +590,14 @@ def analyse_text(text, ctx, depth=0, stdin=False):
     """stdin: the text runs with its standard input fed from a pipe or file, so every shell in it reads that."""
     if depth > MAX_DEPTH:
         raise Unreadable('nested too deep')
+    gate(text, ctx)   # every command string, the top level and each one inside it (bash -c, env -S, eval, an alias)
     text, bodies, live = prepare(text.replace('\\\n', ''))
     for index in live:   # an unquoted here-document runs its $(...) and backticks, whatever command it feeds
         body = re.sub(r'`([^`]*)`', r'$(\1)', bodies[index])
         for inner in inner_substitutions(body):
             analyse_text(inner, ctx, depth + 1)
     bare = re.sub(r'[\'"\\]', '', text)
-    if not stdin and not any(p.search(t) for p in (PREFILTER, OPAQUE_PRE) for t in (text, bare)) and \
+    if not stdin and not any(p.search(t) for p in (PREFILTER, OPAQUE_PRE, GLOB_PRE) for t in (text, bare)) and \
             not any(INTERP_PRE.search(t) for t in (text, bare) if '|' in t or '<' in t) and \
             not any(PREFILTER.search(b) for b in bodies):
         return
@@ -703,6 +794,10 @@ def simple(words, redirects, bodies, ctx, depth, piped=None, fed=False):
         names_adr(args, ctx)   # any other program that names an invariant ADR may write it
     if re.search(r'\s', words[0]):
         opaque(ctx, f'`{words[0][:40]}` as a single word command string')
+    if name == 'rg' and any(a.split('=', 1)[0] in ('--pre', '--hostname-bin') for a in args):
+        opaque(ctx, 'rg --pre or --hostname-bin, which runs a program')
+    if name == 'less' and any((short(a) and ('o' in a or 'O' in a)) or lopt(a.lower(), '--log-file') for a in args):
+        opaque(ctx, 'less -o, -O or --log-file, which writes a file')
     if 'xargs' in ctx.via and (name in SHELLS or name in RUNNERS or name in ('eval', 'source', '.') or
                                INTERPRETERS.match(name) or PREFILTER.fullmatch(name)):
         opaque(ctx, f'xargs running {name} with words from its input as a command string')
@@ -787,6 +882,12 @@ def simple(words, redirects, bodies, ctx, depth, piped=None, fed=False):
                 simple(args[j + 1:end], [], bodies, ctx, depth + 1)
         return
     plain = [a for a in args if not a.startswith('-')]
+    if name in PACKAGE_TOOLS or name in CLOUD or name == 'gh':   # a verb holding { may be built by a brace expansion
+        slots = (gh_words(args)[:1] if gh_words(args)[:1] == ['api'] else gh_words(args)[:3]) if name == 'gh' else \
+            plain[:2] if name == 'aws' else plain[:4] if name in CLOUD else plain[:3]
+        held = next((w for w in slots if brace_verb(w)), None)
+        if held:
+            opaque(ctx, f'{name} {held[:40]}, a verb holding a brace')
     # a runner verb may sit behind a global option's value (npm --prefix x exec, pnpm -C dir dlx)
     verb = next((a for a in plain[:3] if a in RUNNER_VERBS), None) if plain[:1] not in (['run'], ['run-script']) \
         else None
@@ -831,6 +932,12 @@ def simple(words, redirects, bodies, ctx, depth, piped=None, fed=False):
     elif name in WRITERS_LAST and args:
         adr_target(args[-1], ctx)
         into(args, ctx, name)
+        if name == 'rsync':   # --remove-source-files deletes the sources, and its options can name a file to write
+            names_adr(args, ctx)
+            if any(lopt(a, '--remove-source-files', '--remove-sent-files') for a in args):
+                for a in args[:-1]:
+                    if not a.startswith('-'):
+                        adr_target(a, ctx, tree=True)
 
 
 def into(args, ctx, name='mv'):
@@ -874,10 +981,10 @@ def lopt(arg, *names):
 
 def expand(path, cwd):
     """The working folder and home spelled as variables, which the shell would fill in."""
-    for v in ('$(pwd)', '${PWD}', '$PWD'):
-        path = path.replace(v, cwd)
+    path = path.replace('$(pwd)', cwd)
+    path = re.sub(r'\$(?:\{PWD\}|PWD)(?=[/\'"\s]|$)', lambda _: cwd, path)   # not $PWD[2] or $PWD:h (zsh)
     path = re.sub(r'^~\+(?=/|$)', lambda _: cwd, path)   # ~+ is the working folder
-    return path.replace('${HOME}', '~').replace('$HOME', '~')
+    return re.sub(r'\$(?:\{HOME\}|HOME)(?=[/\'"\s]|$)', '~', path)
 
 
 def magic(p):
@@ -948,8 +1055,8 @@ def git(args, ctx, depth=0):
         return
     sub, rest = args[i].lower(), args[i + 1:]
     sub = 'add' if sub == 'stage' else sub   # git stage is git add
-    if any(c in sub for c in '*?['):
-        return opaque(ctx, f'the git verb {sub[:40]} holding a wildcard')
+    if any(c in sub for c in '*?[{'):
+        return opaque(ctx, f'the git verb {sub[:40]} holding a wildcard or brace')
     if sub in aliases:   # an alias set in this command
         value = aliases[sub]
         if value.startswith('!'):
@@ -967,14 +1074,19 @@ def git(args, ctx, depth=0):
     base, rooted = ctx.cwd, not ctx.lost
     for j, g in enumerate(globals_):
         if g == '-C' and j + 1 < len(globals_):
-            base = os.path.normpath(os.path.join(base, os.path.expanduser(globals_[j + 1])))
-            rooted = rooted or os.path.isabs(os.path.expanduser(globals_[j + 1]))
+            to = os.path.expanduser(expand(globals_[j + 1], ctx.cwd))
+            base = os.path.normpath(os.path.join(base, to))
+            rooted = rooted or os.path.isabs(to)
     env = {**ctx.env, **ctx.cmd_env}
     if sub not in GIT_READ_ONLY:
-        names_adr(rest, ctx)
+        names_adr(rest, ctx, base if rooted else None)
+    if sub == 'grep' and any(lopt(a, '--open-files-in-pager') or (short(a) and 'O' in a and a[1] not in 'efABC')
+                             for a in rest):
+        opaque(ctx, 'git grep -O, which runs a pager program on the files')
     for j, a in enumerate(rest):   # diff, show and log write a file with --output
         if lopt(a, '--output'):
-            adr_target(a.split('=', 1)[1] if '=' in a else (rest[j + 1] if j + 1 < len(rest) else ''), ctx)
+            adr_target(a.split('=', 1)[1] if '=' in a else (rest[j + 1] if j + 1 < len(rest) else ''), ctx,
+                       base=base if rooted else None)
     if sub in ('add', 'commit', 'commit-tree') or any(lopt(a, '--continue') for a in rest):
         for g in globals_:
             if g in ('-C', '--git-dir', '--work-tree') or g.startswith(('--git-dir=', '--work-tree=')):
@@ -1015,6 +1127,10 @@ def git(args, ctx, depth=0):
     if sub == 'clean':
         return sweep()
     flag = lambda long, letter: any(lopt(a, long) or (short(a) and letter in a) for a in rest)
+    if sub == 'checkout-index' and flag('--force', 'f'):
+        named = rest[rest.index('--') + 1:] if '--' in rest else [a for a in rest if not a.startswith('-')]
+        if sweeping(named, base):
+            return sweep()
     if (sub == 'checkout-index' and flag('--all', 'a') and flag('--force', 'f')) or \
             (sub == 'read-tree' and any(lopt(a, '--reset') for a in rest) and flag('-u', 'u')):
         return sweep()
@@ -1088,6 +1204,8 @@ def git(args, ctx, depth=0):
             if not rest[j].startswith('-'):
                 named.append(rest[j])
             j += 1
+        if sub == 'rm' and sweeping(named, base):
+            return sweep()
         if any(a.startswith('--pathspec-from-file') for a in rest):
             opaque(ctx, f'git {sub} --pathspec-from-file, a pathspec')
         for k, p in enumerate(named):
@@ -1097,8 +1215,8 @@ def git(args, ctx, depth=0):
             adr_target(p, ctx, tree=not (sub == 'mv' and k == len(named) - 1), base=base if rooted else None)
     if sub in GIT_OUTWARD:
         ctx.surface.append(f'git {sub}')
-    verb = next((a for a in rest if not a.startswith('-')), None)
-    if verb in GIT_OUTWARD_VERBS.get(sub, ()):
+    verb = next((a for a in rest if a in GIT_OUTWARD_VERBS.get(sub, ())), None)   # any word: options take values
+    if verb:
         ctx.surface.append(f'git {sub} {verb}')
 
 
@@ -1125,14 +1243,28 @@ def cloud(name, args, ctx):
 
 
 GH_GROUPS = {'cs': 'codespace', 'rs': 'ruleset'}
+PACKAGE_TOOLS = {'npm', 'pnpm', 'yarn', 'bun', 'docker', 'podman', 'twine', 'cargo', 'gem', 'poetry', 'uv', 'flit',
+                 'hatch'}
+
+
+def gh_words(args):
+    return [a for j, a in enumerate(args) if not a.startswith('-') and
+            (j == 0 or args[j - 1] not in ('-R', '--repo', '--hostname'))]
+
+
+def brace_verb(word):
+    """Whether a word in a verb slot holds a { outside a {{...}} template and before any =."""
+    return '{' in re.sub(r'\{\{[^{}]*\}\}', '', word).split('=', 1)[0]
 
 
 def gh(args, ctx):
-    words = [a for j, a in enumerate(args) if not a.startswith('-') and
-             (j == 0 or args[j - 1] not in ('-R', '--repo', '--hostname'))]
+    words = gh_words(args)
     words[:1] = [GH_GROUPS.get(w, w) for w in words[:1]]
     if len(words) >= 2 and words[1] in GH.get(words[0], ()):
         ctx.surface.append(f'gh {words[0]} {words[1]}')
+        return
+    if len(words) >= 3 and words[2] in GH_THIRD.get((words[0], words[1]), ()):
+        ctx.surface.append(f'gh {" ".join(words[:3])}')
         return
     if words[:1] == ['api']:
         gh_api(args[args.index('api') + 1:], ctx)
@@ -1294,7 +1426,9 @@ def braces(word, limit=256):
 # ---- secrets
 
 def secret_hits(text):
-    return sorted({label for label, pattern in SECRETS if pattern.search(text)})
+    """Labels of the patterns found, also with NUL bytes taken out, so a UTF-16 or UTF-32 file is read too."""
+    texts = [text, text.replace('\x00', '')] if '\x00' in text else [text]
+    return sorted({label for label, pattern in SECRETS for t in texts if pattern.search(t)})
 
 
 def git_run(cwd, globals_, args, git_env=None):
@@ -1367,8 +1501,9 @@ def added_lines(diff):
 def scan_commits(ctx):
     for cwd, globals_, paths, env in ctx.commits:
         try:
+            # --no-relative: diff.relative would drop staged files outside the cwd from the scan
             diff = git_run(cwd, globals_, ['diff', '--cached', '--text', '--no-color', '--no-ext-diff', '--no-textconv',
-                                           '-U0'], env)
+                                           '--no-relative', '--no-renames', '-U0'], env)
             text = added_lines(diff)
             named = [(cwd, globals_, p, False) for p in paths] + ctx.added
             text += '\n' + '\n'.join(read_paths(c, g, p, env, f) for c, g, p, f in named)
@@ -1410,7 +1545,6 @@ def analyse(hook):
             return ctx
         if not isinstance(command, str):
             raise Unreadable('command is not a string')
-        gate(command, ctx)
         analyse_text(command, ctx)
         if ctx.commits and not ctx.deny:
             scan_commits(ctx)

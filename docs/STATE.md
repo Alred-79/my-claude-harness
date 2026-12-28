@@ -50,17 +50,26 @@ Where the work stands; finished work is taken out.
 - `sed`, `awk` and `sort` reading an invariant ADR now ask, since they can write. Use cat or the Read tool.
 - `git config help.autocorrect` or an alias set in an earlier call, then a misspelled verb, still passes the safety hook.
 - `tar -C docs/decisions` and `unzip -d docs/decisions` extracting over an ADR pass, since a folder named by an unknown program is not searched.
-- An ADR path with spaces in it is not found by the hook's ADR rule.
-- `git rm -rf .` is not treated as a sweep.
 - `gh` aliases set with `gh alias set` are not read by the safety hook.
 - `cd "$(git rev-parse --show-toplevel)" && git commit` is a hard deny, not an ask.
 - `patch`, `git apply` and `ln` with the ADR as source pass the ADR check; `ln` onto an ADR asks.
 - bash 4 `coproc` is not read; `coproc` with a guarded word asks through the gate, one without passes.
+- A brace expansion like `{a,b}` in a git, gh, npm, docker or cloud command now asks under hands on and is refused under hands off, so `git log -- src/{a,b}.py` asks. That is by design. cp, mv and the other path writers keep plain braces.
+- An unquoted brace expansion of more than 256 words now asks, even with no guarded word in it.
+- The parser's verb brace check skips `{{...}}` templates and values after `=`. A `{{` led expansion that builds a verb relies on the gate alone.
+- `git rm -r --cached .` is now refused as a sweep.
+- `git checkout-index -f --prefix=x/ -- *` is refused as a sweep even though it writes outside the work tree.
+- `less` with an `o` glued into an option value, such as `less -pfoo`, asks.
+- A symlink to docs/decisions made in an earlier call and used by a program outside the parser's list, with no glob in its words, still passes the ADR check.
+- The commit secret scan reads UTF-8 and UTF-16 only. Base64 or other encodings still carry a key past it.
 - A new ADR written with `Invariant: yes` passes; only an existing one is guarded.
 - A brace range `{1..3}` in an ADR path surfaces with the path unexpanded in the message.
 - `/save` (`--ready`) still lets a list carry a decision into HISTORY.md, ideas/ or a renamed heading without a Replaces item, while `--record` refuses it. tests.Save.test_every_line_added_or_changed_is_logged_and_not_shown relies on that.
-- A folder whose .git links to a git store kept outside any checkout shares that store's trust, since git itself treats it as a checkout. Only borrowing a normal repo's .git is refused.
+- `/save` (`--ready`) still compares a recorded line by its text alone, not per place, so a copy elsewhere can hide a demotion there. `--record` compares per place.
+- `--record` treats a heading it cannot place for sure (in a quote, indented four or more spaces, after an indented fence, comment or HTML block, setext under a list line) as no decision heading, so moves near unusual markdown need the user. That is by design.
+- A `# Reversed` H1 followed by `## Decisions` is a decision place, since an H1 resets the heading path.
 - A repo made with `git init --separate-git-dir` is split from its worktrees, since its .git file is still read as borrowed. This predates round 3.
+- A checkout whose .git is a symlink to a git store must be bound by one `--trust` there. Trust recorded before this build no longer covers it.
 - `--record` refuses a decision moved under a topic sub-heading such as `### Storage` under `## Decisions`. A line already there passes. That is by design.
 - Plain `--draft` on a sealed list still unseals it for the revise flow; a `--revise` flag would make that explicit (minor, project.py).
 - A malformed save queue drops the queue line at session start without the "cannot be read" note (minor, project.py waiting_items).

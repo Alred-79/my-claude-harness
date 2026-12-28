@@ -899,6 +899,115 @@ class Review5(unittest.TestCase):
         self.assertEqual(decide(payload(cwd=self.repo, command='git commit -m x')), (None, ''))
 
 
+class Review6(unittest.TestCase):
+    """R4 findings F1 to F10, `git rm -r .`, and the security plugin items (whole ADR words, a rooted base, read only
+    escapes)."""
+
+    def setUp(self):
+        self.repo = make_repo(self)
+        self.adr = write(self.repo, 'docs/decisions/0001-keep.md',
+                         '# 1. No push\n\nStatus: Accepted\nInvariant: yes\n\nBody\n')
+
+    def passes(self, *commands):
+        for command in commands:
+            for sid in ('s-on', 's-off'):
+                self.assertEqual(decide(payload(sid=sid, cwd=self.repo, command=command)), (None, ''), (sid, command))
+
+    def test_f1_the_gate_runs_on_every_inner_command_string(self):
+        for command in ("bash -c 'git $0sh origin HEAD:main' pu", "X=pu env -S 'git ${X}sh origin HEAD:main'",
+                        "git -c 'alias.x=!git $1sh origin HEAD:main #' x pu", "bash -c 'npm $0lish' pub",
+                        "sh -c 'echo; git $0sh' pu", "bash -c 'cd /tmp && git $0sh' pu"):
+            surfaces(self, command, '$', self.repo)
+
+    def test_f2_brace_expansion_in_a_parsed_command_is_not_simple(self):
+        for command in ('git {p..p}ush -q origin HEAD:main', 'npm {p..p}ublish', 'docker {p..p}ush img',
+                        'kubectl {a..a}pply -f x.yaml', 'bash -c "git {p..p}ush"', 'g{i,i}t {o..q}ush',
+                        'git {"pu",x}sh', '{k..k}ubectl {a..a}pply -f x.yaml'):
+            surfaces(self, command, SIMPLE, self.repo)
+        self.passes('git show HEAD@{1}', 'git log @{u}..HEAD --oneline', 'mkdir -p src/{a,b}', 'echo {1..3}',
+                    'cp a.py{,.bak}', "git log --format='{%H,%s}'")
+
+    def test_f3_only_plain_pwd_and_home_are_exempt_from_the_dollar_rule(self):
+        name = os.path.basename(self.repo)
+        os.symlink(self.adr, os.path.join(self.repo, 'lnk.md'))
+        for command in ('gh $PWD[2]$PWD[3] new --title x --body y', f'rm -f $PWD:h/{name}/docs/decisions/0001-keep.md',
+                        'git ${PWD}[1] x', 'git -C $HOME:h status'):
+            surfaces(self, command, '$', self.repo)
+        surfaces(self, f'printf x > $PWD:h/{name}/lnk.md', 'variable', self.repo)
+        self.passes('echo $HOME', 'ls "$HOME/x"', 'git -C "$PWD" status', 'git -C $PWD status', 'ls ${HOME}/x',
+                    "git -C '$PWD' status", 'git -C $PWD/docs status')
+
+    def test_f4_a_glob_or_whole_word_naming_an_adr_surfaces(self):
+        spaced = write(self.repo, 'docs/decisions/0005 keep.md', '# 5\n\nInvariant: yes\n')
+        os.symlink(self.adr, os.path.join(self.repo, 'lnk.md'))
+        for command in ('sort -o docs/de*/0001-keep.md docs/de*/0001-keep.md', 'sort -o docs/*/0001-keep.md a.py',
+                        'sort -o "docs/decisions/0005 keep.md" a.py', 'sort -o"docs/decisions/0005 keep.md" a.py',
+                        'awk -v x=1 --out="docs/decisions/0005 keep.md" a.py', 'git update-index --add lnk.md'):
+            surfaces(self, command, 'invariant ADR', self.repo)
+        self.assertTrue(os.path.exists(spaced))
+        self.passes('sort -o out.txt a.py', 'python3 -m pytest tests/*', 'wc -l docs/de*/0001-keep.md',
+                    'ls docs/*')
+
+    def test_f5_rsync_sources_naming_an_adr_surface(self):
+        for command in ('rsync --remove-source-files docs/decisions/0001-keep.md /tmp/x/',
+                        'rsync -r --remove-source-files docs /tmp/x/'):
+            surfaces(self, command, 'invariant ADR', self.repo)
+        self.passes('rsync -a a.py /tmp/x/')
+
+    def test_f6_git_subtree_push_after_options_surfaces(self):
+        surfaces(self, 'git subtree -P sub push origin main', 'git subtree push', self.repo)
+
+    def test_f7_checkout_index_force_over_a_whole_tree_glob_is_a_sweep(self):
+        for command in ('git checkout-index -f -- *', 'git checkout-index -f -- **/*', 'git checkout-index --force *',
+                        'git checkout-index -fu -- *', 'git checkout-index -f -- .'):
+            denies(self, command, self.repo, named='named paths')
+        self.passes('git checkout-index -f -- a.py', 'git checkout-index -- *')
+
+    def test_git_rm_of_the_whole_tree_is_a_sweep(self):
+        for command in ('git rm -rf .', 'git rm -r .', "git rm -r '*'", 'git rm -r --cached .', 'git rm -rf -- .',
+                        'git rm -r :/'):
+            denies(self, command, self.repo, named='named paths')
+        self.passes('git rm a.py', 'git rm --cached a.py')
+
+    def test_f8_diff_relative_does_not_hide_staged_files_from_the_scan(self):
+        os.makedirs(os.path.join(self.repo, 'sub'))
+        write(self.repo, 'sub/s.txt', 'ok\n')
+        self.git('add', 'sub/s.txt')
+        self.git('commit', '-qm', 'sub')
+        self.git('config', 'diff.relative', 'true')
+        self.git('config', 'diff.noprefix', 'true')
+        write(self.repo, 'top.txt', FAKE['aws'] + '\n')
+        self.git('add', 'top.txt')
+        denies(self, 'git commit -m sub', os.path.join(self.repo, 'sub'), named='secret')
+
+    def test_f9_a_utf16_staged_file_with_a_key_is_refused(self):
+        for codec in ('utf-16', 'utf-16-le', 'utf-16-be'):
+            with open(os.path.join(self.repo, 'u16.txt'), 'wb') as f:
+                f.write(f'key={FAKE["aws"]}\n'.encode(codec))
+            self.git('add', 'u16.txt')
+            denies(self, 'git commit -m u16', self.repo, named='secret')
+
+    def test_f10_more_outward_gh_verbs_surface(self):
+        for command in ('gh project unlink 1 --owner o', 'gh codespace stop -c x', 'gh cs stop',
+                        'gh codespace ports visibility 80:public -c x', 'gh cs ports visibility 80:public',
+                        'gh project mark-template 1', 'gh codespace rebuild'):
+            surfaces(self, command, 'gh ', self.repo)
+        self.passes('gh codespace ports -c x', 'gh cs list', 'gh project list')
+
+    def test_main_2_a_rooted_git_base_is_used_for_adr_checks(self):
+        for command in ('git -C docs/decisions diff --output=0001-keep.md', 'git -C docs/decisions diff --output 0001-keep.md',
+                        'git -C docs/decisions update-index --add 0001-keep.md'):
+            surfaces(self, command, 'invariant ADR', self.repo)
+
+    def test_main_3_read_only_programs_that_run_or_write_are_opaque(self):
+        for command in ('git grep -O x', 'git grep -Ovim x', 'git grep --open-files-in-pager=vim x',
+                        'git grep --open-files-in-pager x', 'rg --pre ./x.sh pat', 'rg --pre=./x.sh pat',
+                        'rg --hostname-bin ./h pat', 'less -o log.txt a.py', 'less -Olog a.py', 'less -So log a.py',
+                        'less --log-file=x a.py', 'less --LOG-FILE=x a.py'):
+            surfaces(self, command, 'does not read', self.repo)
+        self.passes('git grep -n x', 'rg -n x', "rg --pre-glob '*.gz' x", 'less -R a.py', 'less -N a.py')
+
+
 class Script(unittest.TestCase):
     """Through stdin, as Claude Code runs it."""
 
@@ -951,6 +1060,46 @@ class Script(unittest.TestCase):
         for _ in range(2000):
             invariants.check(hook)
         self.assertLess(time.perf_counter() - start, 1.0)
+
+
+class Review7(unittest.TestCase):
+    """Brace expansion caps fail closed, quote masking reads left to right, parsers surface a verb holding {."""
+
+    def test_a_brace_expansion_past_the_cap_surfaces(self):
+        late = '{a,}' * 7   # 128 words; the bare spelling is the last one
+        for command in (f'echo {late}{{c..c}}url', f'cp {late}{{g..g}}it x'):
+            surfaces(self, command, SIMPLE, REPO)
+        bomb = '{a,}' * 9   # 512 words, past the cap
+        for command in (f'echo {bomb}{{c..c}}url', f'cp {bomb}{{g..g}}it x', f'echo {"{a,b}" * 9}{{p..p}}ush'):
+            surfaces(self, command, 'brace expansion too big', REPO)
+        with self.assertRaises(invariants.Unreadable):
+            invariants.brace_words('{x}' * 5000)   # the step cap
+        with self.assertRaises(invariants.Unreadable):
+            invariants.brace_words('{1..100000}')   # a range past the cap is not cut short
+
+    def test_a_backslash_inside_single_quotes_does_not_hide_a_brace(self):
+        for command in ("kubectl --context '\\' {a,x}pply -f x.yaml 'y'",
+                        "kubectl get pods # it's\nkubectl {a,x}pply -f x.yaml # y'"):
+            surfaces(self, command, SIMPLE, REPO)
+
+    def test_an_unbalanced_quote_with_a_brace_is_not_simple(self):
+        self.assertTrue(invariants.unquoted_brace("kubectl '{a,x}pply' \"x"))
+        self.assertTrue(invariants.unquoted_brace("kubectl \"x\\\" '{a,x}pply'"))
+        self.assertFalse(invariants.unquoted_brace("kubectl '{a,x}pply' \"x\\\"\" '\\'"))
+
+    def test_a_parsed_verb_holding_a_brace_surfaces(self):
+        ctx = invariants.Ctx(REPO)
+        invariants.simple(['npm', '{p,x}ublish'], [], [], ctx, 0)
+        invariants.simple(['gh', 'pr', '{c,x}reate'], [], [], ctx, 0)
+        invariants.simple(['kubectl', '{a,x}pply', '-f', 'x.yaml'], [], [], ctx, 0)
+        invariants.simple(['docker', 'image', '{p,x}ush', 'img'], [], [], ctx, 0)
+        self.assertEqual(len(ctx.surface), 4, ctx.surface)
+        ctx = invariants.Ctx(REPO)
+        for words in (['docker', 'inspect', '--format', '{{.State.Status}}', 'c'],
+                      ['kubectl', 'get', 'pods', '-o', 'jsonpath={.items[*].metadata.name}'],
+                      ['aws', 'ec2', 'describe-instances', '--query', 'Reservations[].{id:InstanceId}']):
+            invariants.simple(words, [], [], ctx, 0)
+        self.assertEqual(ctx.surface, [])
 
 
 class Install(unittest.TestCase):
