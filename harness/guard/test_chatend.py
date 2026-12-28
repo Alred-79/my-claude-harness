@@ -1,6 +1,7 @@
 """Tests for chatend.py: record what the user decided when a chat ends. The model is a fake `claude` on PATH."""
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -12,18 +13,23 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 CHATEND = os.path.join(HERE, 'chatend.py')
 PROJECT = os.path.join(HERE, 'project.py')
 sys.path.insert(0, HERE)
-import chatend
+import chatend, project
 
 FAKE = '''#!/usr/bin/env python3
-import json, os, sys
+import json, os, sys, time
 d = os.environ['FAKE_DIR']
 with open(os.path.join(d, 'calls'), 'a') as f:
     f.write(json.dumps({'argv': sys.argv[1:], 'stdin': sys.stdin.read(),
                         'marker': os.environ.get('CLAUDE_CHATEND'), 'unattended': os.environ.get('CLAUDE_UNATTENDED'),
                         'session': os.environ.get('CLAUDE_CODE_SESSION_ID'), 'env': dict(os.environ)}) + '\\n')
 reply = json.load(open(os.path.join(d, 'reply')))
-if reply.get('fail'):
+calls = [json.loads(x) for x in open(os.path.join(d, 'calls'))]
+if reply.get('fail') or len(calls) in reply.get('fail_calls', ()):
     sys.exit(1)
+time.sleep(reply.get('sleep', 0))
+if reply.get('heard'):  # only the items whose quote is in this call's messages
+    said = calls[-1]['stdin'].split('\\n\\n', 1)[1]
+    reply['items'] = [i for i in reply['items'] if i['quote'] in said]
 print(json.dumps({'is_error': False, 'result': json.dumps(reply), 'total_cost_usd': 0.0001,
                   'usage': {'input_tokens': 900, 'output_tokens': 40, 'cache_creation_input_tokens': 0,
                             'cache_read_input_tokens': 0}}))
@@ -94,9 +100,30 @@ class Base(unittest.TestCase):
         env = {**self.env, 'CLAUDE_CODE_SESSION_ID': session}
         return subprocess.run([sys.executable, PROJECT, *args], env=env, capture_output=True, text=True).stdout
 
-    def reply(self, *items, fail=False):
+    def reply(self, *items, fail=False, **more):
         with open(os.path.join(self.tmp, 'reply'), 'w') as f:
-            json.dump({'items': list(items), 'fail': fail}, f)
+            json.dump({'items': list(items), 'fail': fail, **more}, f)
+
+    def later(self):
+        """Another chat of the project starts."""
+        self.hook(self.chat('later'), 'SessionStart', env={'CLAUDE_PID': str(os.getpid())})
+
+    def save(self, message='more'):
+        subprocess.run(['git', 'add', '-A'], cwd=self.proj, env=self.env, check=True)
+        subprocess.run(['git', 'commit', '-qm', message, '--allow-empty'], cwd=self.proj, env=self.env, check=True)
+
+    def job(self, name='s1', **change):
+        path = os.path.join(self.state, 'chatend', 'spool', name + '.json')
+        with open(path) as f:
+            job = json.load(f)
+        if change:
+            with open(path, 'w') as f:
+                json.dump({**job, **change}, f)
+        return job
+
+    def log(self):
+        with open(os.path.join(self.state, 'chatend', 'log.jsonl')) as f:
+            return f.read()
 
     def chat(self, session='s1'):
         return Chat(os.path.join(self.trans, session + '.jsonl'), session)
@@ -155,6 +182,15 @@ class Base(unittest.TestCase):
         found = chatend.messages(c.path)
         m = chatend.backing(quote, found)
         return chatend.decided(what, quote, m, found[found.index(m) + 1:])
+
+
+def project_queue(test):
+    old = os.environ.get('CLAUDE_GUARD_STATE')
+    os.environ['CLAUDE_GUARD_STATE'] = test.state
+    try:
+        return project.queue_path(test.proj)
+    finally:
+        os.environ.pop('CLAUDE_GUARD_STATE') if old is None else os.environ.update(CLAUDE_GUARD_STATE=old)
 
 
 def clear(what, quote, **more):
@@ -274,6 +310,7 @@ class NotTheUsers(Base):
                 # doubted or taken back
                 (redis, 'use Redis as the cache', ('user', 'use Redis as the cache. hmm, not sure')),
                 (redis, 'use Redis as the cache', ('user', 'use Redis as the cache'), ('claude', 'Ok.'), ('user', 'never mind that')),
+                (redis, 'Use Redis as the cache', ('user', 'Use Redis as the cache. It is fast. Actually scrap that.')),
                 (redis, 'use Redis as the cache', ('user', 'use Redis as the cache'), ('claude', 'Ok.'),
                  ('user', 'actually Memcached is the better cache for this, set that up and test it')),
                 # more than was said
@@ -393,6 +430,20 @@ class Secrets(Base):
         self.assertEqual(self.doc(), DOC)
         self.assertIn('No items', self.queue())
         self.assertNotIn(KEY[:9], self.state_text())
+
+    def test_a_password_in_a_url_and_a_stripe_key_are_secrets(self):
+        url, stripe = 'postgres://admin:' + 'hunter2@db.example.com/prod', 'sk_' + 'live_4eC39HqLyjWDarjtT1zdp7dc'
+        for n, secret in enumerate((url, stripe)):
+            with self.subTest(secret=secret[:9]):
+                c = self.chat(f'k{n}')
+                c.user(f'Use {secret} for the app')
+                self.reply(clear(f'Use {secret} for the app', f'Use {secret} for the app'), clear(f'Use {secret} for the app', 'for the app'))
+                self.hook(c)
+                self.assertNotIn(secret, self.calls()[-1]['stdin'])
+                self.assertEqual(self.doc(), DOC)
+                self.assertNotIn(secret, self.queue())
+        for fine in ('Use http://localhost:8080/api for the app', 'Mail a@b.c at 10:30', 'Use postgres://db.example.com:5432/prod'):
+            self.assertEqual(chatend.mask(fine), fine)
 
     def test_an_item_with_a_masked_secret_is_dropped(self):
         c = self.chat()
@@ -668,8 +719,31 @@ class Provider(Base):
         self.hook(self.chat('later'), 'SessionStart')
         self.assertEqual((len(self.calls()), self.spooled()), (1, []))
 
+    def approve(self, key, answer='approved'):
+        self.settings({'customApiKeyResponses': {answer: [key[-20:]]}}, self.tmp, 'cfg', '.claude.json')
+
+    def test_a_key_the_chat_did_not_use_skips_the_call(self):
+        key = 'made-up-key-0123456789-0123456789'
+        env = {'ANTHROPIC_API_KEY': key}
+        config = os.path.join(self.tmp, 'cfg', '.claude.json')
+        for what in ('declined', 'never asked', 'no answers', 'both', 'broken', 'odd'):
+            with self.subTest(what=what):
+                self.approve(key, 'rejected') if what == 'declined' else self.approve('another' * 4)
+                if what in ('no answers', 'both', 'odd'):
+                    self.settings({'customApiKeyResponses': {'approved': [key[-20:]], 'rejected': [key[-20:]]} if what == 'both'
+                                   else ['x'] if what == 'odd' else None}, config)
+                if what == 'broken':
+                    with open(config, 'w') as f:
+                        f.write('{')
+                self.one(env=env)
+                self.skipped()
+        self.approve(key)
+        self.one('s1', env=env)
+        self.assertEqual(self.calls()[0]['env'].get('ANTHROPIC_API_KEY'), key)
+
     def test_no_key_is_stored(self):
         key = 'not-a-real-' + 'key-value'
+        self.approve(key)
         self.one(env={'ANTHROPIC_API_KEY': key, 'CLAUDE_CODE_SUBPROCESS_ENV_SCRUB': '0'})
         self.assertEqual(self.calls()[0]['env'].get('ANTHROPIC_API_KEY'), key)
         self.settings({'session': {'pct': 99, 'resets_at': time.time() + 999}}, self.state, 'usage.json')
@@ -740,13 +814,11 @@ class Waiting(Base):
     def one(self):
         c = self.chat()
         c.user("Let's use SQLite for storage.")
-        self.reply(clear('Use SQLite for storage', "Let's use SQLite for storage"))
+        self.one_reply()
         return c
 
-    def later(self):
-        """Another chat of the project starts."""
-        d = self.chat('later')
-        self.hook(d, 'SessionStart', env={'CLAUDE_PID': str(os.getpid())})
+    def one_reply(self):
+        self.reply(clear('Use SQLite for storage', "Let's use SQLite for storage"))
 
     def test_another_chats_edit_lock_leaves_the_job(self):
         import lock
@@ -772,14 +844,111 @@ class Waiting(Base):
         self.hook(self.one())
         self.assertEqual((self.calls(), self.spooled()), ([], ['s1.json']))
 
-    def test_a_failed_call_is_retried_three_times_at_most(self):
+    def test_a_failed_call_is_retried_after_a_while_not_at_each_start(self):
         c = self.one()
         self.reply(fail=True)
         self.hook(c)
-        for _ in range(5):
+        for _ in range(4):
             self.later()
-        self.assertEqual(len(self.calls()), 3)
+        self.assertEqual(len(self.calls()), 1)
+        waits = []
+        for n in range(2, 12):  # an outage of days
+            job = self.job()
+            waits.append(job['next'] - time.time())
+            self.job(next=time.time() - 1)
+            self.later()
+            self.assertEqual((len(self.calls()), self.spooled()), (n, ['s1.json']))
+        self.assertGreater(waits[0], 300)
+        self.assertGreater(waits[1], waits[0] * 1.5)
+        self.assertLessEqual(max(waits), 86400)
+        self.one_reply()
+        self.job(next=time.time() - 1)
+        self.later()
+        self.assertIn('SQLite', self.doc())
         self.assertEqual(self.spooled(), [])
+
+    def test_a_job_over_its_age_is_dropped_and_logged(self):
+        self.reply(fail=True)
+        c = self.chat()
+        c.user('use tabs')
+        self.hook(c)
+        self.job(made=time.time() - chatend.JOB_AGE - 1)
+        self.later()
+        self.assertEqual((len(self.calls()), self.spooled()), (1, []))
+        self.assertIn('"dropped"', self.log())
+
+    def waiting_list(self, name='docs/STATE.md'):
+        """Chat A has a /save list over this file waiting for the user's yes. Returns its draft folder."""
+        self.doc(f'# State\n\n{project.MARKERS["docs/STATE.md"]}\n\n## Now\n- Building it.\n', 'docs/STATE.md')
+        self.save()
+        draft = self.cli('--draft', self.proj, name, session='A').split('\n')[0][len('draft: '):]
+        with open(os.path.join(draft, 'new', name), 'a') as f:
+            f.write('- Ship the beta on Friday.\n')
+        with open(os.path.join(draft, 'list.md'), 'w') as f:
+            f.write('1. Adds that the beta ships on Friday.\n')
+        self.assertIn('beta', self.cli('--ready', draft, 'Save the beta date', session='A'))
+        return draft
+
+    def test_another_chats_waiting_list_is_not_broken(self):
+        draft = self.waiting_list()
+        self.hook(self.one())
+        self.assertEqual((self.calls(), self.spooled()), ([], ['s1.json']))
+        self.assertNotIn('attempts": 1', json.dumps(self.job()))
+        self.assertTrue(self.cli('--apply', draft, session='A').startswith('Saved:'))
+        self.later()
+        self.assertIn('SQLite', self.doc())
+        self.assertIn('Friday', self.doc(name='docs/STATE.md'))
+
+    def test_a_list_shown_while_the_call_runs_is_not_broken_either(self):
+        c = self.one()
+        self.reply(clear('Use SQLite for storage', "Let's use SQLite for storage"), sleep=4)
+        data = {'hook_event_name': 'SessionEnd', 'session_id': 's1', 'transcript_path': c.path, 'cwd': self.proj}
+        subprocess.run([sys.executable, CHATEND], input=json.dumps(data), env=self.env, text=True, check=True)
+        while not self.calls():
+            time.sleep(0.05)
+        draft = self.waiting_list()
+        self.settle()
+        self.assertEqual((self.spooled(), 'SQLite' in self.doc()), (['s1.json'], False))
+        self.assertTrue(self.cli('--apply', draft, session='A').startswith('Saved:'))
+
+    def test_a_list_nobody_answers_holds_a_chat_for_a_day_at_most(self):
+        self.waiting_list()
+        for name in os.listdir(os.path.join(self.state, 'saves')):
+            if name.endswith('.json'):
+                path = os.path.join(self.state, 'saves', name)
+                with open(path) as f:
+                    rec = json.load(f)
+                with open(path, 'w') as f:
+                    json.dump({**rec, 'sealed': rec['sealed'] - chatend.LIST_WAIT - 1}, f)
+        self.hook(self.one())
+        self.assertIn('SQLite', self.doc())
+
+    def test_the_users_unsaved_edits_are_not_committed(self):
+        edited = DOC + '- Drop the mobile app. Why: half typed by hand\n'
+        self.doc(edited)
+        self.hook(self.one())
+        self.assertEqual((self.doc(), self.spooled()), (edited, []))
+        log = subprocess.run(['git', 'log', '--format=%s'], cwd=self.proj, env=self.env, capture_output=True, text=True).stdout
+        self.assertEqual(log.split('\n'), ['start', ''])
+        self.assertIn('Use SQLite for storage', self.queue())
+
+    def test_a_job_file_that_is_no_job_does_not_hold_up_the_rest(self):
+        spool = os.path.join(self.state, 'chatend', 'spool')
+        os.makedirs(spool)
+        for name, text in (('a', '[1]'), ('b', '"x"'), ('c', '{}'), ('d', '{"session": "d", "made": "x"}')):
+            with open(os.path.join(spool, name + '.json'), 'w') as f:
+                f.write(text)
+        self.hook(self.one())
+        self.assertIn('SQLite', self.doc())
+        self.assertEqual(self.spooled(), [])
+
+    def test_a_removed_worktree_is_logged(self):
+        tree = os.path.join(self.tmp, 'tree')
+        subprocess.run(['git', 'worktree', 'add', '-q', tree, '-b', 'feat'], cwd=self.proj, env=self.env, check=True)
+        subprocess.run(['git', 'worktree', 'remove', tree], cwd=self.proj, env=self.env, check=True)
+        self.hook(self.one(), cwd=tree)
+        self.assertEqual((self.calls(), self.spooled()), ([], []))
+        self.assertIn('"dropped"', self.log())
 
     def test_a_killed_chat_is_picked_up_at_the_next_start(self):
         dying = subprocess.Popen(['sleep', '60'])
@@ -824,6 +993,88 @@ class Twice(Base):
         self.hook(d)
         self.assertEqual(self.doc(), DOC)
         self.assertEqual(self.queue().count('Redis'), 1)
+
+    def test_what_is_only_like_a_note_is_queued_not_dropped(self):
+        state = f'# State\n\n{project.MARKERS["docs/STATE.md"]}\n\n## Open\n- '
+        for n, (old, new) in enumerate((
+                ('Use REST instead of GraphQL for the api', 'Use GraphQL instead of REST for the api'),
+                ('Use C for the parser', 'Use C++ for the parser'),
+                ('Keep pages < 200 ms', 'Keep pages > 200 ms'),
+                ('Use React with Vue', 'Use React and Vue'),
+                ('Use Postgres in production and SQLite in tests', 'Use SQLite in production'),
+                ('Use Postgres in production and SQLite in tests', 'Use SQLite'),
+                (None, 'Use Postgres for the database'))):
+            with self.subTest(new=new):
+                if old:
+                    self.doc(DOC + f'- {old}. Why: x. (you, 2026-01-01)\n')
+                else:
+                    self.doc(state + 'Pick Postgres or MySQL for the database\n', 'docs/STATE.md')
+                self.save()
+                before = self.doc()
+                c = self.chat(f'n{n}')
+                c.user(new)
+                self.reply(clear(new, new))
+                self.hook(c)
+                self.assertEqual(self.doc(), before)
+                self.assertRegex(self.queue(), rf'(Clash|Assumed): {re.escape(new)}[.,]')
+        self.assertNotIn('Pick Postgres', self.calls()[-1]['stdin'])  # an open question is not told to the model as recorded
+
+    def test_a_clash_the_model_names_wins_over_a_repeat(self):
+        c = self.chat()
+        c.user('Use Python')
+        self.reply(clear('Use Python', 'Use Python', clashes='Write it all in Go'))
+        self.hook(c)
+        self.assertIn('Use Python, against', self.queue())
+
+    def test_a_worker_that_died_with_a_draft_does_not_record_twice(self):
+        draft = self.cli('--draft', self.proj, 'docs/PROJECT.md', '--record', session='s1').split('\n')[0][len('draft: '):]
+        with open(os.path.join(draft, 'new', 'docs', 'PROJECT.md'), 'a') as f:
+            f.write('- Use SQLite for storage. Why: said in chat. (you, 2026-01-02)\n- Not said by anyone.\n')
+        for name in os.listdir(os.path.join(self.state, 'saves')):
+            if name.endswith('.json'):
+                path = os.path.join(self.state, 'saves', name)
+                with open(path) as f:
+                    rec = json.load(f)
+                with open(path, 'w') as f:
+                    json.dump({**rec, 'made': rec['made'] - chatend.STALE_DRAFT - 1}, f)
+        c = self.chat()
+        c.user("Let's use SQLite for storage.")
+        self.reply(clear('Use SQLite for storage', "Let's use SQLite for storage"))
+        self.hook(c)
+        self.assertEqual(self.doc().count('SQLite'), 1)
+        self.assertNotIn('Not said', self.doc())
+
+    def test_an_item_the_queue_refuses_does_not_lose_the_others(self):
+        c = self.chat()
+        c.user("Keep the \u201990s look for the users\u2019 page. Let's use SQLite for storage.")
+        self.reply({'kind': 'unclear', 'what': 'Keep the \u201990s look for the users\u2019 page', 'quote': 'look for the users'},
+                   clear('Use SQLite for storage', "Let's use SQLite for storage"))
+        self.hook(c)
+        self.assertIn('Use SQLite for storage', self.doc())
+        self.assertIn('90s look for the users page', self.queue())
+        self.assertEqual(self.spooled(), [])
+
+    def test_a_queue_that_cannot_be_read_only_delays_the_chat(self):
+        path = project_queue(self)
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        c = self.chat()
+        c.user("Let's use SQLite for storage. Maybe Redis.")
+        self.reply({'kind': 'unclear', 'what': 'Maybe Redis', 'quote': 'Maybe Redis'},
+                   clear('Use SQLite for storage', "Let's use SQLite for storage"), sleep=2)
+        data = {'hook_event_name': 'SessionEnd', 'session_id': 's1', 'transcript_path': c.path, 'cwd': self.proj}
+        subprocess.run([sys.executable, CHATEND], input=json.dumps(data), env=self.env, text=True, check=True)
+        while not self.calls():
+            time.sleep(0.05)
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, 'w') as f:
+            f.write('{')
+        self.settle()
+        self.assertEqual(self.spooled(), ['s1.json'])
+        os.remove(path)
+        self.job(next=0)
+        self.later()
+        self.assertEqual((self.doc().count('SQLite'), self.spooled()), (1, []))
+        self.assertIn('Maybe Redis', self.queue())
 
     def test_a_clash_with_a_recorded_decision_is_queued(self):
         c = self.chat()
@@ -917,6 +1168,109 @@ class Batches(Base):
         for n in range(12):
             self.assertIn(f'message{n} ', sent)
         self.assertTrue(all(len(x['stdin']) < 9000 for x in self.calls()))
+
+    SQLITE = clear('Use SQLite for storage', "Let's use SQLite for storage")
+    TAILWIND = clear('Use Tailwind for styling', "Let's use Tailwind for styling")
+
+    def long(self, fill, last="Let's use Tailwind for styling.", first="Let's use SQLite for storage."):
+        c = self.chat()
+        c.user(first)
+        for n in range(fill):
+            c.user(f'message{n} ' + 'word ' * 560)
+        c.user(last)
+        return c
+
+    def test_what_comes_after_the_fourth_call_is_read_later(self):
+        c = self.long(9)
+        self.reply(self.SQLITE, self.TAILWIND, heard=True)
+        self.hook(c)
+        self.assertEqual((len(self.calls()), self.spooled(), self.doc()), (chatend.BATCHES, ['s1.json'], DOC))
+        self.assertIn('Assumed: Use SQLite for storage', self.queue())  # the end is not read yet: it may be taken back there
+        self.later()
+        self.assertIn('Use Tailwind for styling', self.doc())
+        self.assertEqual(self.spooled(), [])
+
+    def test_one_very_long_message_is_read_to_its_end(self):
+        c = self.long(0, first='word ' * 5000)
+        self.reply(self.TAILWIND, heard=True)
+        self.hook(c)
+        for _ in range(3):
+            self.later()
+        self.assertIn('Use Tailwind for styling', self.doc())
+        self.assertEqual(self.spooled(), [])
+
+    def test_a_second_call_that_fails_loses_nothing(self):
+        c = self.long(3)
+        self.reply(self.SQLITE, self.TAILWIND, heard=True, fail_calls=[2])
+        self.hook(c)
+        self.assertEqual(self.doc(), DOC)
+        self.job(next=0)
+        self.later()
+        for what in ('SQLite', 'Tailwind'):
+            self.assertEqual(self.doc().count(what), 1)
+
+    def test_a_message_typed_while_the_worker_ran_is_read(self):
+        c = self.chat()
+        c.user("Let's use SQLite for storage.")
+        self.reply(self.SQLITE, self.TAILWIND, heard=True, sleep=2)
+        data = {'hook_event_name': 'SessionEnd', 'session_id': 's1', 'transcript_path': c.path, 'cwd': self.proj}
+        subprocess.run([sys.executable, CHATEND], input=json.dumps(data), env=self.env, text=True, check=True)
+        while not self.calls():
+            time.sleep(0.05)
+        c.add({'type': 'user', 'origin': {'kind': 'human'}, 'message': {'content': "Let's use Tailwind for styling."}}, at=time.time())
+        self.settle()
+        self.hook(c)
+        self.assertIn('SQLite', self.doc())
+        self.assertIn('Tailwind', self.doc())
+
+    def test_a_chat_opened_again_while_the_worker_ran_waits_for_its_end(self):
+        c = self.chat()
+        c.user("Let's use SQLite for storage.")
+        self.reply(self.SQLITE, heard=True, sleep=3)
+        data = {'hook_event_name': 'SessionEnd', 'session_id': 's1', 'transcript_path': c.path, 'cwd': self.proj}
+        subprocess.run([sys.executable, CHATEND], input=json.dumps(data), env=self.env, text=True, check=True)
+        while not self.calls():
+            time.sleep(0.05)
+        self.hook(c, 'SessionStart', env={'CLAUDE_PID': str(os.getpid())}, source='resume')
+        self.assertEqual((self.doc(), self.spooled()), (DOC, ['s1.json']))
+        self.hook(c)
+        self.assertEqual((self.doc().count('SQLite'), self.spooled()), (1, []))
+
+    def test_a_record_made_in_the_chat_does_not_hide_its_other_decisions(self):
+        c = self.chat()
+        c.user("Let's use Tailwind for styling.")
+        c.user("Let's use SQLite for storage.")
+        draft = self.cli('--draft', self.proj, 'docs/PROJECT.md', '--record', session='s1').split('\n')[0][len('draft: '):]
+        with open(os.path.join(draft, 'new', 'docs', 'PROJECT.md'), 'a') as f:
+            f.write('- Use SQLite for storage. Why: simple. (you, 2026-01-02)\n')
+        self.assertIn('Recorded:', self.cli('--record', draft, 'Record storage', session='s1'))
+        self.reply(self.SQLITE, self.TAILWIND, heard=True)
+        self.hook(c)
+        self.assertIn('Use Tailwind for styling', self.doc())
+        self.assertEqual(self.doc().count('SQLite'), 1)
+        self.assertIn('No items', self.queue())
+
+    def test_a_decision_reversed_later_in_the_chat_is_queued(self):
+        postgres = clear('Use Postgres for storage', "Let's use Postgres for storage")
+        for n, (last, new) in enumerate((
+                ('Switch the storage to MySQL, the host only has that.', clear('Switch the storage to MySQL', 'Switch the storage to MySQL')),
+                ("Let's go with MySQL, the host only has that.", clear('Go with MySQL', "Let's go with MySQL", clashes='Use Postgres for storage')))):
+            for fill in (0, 3):  # in one call, and in a later one
+                with self.subTest(last=last, fill=fill):
+                    c = self.chat(f'r{n}{fill}')
+                    c.user("Let's use Postgres for storage.")
+                    for k in range(fill):
+                        c.user(f'message{k} ' + 'word ' * 560)
+                    c.user(last)
+                    self.reply(postgres, new, heard=True)
+                    self.hook(c)
+                    self.assertNotIn('Postgres', self.doc())
+                    self.assertIn('Assumed: Use Postgres for storage', self.queue())
+                    self.assertTrue('MySQL' in self.doc() or 'MySQL' in self.queue())
+                    if fill:
+                        self.assertIn('Use Postgres for storage', self.calls()[-1]['stdin'])  # so the model can name the clash
+                    self.doc(DOC)
+                    subprocess.run(['git', 'commit', '-qam', 'back'], cwd=self.proj, env=self.env)
 
 
 if __name__ == '__main__':

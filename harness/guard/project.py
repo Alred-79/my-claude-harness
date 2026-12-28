@@ -395,9 +395,11 @@ def waiting(root):
     return found
 
 
-def saved_at(session):
-    """When the list of this chat's latest applied save was made; 0 without one. What was said later is not in it."""
-    return max([r['sealed'] for r in records() if r.get('done') and r['session'] == session], default=0)
+def saved_at(session, listed=False):
+    """When the list of this chat's latest applied save was made; 0 without one. What was said later is not in it.
+    With `listed`, only a /save list counts: a --record holds what it holds, not all that was said before it."""
+    return max([r['sealed'] for r in records() if r.get('done') and r['session'] == session
+                and not (listed and r.get('record'))], default=0)
 
 
 def locked():
@@ -453,7 +455,7 @@ def close(rec, saved, session=None):
             with contextlib.suppress(OSError):
                 os.utime(here, None, follow_symlinks=False)
     keep({'id': rec['id'], 'made': rec['made'], 'session': session or rec['session'],
-          'sealed': rec['sealed'] if saved else 0, 'done': time.time()})
+          'sealed': rec['sealed'] if saved else 0, 'done': time.time(), 'record': bool(rec.get('record'))})
     return to
 
 
@@ -2012,7 +2014,7 @@ def apply(rec, session=None, tidy=True, record=False):
         after.append(f'the save record could not be closed: {e}')
         with contextlib.suppress(OSError):  # marked done, so no later yes applies it again
             keep({'id': rec['id'], 'made': rec['made'], 'session': session or rec['session'], 'sealed': rec['sealed'],
-                  'done': time.time()})
+                  'done': time.time(), 'record': record})
     for step in (lambda: stale.extend(close_items(root, rec.get('closes')) or []),
                  lambda: log_end(root, rec, f'Applied {time.strftime("%Y-%m-%d %H:%M")}{where}'),
                  lambda: tidy and tidy_removed(root)):  # a --record deletes nothing: the tidy is a /save's, on the user's yes

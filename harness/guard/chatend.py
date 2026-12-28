@@ -24,9 +24,11 @@ import burst, guard, invariants, lock, project, usage
 PROJECT = os.path.join(HERE, 'project.py')
 MODEL = 'haiku'
 HEADLINE = 'Record decisions from an ended chat'
-ATTEMPTS = 3
-JOB_AGE = 7 * 86400   # a job that stays busy this long is dropped
+RETRY = 600           # seconds before a failed job is tried again, twice as long after each failure
+RETRY_MAX = 86400
+JOB_AGE = 7 * 86400   # a job that stays busy or fails this long is dropped
 STALE_DRAFT = 3600    # a record draft older than this was left by a worker that died
+LIST_WAIT = 86400     # how long another save's list, waiting for a yes, holds up a record that would break it
 BATCH = 6000          # characters of messages in one call, about 1,500 tokens
 BATCHES = 4           # calls for one job in one run; the rest waits for the next
 PIECE = 3000
@@ -40,10 +42,11 @@ Reply with JSON only: {"items":[{"kind":"clear" or "unclear","what":"the decisio
 words from the user's message, or from the assistant's offer when the user said yes to it. Add no word, detail or number of \
 your own, and keep each limit the user set, such as only or until","why":"the reason the user gave, in the user's words, \
 else empty","quote":"the exact words, copied from one USER \
-message, that show the user decided it","clashes":"the recorded line it contradicts, else empty"}]}
+message, that show the user decided it","clashes":"the recorded line or the earlier decision in this chat that it contradicts or \
+replaces, else empty"}]}
 "clear" only when the user stated it or plainly accepted it. A suggestion by the assistant that the user did not accept \
 is not an item. A doubtful one is "unclear". A task request, a question or small talk is not a decision. Skip what is \
-already recorded. No decisions: {"items":[]}. Use no quote marks inside what or why."""
+already recorded, but never skip one that changes it. No decisions: {"items":[]}. Use no quote marks inside what or why."""
 
 ACCEPT = re.compile(r'^(yes|yep|yeah|sure|do it|do that|go ahead|go with|sounds good|agreed|approved|that works|'
                     r'perfect|correct|ok,? (do|go|use|yes))\b', re.I)
@@ -74,11 +77,15 @@ NARROWS = set('or only unless except until if before after from'.split())
 ORDERED = set('instead rather over than from to into with before after not'.split())
 FILLER = set('yes yep yeah sure ok okay please thank thanks great good sound perfect correct agreed approved ahead it that '
              'work do go let lets lgtm exactly right recommended'.split())
+# in most decisions, so sharing one of these does not make two of them about the same thing
+COMMON = set('always never keep make switch change drop add go move pick choose set put instead rather than not no only'.split())
 STOP = set('a an and as at be but by do for from i in into is it its of on or our should so that the their then this to '
            'use uses using want we will with let lets go'.split())
 
 MASK = '[SECRET]'
 KEY_BLOCK = re.compile(r'-----BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY(?: BLOCK)?-----.*?(?:-----END [A-Z0-9 ]*-----|\Z)', re.S)
+# beside what the commit scan knows: a password in a URL and a Stripe key
+MORE_SECRETS = [re.compile(r'\b[a-z][\w+.-]*://[^\s:/@]*:[^\s@]+@', re.I), re.compile(r'\b[sr]k_(?:live|test)_\w{10,}')]
 FENCED = re.compile(r'```|~~~|<\s*/?\s*pasted|\[pasted text', re.I)
 ADDED = re.compile(r'<\s*/?\s*(?:system-reminder|ide_|browser)', re.I)
 # a content block that is one added tag from end to end; with its own tag inside, text in it may have closed and reopened it
@@ -144,12 +151,24 @@ def config(name, env):
     return os.path.join(env.get('CLAUDE_CONFIG_DIR') or os.path.expanduser('~/.claude'), name)
 
 
+def account_file(env):
+    return config('.claude.json', env) if env.get('CLAUDE_CONFIG_DIR') else os.path.expanduser('~/.claude.json')
+
+
+def key_used(env):
+    """Whether the chat used the API key in its environment. A chat asks once and remembers the answer by the key's last 20
+    characters; `claude -p` uses any key it finds. Without a plain yes on file it cannot be told, so it counts as not used."""
+    data = read_json(account_file(env))
+    asked = data.get('customApiKeyResponses') if isinstance(data, dict) else None
+    yes, no = (asked.get(k) or [] if isinstance(asked, dict) else [] for k in ('approved', 'rejected'))
+    return env['ANTHROPIC_API_KEY'][-20:] in yes and env['ANTHROPIC_API_KEY'][-20:] not in no
+
+
 def route(env):
     """One short digest of all that picks the provider and the login. The names and values are not kept."""
     cloud = any(CLOUD.fullmatch(k) for k in env)
     picked = sorted((k, v) for k, v in env.items() if ROUTE.fullmatch(k) or cloud and CLOUD_ROUTE.fullmatch(k))
-    at = config('.claude.json', env) if env.get('CLAUDE_CONFIG_DIR') else os.path.expanduser('~/.claude.json')
-    login = (read_json(at) or {}).get('oauthAccount') or {}
+    login = (read_json(account_file(env)) or {}).get('oauthAccount') or {}
     picked.append([login.get('accountUuid'), login.get('organizationUuid')])
     return hashlib.sha256(json.dumps(picked).encode('utf-8', 'surrogateescape')).hexdigest()[:16]
 
@@ -168,6 +187,8 @@ def provider(root, env, given):
         cloud = any(CLOUD.fullmatch(k) for k in [*env, *more])
         if any(str(v) != env.get(k, '') for k, v in more.items() if ROUTE.fullmatch(k) or cloud and CLOUD_ROUTE.fullmatch(k)):
             return None
+    if env.get('ANTHROPIC_API_KEY') and not key_used(env):
+        return None
     return route(env)
 
 
@@ -232,7 +253,7 @@ def hook(data, env=os.environ):
         for name in listed('live'):
             mark = read_json(folder('live', name))
             # its process died, or now runs another chat: this one ended without saying so
-            if name != session + '.json' and mark and (not alive(mark) or str(mark.get('pid')) == str(pid)):
+            if name != session + '.json' and isinstance(mark, dict) and (not alive(mark) or str(mark.get('pid')) == str(pid)):
                 spool({k: mark.get(k) for k in ('session', 'transcript', 'cwd', 'provider')})
                 with contextlib.suppress(OSError):
                     os.remove(folder('live', name))
@@ -257,7 +278,7 @@ def visible(text):
 def mask(text):
     """With each secret the commit scan knows taken out, and all of a private key."""
     text = KEY_BLOCK.sub(MASK, visible(text))
-    for _, pattern in invariants.SECRETS:
+    for pattern in [*(p for _, p in invariants.SECRETS), *MORE_SECRETS]:
         text = pattern.sub(MASK, text)
     return text
 
@@ -326,12 +347,15 @@ def done_file(root):
     return folder('done', hashlib.sha256(project.identity(root).encode('utf-8', 'surrogateescape')).hexdigest()[:16] + '.json')
 
 
-def batches(msgs):
-    """The messages in calls of at most BATCH characters; a long one goes in pieces, none is left out."""
+def batches(msgs, seen=()):
+    """The messages in calls of at most BATCH characters; a long one goes in pieces, none is left out but those read before."""
     out, size = [[]], 0
     for m in msgs:
         for at in range(0, len(m['text']), PIECE):
-            piece = {**m, 'text': m['text'][at:at + PIECE], 'last': at + PIECE >= len(m['text']),
+            ident = m['uuid'] if at + PIECE >= len(m['text']) else f'{m["uuid"]}#{at}'
+            if ident in seen:
+                continue
+            piece = {**m, 'text': m['text'][at:at + PIECE], 'id': ident,
                      'before': m['before'][-BEFORE:] if not at else ''}
             cost = len(piece['text']) + len(piece['before']) + 60
             if out[-1] and size + cost > BATCH:
@@ -343,10 +367,11 @@ def batches(msgs):
 
 
 # ---- the model
-def ask_model(batch, known):
+def ask_model(batch, known, earlier=()):
+    """The items in these messages. `known` is what is recorded or waiting, `earlier` what this chat decided before them."""
     about = words(' '.join(m['before'] + ' ' + m['text'] for m in batch))
     known = sorted(known, key=lambda line: -len(words(headline(line)) & about))  # the ones this chat touches, first
-    parts = ['Already recorded or waiting:\n' + ('\n'.join(known)[:NOTES] or '(nothing)')]
+    parts = ['Already recorded or waiting:\n' + ('\n'.join([*earlier, *known])[:NOTES] or '(nothing)')]
     for m in batch:
         if m['before']:
             parts.append('ASSISTANT said: ' + ' '.join(m['before'].split()))
@@ -383,19 +408,14 @@ def log(line):
 def plain(text, most=200):
     """One line the save queue takes: no quote marks."""
     text = project.one_line(text or '')
-    text = re.sub(r'["\u201c\u201d\u201e\u00ab\u00bb\u2018]', '', text)
-    text = re.sub(r"(?<!\w)'|'(?!\w)", '', text).replace('\u2019', "'")
+    text = re.sub(r'["\u201c\u201d\u201e\u00ab\u00bb\u2018]', '', text).replace('\u2019', "'")
+    text = re.sub(r"(?<!\w)'|'(?!\w)", '', text)
     return text[:most].strip().rstrip('.').lstrip('>#- ')
 
 
 def words(text):
     return {w[:-1] if len(w) > 3 and w.endswith('s') else w
-            for w in re.findall(r'[a-z0-9]+', str(text).lower().replace("'", '')) if w not in STOP}
-
-
-def negated(text):
-    """Whether it says no to something. An opening "No, ..." answers and does not negate what follows."""
-    return bool(NEGATED.search(re.sub(r'^no[,.]\s', '', norm(text))))
+            for w in re.findall(r'\w+', str(text).lower().replace("'", '')) if w not in STOP}
 
 
 def headline(line):
@@ -403,16 +423,21 @@ def headline(line):
 
 
 def same(what, line):
-    a, b = words(what), words(headline(line))
-    if not a or negated(what) != negated(headline(line)):
-        return False
-    return a <= b or b < a and len(b) / len(a) >= 0.7
+    """A true repeat: the same words in the same order, signs and all. Only such an item may be left out."""
+    a, b = ([w for w in (x.rstrip('.,;:!') for x in spelled(re.sub(r'`|\*\*', '', plain(t, 9999))).split())
+             if w and w not in ('the', 'use', 'uses', 'using', 'we', 'will', 'our')] for t in (what, headline(line)))
+    return bool(a) and a == b
 
 
 def near(what, line):
-    """The same subject with another choice in it, or the opposite of the line."""
+    """Much the same words: another choice on the same subject, the opposite, or the same thing said another way."""
     a, b = words(what), words(headline(line))
-    return bool(a and b) and not same(what, line) and len(a & b) / len(a | b) >= 0.5
+    return bool(a and b) and (a <= b or len(a & b) / len(a | b) >= 0.5)
+
+
+def related(one, two):
+    """Whether they share any word that tells what they are about. Loose on purpose: a hit only means the user is asked."""
+    return bool((words(one) & words(two)) - COMMON)
 
 
 def norm(text):
@@ -501,8 +526,7 @@ def decided(what, quote, m, after=()):
         return False
     if rest and (UNDO.search(rest[0]) or rest[0].endswith('?') and len(rest[0].split()) <= 4):
         return False
-    for later in after:  # taken back further on
-        text = norm(later['text'])
+    for text in [*rest, *(norm(later['text']) for later in after)]:  # taken back further on
         if UNDO.search(text) and (len(text.split()) <= 8 or words(text) & words(what)):
             return False
     if m['question'] and answers(what, m['question'], around):
@@ -520,10 +544,13 @@ def decision_lines(root):
     return [x[2:].strip() for x in (section.group(1) if section else '').split('\n') if x.startswith('- ')]
 
 
-def known_items(root):
-    state = project.raw(root, 'docs/STATE.md') or ''
-    waiting = [i['text'] for i in project.queue(root)['items']]
-    return decision_lines(root) + waiting + [x[2:] for x in state.split('\n') if x.startswith('- ')]
+def waiting_items(root):
+    return [re.split(r', against the (?:recorded|earlier) ', i['text'])[0] for i in project.queue(root)['items']]
+
+
+def state_lines(root):
+    """The bullets of STATE.md. An open question is one of them, so none counts as recorded."""
+    return [x[2:] for x in (project.raw(root, 'docs/STATE.md') or '').split('\n') if x.startswith('- ')]
 
 
 def command(session, *args):
@@ -539,40 +566,63 @@ def queue(session, root, kind, text, rec):
         raise ValueError('the item was not queued')
 
 
-def keep(items, batch, root, session, later=()):
-    """Records what the user's words back and asks about the rest. Returns (recorded, queued, left out)."""
-    known, record, ask, dropped = known_items(root), [], [], 0
-    recorded = decision_lines(root)
-    for item in items:
-        what, quote = plain(item.get('what')), str(item.get('quote') or '')
+def keep(found, root, session, whole=True):
+    """Records what the user's words back and asks about the rest. Returns (recorded, queued, left out).
+    `found` holds (item, its messages, the messages after those) for all that was read, oldest first; `whole` is whether
+    that goes to the end of the chat. If not, or if a later item may change one, that one is asked about."""
+    noted, waits, state = decision_lines(root), waiting_items(root), state_lines(root)
+    record, ask, dropped = [], [], 0
+    whats = [plain(item.get('what')) for item, *_ in found]
+    named = [plain(headline(str(item.get('clashes') or '')), 120) for item, *_ in found]
+    for n, (item, batch, later) in enumerate(found):
+        what, quote = whats[n], str(item.get('quote') or '')
+        clashes = '' if same(what, named[n]) else named[n]
         m = backing(quote, batch)
         texts = [visible(item.get(k)) for k in ('what', 'why', 'clashes')]
-        if project.secrets_in(*texts) or MASK in ' '.join(texts):
+        if any(mask(t) != t for t in texts) or MASK in ' '.join(texts):
             dropped += 1
             continue
-        if not what or not m or any(same(what, line) for line in known):
+        if not what or not m or not clashes and any(same(what, x) for x in noted + waits + whats[:n]):
             dropped += 1
             continue
-        known.append(what)
-        clashes = plain(item.get('clashes') or headline(next((x for x in recorded if near(what, x)), '')), 120)
+        clashes = clashes or plain(headline(next((x for x in noted if near(what, x)), '')), 120)
+        changed = any(not same(what, whats[k]) and related(what, f'{whats[k]} {named[k]}') for k in range(n + 1, len(found)))
         if clashes:
-            ask.append(('clash', f'{what}, against the recorded {clashes}'[:project.ASK_MAX].strip(), 'keep the recorded one unless you changed it'))
-        elif item.get('kind') == 'clear' and not m['pasted'] and decided(what, quote, m, [*batch[batch.index(m) + 1:], *later]):
-            record.append((what, reason(plain(item.get('why'), 160), m)))
-        else:
+            whose = 'recorded' if any(near(clashes, x) for x in noted) else 'earlier'
+            ask.append(('clash', f'{what}, against the {whose} {clashes}'[:project.ASK_MAX].strip(), f'keep the {whose} one unless you changed it'))
+        elif item.get('kind') != 'clear' or m['pasted'] or not decided(what, quote, m, [*batch[batch.index(m) + 1:], *later]):
             ask.append(('assumed', what, 'drop it unless you chose this'))
-    for one in ask:
-        queue(session, root, *one)
+        elif changed:
+            ask.append(('assumed', what, 'keep it unless what you said later in that chat replaced it'))
+        elif not whole:
+            ask.append(('assumed', what, 'keep it unless you changed it later in that long chat'))
+        elif any(near(what, x) for x in waits + state):
+            ask.append(('assumed', what, 'keep it, and settle the note or queue item that is like it'))
+        else:
+            record.append((what, reason(plain(item.get('why'), 160), m)))
     if record and not write_notes(record, root, session):
-        for what, _ in record:
-            queue(session, root, 'assumed', what, 'keep it; the notes could not take it without you')
-        return 0, len(ask) + len(record), dropped
+        ask += [('assumed', what, 'keep it; the notes could not take it without you') for what, _ in record]
+        record = []
+    failed = None
+    for one in ask:  # one that is refused does not stop the rest
+        try:
+            queue(session, root, *one)
+        except (ValueError, OSError, subprocess.SubprocessError) as e:
+            failed = e
+    if failed:
+        raise failed
     return len(record), len(ask), dropped
 
 
 def write_notes(record, root, session):
     """Adds the decisions through --draft and --record. False when they were not
     recorded, whatever the cause: the queue then holds them, so none is lost or tried again without end."""
+    code, changed, _ = project.git(root, 'status', '--porcelain', '--', 'docs/PROJECT.md')
+    if project.git_dirs(root) and (code or changed):
+        return False  # the user's own unsaved edits: --record would commit them too
+    for r in project.waiting(root):  # left by a worker or an agent of this chat that died, and not all of it checked
+        if r.get('record') and r['list'] is None and r['session'] == session and os.path.realpath(r['root']) == os.path.realpath(root):
+            command(session, '--discard', project.folder(r))
     out = command(session, '--draft', root, 'docs/PROJECT.md', '--record')
     first = out.split('\n')[0]
     if not first.startswith('draft: ') or first.startswith('draft: none'):
@@ -607,16 +657,17 @@ def write_notes(record, root, session):
 # ---- the worker
 def busy(root, session):
     """Why this project cannot be written now, or None."""
-    data = usage.cached()
-    if any(usage.percent(data, k) >= guard.SOFT[k] for k in ('session', 'week')):
-        return 'usage'
+    if alive(read_json(folder('live', session + '.json'))):
+        return 'the chat is open again'  # its own end queues it again
     held = lock.read(lock.lock_path(os.path.realpath(root)))
     if held and held.get('session') != session and lock.fresh(held, time.time()):
         return 'another chat is editing'
-    mine = project.identity(root)
-    if any(r.get('record') and r['list'] is None and r.get('project') == mine and time.time() - r['made'] < STALE_DRAFT
-           for r in project.waiting(root)):
+    mine, waiting, now = project.identity(root), project.waiting(root), time.time()
+    if any(r.get('record') and r['list'] is None and r.get('project') == mine and now - r['made'] < STALE_DRAFT for r in waiting):
         return 'a record is running'
+    if any(r.get('sealed') and not r.get('record') and now - r['sealed'] < LIST_WAIT
+           and os.path.realpath(r['root']) == os.path.realpath(root) for r in waiting):
+        return 'a list waits for a yes'  # it could not be applied once these notes changed
     if project.no_commit(root) if project.git_dirs(root) else None:
         return 'git is busy'
 
@@ -625,34 +676,56 @@ def work(job):
     """Whether the job is finished; else it stays for a later start."""
     session, path = job['session'], job.get('transcript') or ''
     if not os.path.isfile(path) or time.time() - job['made'] > JOB_AGE:
+        log({'dropped': 'too old' if os.path.isfile(path) else 'no transcript'})
         return True
     if alive(read_json(folder('live', session + '.json'))):
         return False  # resumed since: its own end queues it again
     root = project.project_root(job['cwd'])
-    if not os.path.isdir(root) or not project.trusted(root) or not any(project.marked(root, n) for n in project.LIMITS):
+    if not os.path.isdir(root):
+        log({'dropped': 'its folder is gone'})
+        return True
+    if not project.trusted(root) or not any(project.marked(root, n) for n in project.LIMITS):
         return True
     for _ in range(20):  # the transcript is written a moment behind the chat
         if time.time() - os.path.getmtime(path) >= 2:
             break
         time.sleep(0.5)
     done = read_json(done_file(root), [])
-    seen, saved = set(done), project.saved_at(session)
+    seen, saved = set(done), project.saved_at(session, listed=True)
     new = [m for m in messages(path) if m['uuid'] not in seen and not (m['t'] and m['t'] <= saved)]
     if not new:
         return True
+    data = usage.cached()
     # another provider or login than the chat had, or one that a child process cannot use
-    why = busy(root, session) if job.get('provider') and job['provider'] == route(os.environ) else 'provider'
+    if not job.get('provider') or job['provider'] != route(os.environ):
+        why = 'provider'
+    elif any(usage.percent(data, k) >= guard.SOFT[k] for k in ('session', 'week')):
+        why = 'usage'
+    else:
+        why = busy(root, session)
     if why:
         log({'left': why})
         return False
-    todo = batches(new)
-    for n, batch in enumerate(todo[:BATCHES]):
-        known = known_items(root)
-        recorded, queued, dropped = keep(ask_model(batch, known), batch, root, session, sum(todo[n + 1:], []))
-        log({'recorded': recorded, 'queued': queued, 'left_out': dropped})
-        done += [m['uuid'] for m in batch if m['last']]
-        write_json(done_file(root), done[-5000:])
+    todo, found = batches(new, seen), []
+    read = todo[:BATCHES]
+    for n, batch in enumerate(read):
+        earlier = [plain(item['what']) for item, *_ in found]
+        items = ask_model(batch, decision_lines(root) + waiting_items(root), earlier)
+        found += [(item, batch, sum(todo[n + 1:], [])) for item in items]
+    why = busy(root, session)  # again, as the calls took a while
+    if why:
+        log({'left': why})
+        return False
+    # nothing is written or marked as read before every call of this run worked: a later message may change an earlier choice
+    recorded, queued, dropped = keep(found, root, session, len(todo) <= BATCHES)
+    log({'recorded': recorded, 'queued': queued, 'left_out': dropped})
+    write_json(done_file(root), (done + [m['id'] for batch in read for m in batch])[-5000:])
     return len(todo) <= BATCHES
+
+
+def made(path):
+    job = read_json(path)
+    return job.get('made') if isinstance(job, dict) else None
 
 
 def run():
@@ -671,16 +744,24 @@ def run():
                 tried.add(name)
                 path = folder('spool', name)
                 job = read_json(path)
+                if not (isinstance(job, dict) and isinstance(job.get('session'), str) and isinstance(job.get('cwd'), str)
+                        and isinstance(job.get('made'), (int, float))):
+                    log({'dropped': 'not a job'})
+                    with contextlib.suppress(OSError):
+                        os.remove(path)
+                    continue
+                if job.get('next', 0) > time.time() and time.time() - job['made'] <= JOB_AGE:
+                    continue  # it failed a short while ago
                 try:
-                    finished = not job or work(job)
+                    finished = work(job)
                 except Exception as e:
                     log({'failed': type(e).__name__})
-                    job['attempts'] = job.get('attempts', 0) + 1
-                    finished = job['attempts'] >= ATTEMPTS
-                    if not finished:
-                        write_json(path, job)
+                    finished, tries = False, job.get('attempts', 0)
+                    if made(path) == job['made']:
+                        write_json(path, {**job, 'attempts': tries + 1,
+                                          'next': time.time() + min(RETRY * 2 ** min(tries, 20), RETRY_MAX)})
                 # a chat that ended again while this ran has a newer job, which stays
-                if finished and (read_json(path) or {}).get('made') == (job or {}).get('made'):
+                if finished and made(path) == job['made']:
                     with contextlib.suppress(OSError):
                         os.remove(path)
 
