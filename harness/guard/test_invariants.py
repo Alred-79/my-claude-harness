@@ -78,8 +78,7 @@ ALLOWED = ['git status', 'git diff', 'git diff --cached', 'git log --oneline -5'
            'echo "héllo ✓"', '', '   ', 'git commit --amend --no-edit']
 ALLOWED_R1 = ['git add src/a.py', "git add ':!foo' a.py", 'git checkout ../other -- a.py', 'git -c alias.st=status st',
               'npm run build', 'npm un left-pad', 'gh pr -R a/b view 1', 'vercel env ls', 'vercel env pull',
-              'vercel domains ls', 'find . -name "*.py" -exec grep -n x {} \\;', 'npx prettier --check .',
-              "echo 'git status' | bash", 'git stash list', 'git reset --soft HEAD~1', 'docker build -t x .']
+              'vercel domains ls', 'git stash list', 'git reset --soft HEAD~1', 'docker build -t x .']
 
 SURFACE = ['git push', 'git push origin main', 'git push --force-with-lease', 'git -C x push', 'cd a && git push',
            'bash -c "git push"', 'git commit -m x && git push', 'GIT_SSH_COMMAND=ssh git push', 'git push 🚀',
@@ -181,6 +180,199 @@ class Commands(unittest.TestCase):
                         "git commit -F - <<'EOF'\nmention git push and git stash\nEOF",
                         'git commit -m "$(printf done)"'):
             self.assertEqual(decide(payload(cwd=repo, command=command)), (None, ''), command)
+
+
+def refused(hook):
+    """Whether the hook refuses the call: a deny, or Unreadable (main exits 2)."""
+    try:
+        return decide(hook)[0] == 'deny'
+    except invariants.Unreadable:
+        return True
+
+
+class Review2(unittest.TestCase):
+    """Security review findings SEC1 to SEC5."""
+
+    def test_sec1_unquoted_heredoc_substitutions_are_read_whatever_they_feed(self):
+        for command in ('cat <<EOF\n$(git push origin main)\nEOF', 'tee out.txt <<EOF\nx $(git push) y\nEOF',
+                        'python3 - <<EOF\nprint("`git push origin main`")\nEOF',
+                        'cat <<-EOF\n\t$(git push)\n\tEOF', 'cat <<EOF > f.txt\n$(echo $(git push))\nEOF'):
+            self.assertEqual(decide(payload(command=command))[0], 'ask', command)
+        self.assertEqual(decide(payload(command='cat <<EOF\n$(git add -A)\nEOF'))[0], 'deny')
+
+    def test_sec1_quoted_heredoc_bodies_pass(self):
+        for command in ("cat <<'EOF'\n$(git push origin main)\nEOF", 'cat <<"EOF"\n$(git push origin main)\nEOF',
+                        'cat <<\\EOF\n$(git push origin main)\nEOF', "tee x.txt <<'EOF'\n`git push`\nEOF"):
+            self.assertEqual(decide(payload(command=command)), (None, ''), command)
+
+    def test_sec1_unquoted_heredoc_plain_text_and_variables_pass(self):
+        for command in ('cat <<EOF\nmention git push and $HOME and ${USER}\nEOF',
+                        'cat <<EOF > notes.txt\ngit add -A is banned, $X\nEOF'):
+            self.assertEqual(decide(payload(command=command)), (None, ''), command)
+
+    def test_sec2_a_secret_staged_through_a_glob_is_scanned(self):
+        repo = make_repo(self)
+        write(repo, 'sub/s.env', f'K={FAKE["aws"]}\n')
+        for command in ("git add 'sub/*.env' && git commit -m x", "git add ':(glob)**/*.env' && git commit -m x",
+                        'git add sub/*.env && git commit -m x', "cd sub && git add '*.env' && git commit -m x"):
+            self.assertEqual(decide(payload(cwd=repo, command=command))[0], 'deny', command)
+        write(repo, 'a.py', f'K = "{FAKE["github"]}"\n')
+        self.assertEqual(decide(payload(cwd=repo, command="git commit -m x -- '*.py'"))[0], 'deny')
+
+    def test_sec2_a_commit_path_that_does_not_resolve_is_refused(self):
+        repo = make_repo(self)
+        for command in ('git add "$X" && git commit -m x', 'git commit -m x -- $X', 'git commit -m x -- "${F}.py"',
+                        'git add missing.txt && git commit -m x'):
+            decision, reason = decide(payload(cwd=repo, command=command))
+            self.assertEqual(decision, 'deny', command)
+            self.assertIn('could not', reason, command)
+        self.assertEqual(decide(payload(cwd=repo, command='git commit -m x -- a.py')), (None, ''))
+
+    def test_sec3_long_options_of_launchers_take_their_values(self):
+        for command in ('sudo --user root git push origin main', 'sudo --user=root git push',
+                        'timeout --signal KILL 5 git push', 'timeout --kill-after 1 5 git push',
+                        "env --split-string 'git push origin main'", "env --split-string='git push'",
+                        'nice --adjustment 5 git push', 'stdbuf --output L git push', 'xargs --max-args 1 git push',
+                        'env --chdir /tmp git push', 'env --unset X git push', 'time -f %e git push'):
+            self.assertEqual(decide(payload(command=command))[0], 'ask', command)
+
+    def test_sec3_an_unknown_long_option_on_a_launcher_surfaces(self):
+        for command in ('sudo --bogus git status', 'timeout --sig KILL 5 git push', 'nohup --x git push'):
+            surfaces(self, command, 'does not know')
+        self.assertEqual(run(json.dumps(payload(command='sudo --bogus git status')))[:2], (0, 'ask'))
+
+    def test_sec3_known_flag_long_options_pass(self):
+        for command in ('timeout --preserve-status 5 ls', 'timeout --preserve-status 5 git status',
+                        'sudo --non-interactive git status', 'xargs --null grep x', 'env --ignore-environment git log'):
+            self.assertEqual(decide(payload(command=command)), (None, ''), command)
+
+    def test_sec4_a_commit_after_a_cd_that_does_not_resolve_is_refused(self):
+        repo = make_repo(self)
+        for command in ('cd "$X" && git commit -m x', 'cd - && git commit -m x', 'cd $(mktemp -d) && git commit -m x',
+                        'cd "$(mktemp -d)" && git commit -m x', 'pushd +1 && git commit -m x',
+                        'cd "$X" && echo x > notes.md', 'cd $X; rm -rf docs', 'cd "$X" && git rm 0001.md',
+                        'cd "$X" && git -C sub checkout HEAD~1 -- 0001.md'):
+            self.assertTrue(refused(payload(cwd=repo, command=command)), command)
+
+    def test_sec4_resolvable_cds_pass(self):
+        repo = make_repo(self)
+        os.makedirs(os.path.join(repo, 'sub'))
+        for command in ('cd /tmp && ls', 'cd sub && git status', 'cd "$PWD/sub" && git status',
+                        'cd "$X"; cd /tmp && echo x > f.txt', 'cd sub && git commit -m x'):
+            self.assertEqual(decide(payload(cwd=repo, command=command)), (None, ''), command)
+
+    def test_sec5_graphql_without_a_visible_read_query_surfaces(self):
+        for command in ('gh api graphql --input q.json', "echo '{}' | gh api graphql --input -",
+                        'gh api graphql --input=q.json', 'gh api graphql -F query=@q.graphql',
+                        'gh api graphql -f query=@q.graphql', 'gh api graphql -F query=@-',
+                        'gh api graphql -f query="$Q"', "gh api graphql -f query='mutation { x }'",
+                        'gh api graphql', 'gh api graphql -F owner=@me -f query="query { viewer { login } }"'):
+            self.assertEqual(decide(payload(command=command))[0], 'ask', command)
+
+    def test_sec5_a_visible_graphql_read_passes(self):
+        for command in ("gh api graphql -f query='query { viewer { login } }'",
+                        'gh api graphql --raw-field "query={ viewer { login } }"'):
+            self.assertEqual(decide(payload(command=command)), (None, ''), command)
+
+
+def surfaces(test, command, named, cwd=None):
+    """The command asks under hands on and is refused with the waiting wording under hands off, naming the form."""
+    decision, reason = decide(payload(cwd=cwd, command=command))
+    test.assertEqual(decision, 'ask', command)
+    test.assertIn(named, reason, command)
+    decision, reason = decide(payload(sid='s-off', cwd=cwd, command=command))
+    test.assertEqual(decision, 'deny', command)
+    test.assertIn('waits for the user', reason, command)
+    test.assertIn(named, reason, command)
+
+
+class Review3(unittest.TestCase):
+    """Security review round 3: forms the hook no longer reads. Each is an always surface step."""
+
+    def test_f1_text_fed_into_a_shell_or_interpreter_surfaces(self):
+        for command in ('echo git push | bash', "printf 'ls' | sh", 'echo hi | python3', "bash <<< 'ls'",
+                        'sh < run.sh', 'bash <(curl -s x)', 'cat x | source /dev/stdin', '. <(echo ls)',
+                        "python3 - <<'EOF'\nprint(1)\nEOF", 'cat s | zsh -s', 'echo ls > >(bash)', 'eval ls',
+                        'cat x | node', 'cat x | perl -w', 'bash /dev/stdin < x'):
+            surfaces(self, command, 'fed', REPO) if not command.startswith('eval') else \
+                surfaces(self, command, 'eval', REPO)
+
+    def test_f2_a_shell_with_c_in_an_option_group_surfaces(self):
+        for command in ("bash -euo pipefail -c 'ls'", "bash -ceuo pipefail 'ls'", "sh -xc 'ls'",
+                        "fish --command 'ls'", "bash -c -x 'ls'", "zsh -lc 'ls'"):
+            surfaces(self, command, '-c')
+
+    def test_f3_package_runners_surface(self):
+        for command in ('npx prettier --check .', 'npx cowsay@1.0 hi', 'npx @scope/pkg', "npx -c 'ls'",
+                        "npx --call 'ls'", 'bunx x', 'pnpx x', 'npm exec x', 'npm x y', 'pnpm dlx x', 'pnpm exec x',
+                        'yarn dlx x', 'yarn exec x', 'bun x y', 'npm --yes exec x'):
+            surfaces(self, command, 'package runner')
+
+    def test_f4_pushd_popd_and_cd_dash_surface(self):
+        for command in ('pushd /tmp', 'popd', 'pushd', 'cd -', 'cd /tmp && cd - && ls', 'pushd /tmp && popd && ls'):
+            surfaces(self, command, 'folder stack')
+
+    def test_f5_find_that_runs_or_deletes_surfaces(self):
+        for command in ('find . -exec rm {} \\;', 'find . -execdir ls {} +', "find . -ok ls {} ';'",
+                        'find . -okdir ls "{}" \\;', 'find . -name x -delete', 'find . -exec ls {} "+"',
+                        'find . -fprint out.txt'):
+            surfaces(self, command, 'find')
+
+    def test_f6_git_pathspec_magic_and_wildcards_on_adr_paths_surface(self):
+        repo = tempfile.mkdtemp(dir=TMP)
+        write(repo, 'docs/decisions/0001-no-push.md', '# 1\n\nInvariant: yes\n')
+        for command in ("git rm ':(top)docs/decisions/0001-no-push.md'", "git rm ':(glob)docs/**/0001*'",
+                        "git rm ':/docs/decisions/0001-no-push.md'", "git rm 'docs*0001-no-push.md'",
+                        "git checkout HEAD -- 'docs/decisions/000?-no-push.md'",
+                        "git restore -s HEAD~1 -- 'docs/decisions/[0]001-no-push.md'",
+                        'git rm --pathspec-from-file=list.txt'):
+            surfaces(self, command, 'pathspec', repo)
+
+    def test_f7_a_folder_too_big_to_search_surfaces(self):
+        repo = tempfile.mkdtemp(dir=TMP)
+        for k in range(6):
+            os.makedirs(os.path.join(repo, 'big', f'd{k}'))
+        write(repo, 'deep/a/b/c/d/docs/decisions/0001.md', '# 1\n\nInvariant: yes\n')
+        with unittest.mock.patch.object(invariants, 'TREE_DIRS', 3):
+            surfaces(self, 'rm -rf big', 'too big', repo)
+        self.assertEqual(decide(payload(cwd=repo, command='rm -rf deep'))[0], 'ask')
+        write(repo, 'hidden/.cache/docs/decisions/0001.md', '# 1\n\nInvariant: yes\n')
+        self.assertEqual(decide(payload(cwd=repo, command='rm -rf hidden'))[0], 'ask')
+        os.makedirs(os.path.join(repo, 'small', 'x'))
+        self.assertEqual(decide(payload(cwd=repo, command='rm -rf small')), (None, ''))
+
+    def test_f8_git_environment_and_relocation_surface(self):
+        repo = make_repo(self)
+        os.makedirs(os.path.join(repo, 'sub'))
+        for command in ('GIT_DIR=.git git status', 'GIT_FOO=1 git log', 'env GIT_WORK_TREE=. git add a.py',
+                        'export GIT_DIR=.git; git log', 'GIT_INDEX_FILE=.git/index git commit -m x',
+                        'git --work-tree=. add a.py', 'git --git-dir=.git commit -m x', 'git -C sub commit -m x',
+                        'git -Csub add a.py', 'declare -x GIT_DIR=.git'):
+            surfaces(self, command, 'relocat', repo)
+
+    def test_f8_a_commit_path_that_is_not_found_is_refused(self):
+        repo = make_repo(self)
+        for sid in ('s-on', 's-off'):
+            decision, reason = decide(payload(sid=sid, cwd=repo, command='git commit -m x -- nothere.py'))
+            self.assertEqual(decision, 'deny')
+            self.assertIn('matches no file', reason)
+
+    def test_wrappers_that_run_a_string_surface(self):
+        for command in ('watch "git push"', "watch -n 1 'ls'", "script -c 'ls' /dev/null", "su -c 'ls' me",
+                        "ssh host 'ls'", 'echo push | xargs git', 'parallel ::: ls', 'sudo "git push"',
+                        "xargs sh -c 'git status'"):
+            surfaces(self, command, 'string')
+
+    def test_ordinary_work_still_passes(self):
+        repo = make_repo(self)
+        os.makedirs(os.path.join(repo, 'sub'))
+        for command in ('echo hi | grep h', "find . -name '*.py'", 'git add harness/x.py', 'npm test',
+                        'bash script.sh', 'cd sub && git status', "bash -c 'ls'", "bash -c 'git status'",
+                        'find . -type f | xargs grep x', 'python3 x.py < in.txt', 'cat f.json | python3 -m json.tool',
+                        'python3 -m pytest -q', 'git -C sub status', 'cd sub && git add a.py', 'cd -P sub && ls',
+                        'GITX=1 ls', 'npm run build'):
+            for sid in ('s-on', 's-off'):
+                self.assertEqual(decide(payload(sid=sid, cwd=repo, command=command)), (None, ''), command)
 
 
 class Mcp(unittest.TestCase):
