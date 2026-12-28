@@ -41,6 +41,8 @@
    A missing, empty or non-string model is sent back. Harness agents are HARNESS_AGENTS: the files in agents/ and the
    two kept in skill folders. Claude Code's own agents (claude-code-guide, statusline-setup, web-fetch, Plan) need none.
    The frontmatter pin stays only as a fallback.
+13. An orchestrator whose brief names a project folder outside the working folders is told at its start that edits there
+   raise a permission prompt and which setting stops that (folder_note). Nothing is refused for it.
 
 Running children are tracked per session. An allowed Agent call is recorded; SubagentStart binds it to the
 child's agent_id (the oldest unbound call of that type, since no hook field names a child's parent) and
@@ -49,7 +51,7 @@ again, but it keeps its slot until START_GRACE, so denials gain no extra agents.
 SubagentStop never arrives stops counting after RUN_TTL. Nesting depth is left to Claude Code: three layers
 below the main conversation by default (CLAUDE_CODE_MAX_SUBAGENT_SPAWN_DEPTH changes it).
 """
-import json, os, re, sys, time
+import itertools, json, os, re, sys, time
 
 RUNNING = {'orchestrator': 6, 'other': 2}  # subagents running at once per parent; a main chat has no limit of its own
 ORCHESTRATORS_AT_ONCE = 6  # orchestrators running at once across all chats; a save takes no slot
@@ -481,6 +483,91 @@ def inside(path, root):
         return path != root and os.path.commonpath([path, root]) == root
     except ValueError:
         return False
+
+
+NO_PROMPT = ('bypassPermissions', 'dontAsk', 'auto')  # permission modes that do not ask the user about an edit
+PATH_START = re.compile(r'(?<![^\s"\'`(\[{<=|,])(?:~/|/)(?=[^\s/])')  # an absolute or home path in a brief, no URL
+PATHS_READ, PATH_WORDS = 200, 9  # paths looked at in a brief, and the words one may run over
+FOLDERS_NAMED = 3  # project folders the note names
+FOLDER_NOTE = ('Folder note: your brief names {what}, outside this session\'s working folders. Edits there, yours or a '
+               'worker\'s, will raise a permission prompt unless the user already added it with /add-dir. Carry on, and say in '
+               'your report that adding it to permissions.additionalDirectories in settings.json stops the prompts.')
+
+
+def up(path):
+    """`path` and every folder above it."""
+    while path != os.path.dirname(path):
+        yield path
+        path = os.path.dirname(path)
+    yield path
+
+
+def ident(path):
+    """What tells one existing file or folder from another, however its path is written."""
+    found = os.stat(path)
+    return found.st_dev, found.st_ino
+
+
+def named_paths(text):
+    """The absolute paths in a brief, each cut to the part that exists. A name may hold spaces, so each is tried with the
+    words after it too and the deepest part found is taken."""
+    for m in itertools.islice(PATH_START.finditer(text), PATHS_READ):
+        words, best = text[m.start():m.start() + 4096].split(' ')[:PATH_WORDS], ''
+        for n in range(1, len(words) + 1):
+            path = os.path.expanduser(' '.join(words[:n]).rstrip('.,;:!?)]}>"\'`'))
+            best = max(best, next((p for p in up(path) if os.path.exists(p)), ''), key=len)
+        yield real(best)
+
+
+def working_folders(hook):
+    """The folders where edits raise no prompt, as far as the hook and the settings files tell. Raises when a settings
+    file is there and cannot be read."""
+    project = os.environ.get('CLAUDE_PROJECT_DIR') or hook['cwd']
+    found = [hook['cwd'], project]
+    for folder in (config_dir(), os.path.join(hook['cwd'], '.claude'), os.path.join(project, '.claude')):
+        for name in ('settings.json', 'settings.local.json'):
+            try:
+                with open(os.path.join(folder, name), encoding='utf-8') as f:
+                    added = json.load(f).get('permissions', {}).get('additionalDirectories', [])
+            except (FileNotFoundError, NotADirectoryError):
+                continue
+            if not isinstance(added, list):
+                raise ValueError(f'additionalDirectories in {name}')
+            found += [os.path.join(project, os.path.expanduser(path)) for path in added]
+    return found
+
+
+def outside_projects(hook, text):
+    """The project folders (.git or docs/PROJECT.md) a brief names a path in, outside the working folders and the config
+    folder. Home and the folders above it are no project."""
+    known = {ident(p) for p in working_folders(hook) + [config_dir()] if os.path.exists(p)}
+    above_home, roots = {ident(p) for p in up(real('~'))}, []
+    for path in dict.fromkeys(named_paths(text)):
+        if any(ident(p) in known for p in up(path)):
+            continue
+        root = next((p for p in up(path) if os.path.exists(os.path.join(p, '.git'))
+                     or os.path.exists(os.path.join(p, 'docs', 'PROJECT.md'))), None)
+        if root and root not in roots and ident(root) not in above_home and root.isprintable() and '`' not in root:
+            roots.append(root)
+    return roots
+
+
+def folder_note(hook, record):
+    """What an orchestrator just bound to `record` is told about folders where edits raise a prompt, or ''. Says nothing
+    when it cannot tell, when the session does not prompt, or on any error."""
+    try:
+        if (not record or record.get('type') != 'orchestrator' or not hook.get('cwd')
+                or hook.get('permission_mode') in NO_PROMPT):
+            return ''
+        roots = outside_projects(hook, record['prompt'])
+        import burst
+        if not roots or burst.unattended():
+            return ''
+        more = len(roots) - FOLDERS_NAMED
+        return FOLDER_NOTE.format(what=', '.join(f'`{r}`' for r in roots[:FOLDERS_NAMED])
+                                  + (f' and {more} more' if more > 0 else ''))
+    except Exception:
+        return ''
 
 
 def plan_file(args):
@@ -1525,10 +1612,10 @@ def decide(hook):
         return out
     event = hook.get('hook_event_name')
     if event in ('SubagentStart', 'SubagentStop', 'SessionStart'):   # none of these is a tool call to judge
-        if event != 'SessionStart':
-            child_event(hook)
+        bound = child_event(hook) if event != 'SessionStart' else None
         # SessionStart is wired for compaction only, where an agent_id means a subagent's own
         text = event != 'SubagentStop' and hook.get('agent_id') and hands('sub_text', hook)
+        text = '\n'.join(filter(None, (text, folder_note(hook, bound))))
         return {'hookSpecificOutput': {'hookEventName': event, 'additionalContext': text}} if text else None
     tool, args = hook.get('tool_name') or '', hook.get('tool_input') or {}
     if agent_forges_pause(tool, args):

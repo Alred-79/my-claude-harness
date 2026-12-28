@@ -1466,6 +1466,141 @@ class Spawns(unittest.TestCase):
             self.assertTrue(self.denied(self.spawn()), text)
 
 
+class FolderNote(unittest.TestCase):
+    """A new orchestrator hears that edits in a project folder outside the working folders raise a permission prompt."""
+    spawn, event, denied = Spawns.spawn, Spawns.event, Spawns.denied
+
+    def setUp(self):
+        Spawns.setUp(self)
+        top = os.path.realpath(tempfile.mkdtemp(dir=TMP))
+        self.home, self.work, self.other = (os.path.join(top, n) for n in ('home', 'work', 'my other app'))
+        self.config = os.path.join(self.home, '.claude')
+        for path in (os.path.join(self.work, '.git'), os.path.join(self.other, '.git'), os.path.join(self.other, 'src'),
+                     os.path.join(self.config, 'skills', '.git'), os.path.join(self.home, '.git'), os.path.join(top, 'plain')):
+            os.makedirs(path)
+        self.top = top
+        p = unittest.mock.patch.dict(os.environ, {'HOME': self.home, 'CLAUDE_CONFIG_DIR': self.config,
+                                                  'CLAUDE_CODE_ENTRYPOINT': 'cli', 'CLAUDE_UNATTENDED': ''})
+        p.start()
+        self.addCleanup(p.stop)
+        os.environ.pop('CLAUDE_PROJECT_DIR', None)
+
+    def note(self, brief, kind='orchestrator', child=None, **extra):
+        """What a new agent with this brief is told by the router."""
+        own_state(self)
+        self.assertFalse(self.denied(self.spawn(kind, prompt=brief)))
+        hook = dict(dict(hook_event_name='SubagentStart', session_id=self.sid, agent_id='o1', agent_type=kind,
+                         cwd=self.work), **extra)
+        out = route.decide({k: v for k, v in hook.items() if v is not None})
+        return out['hookSpecificOutput']['additionalContext'] if out else ''
+
+    def settings(self, folder, text, name='settings.json'):
+        os.makedirs(os.path.join(folder, '.claude'), exist_ok=True)
+        path = os.path.join(folder, '.claude', name)
+        with open(path, 'w') as f:
+            f.write(text if isinstance(text, str) else json.dumps(text))
+        self.addCleanup(lambda: os.path.exists(path) and os.remove(path))
+        return path
+
+    def test_it_names_the_folder_and_the_way_to_stop_the_prompts(self):
+        text = self.note(f'Build the form in {self.other}/src/form.py and test it.')
+        for part in (f'`{self.other}`', 'permission prompt', 'permissions.additionalDirectories', 'settings.json', '/add-dir'):
+            self.assertIn(part, text)
+        self.assertNotIn('/src', text)   # the project folder, not the file
+        self.assertLess(len(text) - len(self.other), 500)
+
+    def test_the_ways_a_brief_writes_a_path(self):
+        for brief in (f'Work in {self.other}.', f'Repo: "{self.other}" (branch main)', f'Read `{self.other}/src/a b.py`, then go.',
+                      f'In\n{self.other}/new folder/x.md\nwrite it', f'({self.other}/src)', f'See {self.other}/src/a.py:12',
+                      f'Compare {self.work}/a and {self.other}/b'):
+            self.assertIn(f'`{self.other}`', self.note(brief), brief)
+        os.rename(self.other, os.path.join(self.home, 'app'))
+        self.assertIn(f'`{self.home}/app`', self.note('Work in ~/app/src.'))
+
+    def test_a_folder_with_project_notes_and_no_git_counts(self):
+        root = os.path.join(self.top, 'notes')
+        os.makedirs(os.path.join(root, 'docs'))
+        self.assertEqual(self.note(f'Work in {root}.'), '')
+        open(os.path.join(root, 'docs', 'PROJECT.md'), 'w').close()
+        self.assertIn(f'`{root}`', self.note(f'Work in {root}/docs.'))
+
+    def test_it_says_nothing_about_other_paths(self):
+        for brief in ('Build it.', f'Work in {self.work}/src.', f'Look in {self.top}/plain/x.', 'GET /api/users and/or /',
+                      'Read https://example.com/a/b', f'Read {self.config}/skills/x/SKILL.md', f'Tidy {self.home}/notes.txt',
+                      '~ and ~/', f'{self.top}/gone/x', '/'):
+            self.assertEqual(self.note(brief), '', brief)
+
+    def test_only_a_newly_started_orchestrator_hears_it(self):
+        brief = f'Work in {self.other}.'
+        self.assertEqual(self.note(brief, 'worker-sonnet'), '')
+        self.assertTrue(self.note(brief))
+        self.assertIsNone(self.event('SubagentStart', 'o1', 'orchestrator'))   # resumed
+        hook = dict(session_id=self.sid, agent_id='o1', agent_type='orchestrator', cwd=self.work)
+        for more in (dict(hook_event_name='SubagentStart'), dict(hook_event_name='SessionStart', source='compact'),
+                     dict(hook_event_name='SubagentStart', agent_id='o2')):   # o2: no spawn waits for it
+            self.assertIsNone(route.decide(dict(hook, **more)))
+
+    def test_a_working_folder_of_any_kind_is_no_news(self):
+        brief = f'Work in {self.other}/src.'
+        self.assertEqual(self.note(brief, cwd=self.other), '')
+        self.assertEqual(self.note(brief, cwd=self.top), '')
+        with unittest.mock.patch.dict(os.environ, CLAUDE_PROJECT_DIR=self.other):
+            self.assertEqual(self.note(brief), '')
+        for folder in (self.home, self.work):
+            for name in ('settings.json', 'settings.local.json'):
+                for added in (self.other, self.top, '../my other app' if folder == self.work else '~/../my other app'):
+                    path = self.settings(folder, {'permissions': {'additionalDirectories': [added]}}, name)
+                    self.assertEqual(self.note(brief), '', (path, added))
+                    os.remove(path)
+        self.settings(self.home, {'permissions': {'additionalDirectories': [self.work]}})
+        self.assertTrue(self.note(brief))
+        with unittest.mock.patch.dict(os.environ, CLAUDE_PROJECT_DIR=self.work):   # the shell moved, the project did not
+            self.settings(self.work, {'permissions': {'additionalDirectories': [self.other]}})
+            self.assertEqual(self.note(brief, cwd=os.path.join(self.top, 'plain')), '')
+
+    def test_it_says_nothing_when_it_cannot_tell(self):
+        brief = f'Work in {self.other}.'
+        self.assertEqual(self.note(brief, cwd=None), '')
+        for bad in ('{not json', '[1]', {'permissions': 5}, {'permissions': {'additionalDirectories': 'x'}},
+                    {'permissions': {'additionalDirectories': [5]}}):
+            path = self.settings(self.home, bad)
+            self.assertEqual(self.note(brief), '', bad)
+            os.remove(path)
+        for fine in ({}, {'permissions': {}}, {'permissions': {'additionalDirectories': []}}):
+            self.settings(self.home, fine)
+            self.assertTrue(self.note(brief), fine)
+
+    def test_it_says_nothing_when_the_session_does_not_prompt(self):
+        brief = f'Work in {self.other}.'
+        for mode in ('bypassPermissions', 'dontAsk', 'auto'):
+            self.assertEqual(self.note(brief, permission_mode=mode), '', mode)
+        for mode in ('default', 'acceptEdits', None):
+            self.assertTrue(self.note(brief, permission_mode=mode), mode)
+        with unittest.mock.patch.dict(os.environ, CLAUDE_UNATTENDED='1'):   # nobody is there to answer a prompt
+            self.assertEqual(self.note(brief), '')
+
+    def test_it_follows_the_other_start_text_and_stays_under_the_cap(self):
+        roots = [os.path.join(self.top, f'{i}' + 'x' * 200, 'y' * 200) for i in range(9)]
+        for root in roots:
+            os.makedirs(os.path.join(root, '.git'))
+        with unittest.mock.patch.object(handslevel, 'sub_text', lambda hook: 'z' * 1300):   # longer than it can be
+            text = self.note(' then '.join(roots + roots))
+        self.assertTrue(text.startswith('z' * 1300 + '\n'))
+        self.assertEqual([r in text for r in roots], [True] * 3 + [False] * 6)
+        self.assertIn('and 6 more', text)
+        self.assertLess(len(text), 5000)   # Claude Code cuts one hook's text at 10,000
+
+    def test_an_error_in_it_costs_nothing(self):
+        with unittest.mock.patch.object(route, 'outside_projects', side_effect=RuntimeError), \
+             unittest.mock.patch.object(handslevel, 'sub_text', lambda hook: 'HANDS'):
+            self.assertEqual(self.note(f'Work in {self.other}.'), 'HANDS')
+
+    def test_a_long_brief_full_of_slashes_is_read_quickly(self):
+        began = time.time()
+        self.assertEqual(self.note('/a b c d e f g h ' * 20_000), '')
+        self.assertLess(time.time() - began, 3)
+
+
 class OrchestratorHandoff(unittest.TestCase):
     """Only the main chat starts an orchestrator. One near its limit ends on a HANDOFF and main starts the next."""
     setUp, spawn, event, denied, reason = Spawns.setUp, Spawns.spawn, Spawns.event, Spawns.denied, Spawns.reason
