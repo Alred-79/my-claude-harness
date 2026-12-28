@@ -2008,6 +2008,17 @@ class HandsOffReview(unittest.TestCase):
         self.check_each(('rails db:drop', 'bin/rails db:drop', 'rake db:drop', 'RAILS_ENV=production rake db:drop'),
                         ('rails db:migrate', 'rake test', 'rails server'))
 
+    def test_a_database_drop_or_reset_task_surfaces_behind_any_program(self):
+        self.check_each(
+            ('bundle exec rails db:drop', 'bundle exec rake db:drop:all', 'rails db:reset', 'bin/rake db:reset',
+             'docker compose exec web rails db:drop', 'docker compose run --rm web bin/rails db:reset', '"$RAILS" db:drop',
+             'npm run db:reset', 'pnpm db:drop', 'npx foo db:drop', 'spring rails db:drop', 'rails db:{drop,create}',
+             'heroku run rails db:drop', 'rake test db:drop:primary', 'bash -c "rails db:drop"', 'dotenv -- rails db:drop'),
+            ('grep -rn db:drop lib', 'echo db:drop', 'git log --grep db:reset', 'git grep db:drop', 'npm test -- --grep db:drop',
+             'npx jest --testNamePattern db:reset', 'rails db:migrate', 'rails db:rollback', 'npm run db:seed',
+             'rg db:reset', 'git commit -m "explain db:drop"', '[ "$t" = db:drop ] && echo no'))
+        self.assertEqual(run(json.dumps(payload(command="rails db:drop 'x")))[0], 2)   # a text that cannot be split
+
 
 class Install(unittest.TestCase):
     def test_install_adds_and_uninstall_removes_the_hook(self):

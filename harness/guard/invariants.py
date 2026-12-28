@@ -197,8 +197,8 @@ DROPS = re.compile(r'\bdrop\s+(?:database|schema)\b', re.I)
 # Forced database and push commands: the tool and the words that together are guarded, wherever they sit.
 FORCED = [('prisma', 'migrate', 'deploy'), ('prisma', 'migrate', 'reset'), ('prisma', '--force-reset'),
           ('prisma', '--accept-data-loss'), ('drizzle-kit', 'push', '--force'), ('supabase', 'db', 'push'),
-          ('amplify', 'push'), ('surge',), ('wrangler', 'd1', 'execute', '--remote'),
-          ('rails', 'db:drop'), ('rake', 'db:drop')]
+          ('amplify', 'push'), ('surge',), ('wrangler', 'd1', 'execute', '--remote')]
+DB_TASK = re.compile(r'db:(?:drop|reset)\S*')   # held as a word after any program: rails, rake, bundle exec, docker compose
 INSTALL_VERBS = {'install', 'i', 'add', 'ci', 'remove', 'uninstall'}   # these only name packages
 # Outward verbs, aliases included (gh 2.73 `<group> <verb> --help` ALIASES: pr/issue/release/repo/gist new, secret and
 # variable remove; group aliases cs and rs).
@@ -1029,6 +1029,9 @@ def simple(words, redirects, bodies, ctx, depth, piped=None, fed=False):
         (built or name == 'git' or 'git' in low or name.startswith('git-')) and {name[4:], *low} & GIT_WORDS))
     if ctx.compound and (guarded or (not reads and 'docs/decisions' in ctx.text and any('$' in a for a in args))):
         ctx.own.append(unmark(re.sub('\\$\x06\\d*\x06', '$(...)', ' '.join(words)))[:80])
+    task = next(filter(DB_TASK.fullmatch, naming_words(args)), None)
+    if task and not reads and name != 'git' and not name.startswith('git-'):
+        real(ctx, f'the database task {task[:40]}')
     if built:
         # A $VAR with no guarded word passes, and in a compound form so does a case pattern or a word of a test.
         if guarded or any(GUARDED_CODE.search(a) for a in args) or not (ctx.compound or re.fullmatch(r'[^{*?[]+', name)):
@@ -2072,7 +2075,7 @@ def analyse(hook):
         try:
             analyse_text(command, ctx)
         except Unreadable:   # a text the hook cannot split
-            if GUARDED_TEXT.search(command) or SHIPS.search(command) or 'decision' in cwd.lower() or \
+            if GUARDED_TEXT.search(command) or SHIPS.search(command) or DB_TASK.search(command) or 'decision' in cwd.lower() or \
                     any(all(w in command for w in entry) for entry in FORCED):
                 raise
         if ctx.commits and not ctx.deny:
