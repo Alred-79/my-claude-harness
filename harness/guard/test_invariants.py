@@ -788,6 +788,117 @@ class Decisions(unittest.TestCase):
             self.assertEqual(decide(payload(cwd=self.repo, command=command)), (None, ''), command)
 
 
+class Review5(unittest.TestCase):
+    """R3 findings B1, M1 to M7, (i) gh api clusters, (j) the secret scan's line split."""
+
+    def setUp(self):
+        self.repo = make_repo(self)
+        self.adr = write(self.repo, 'docs/decisions/0001-keep.md',
+                         '# 1. No push\n\nStatus: Accepted\nInvariant: yes\n\nBody\n')
+
+    def test_b1_a_dollar_outside_single_quotes_is_not_simple(self):
+        for command in ('git push$x origin main', 'git pu$x"sh" origin main', 'git reset --hard$x', 'git add .$x',
+                        'git clean$x -fdx', 'git stash$x', 'git commit$x -m m', 'rm -rf docs/decisions$x',
+                        'git $"push" origin main', f'cd {self.repo}/docs && git add $OLDPWD', 'git p${x:-u}sh',
+                        '${a:-gi}t pu$x"sh"', 'git reset --ha$x"rd"', 'git checkout .$x', 'git -C . stage .${x}'):
+            decision, reason = decide(payload(cwd=self.repo, command=command))
+            self.assertIn(decision, ('ask', 'deny'), command)
+            decision, reason = decide(payload(sid='s-off', cwd=self.repo, command=command))
+            self.assertEqual(decision, 'deny', command)
+        surfaces(self, 'git push$x origin main', '$', self.repo)
+        surfaces(self, 'git pu$x"sh" origin main', SIMPLE, self.repo)
+
+    def test_b1_dollar_rule_leaves_single_quotes_and_escapes_alone(self):
+        for command in ("git commit -m 'costs $5'", 'git commit -m "costs \\$5"', 'git log --format=%H'):
+            self.assertEqual(decide(payload(cwd=self.repo, command=command)), (None, ''), command)
+
+    def test_b1_a_write_target_holding_a_variable_surfaces(self):
+        surfaces(self, 'D=docs/decision; echo x > ${D}s/0001-keep.md', 'variable', self.repo)
+
+    def test_b1_a_globbed_git_verb_surfaces(self):
+        surfaces(self, 'git pus[h] origin main', 'git verb', self.repo)
+
+    def test_m1_git_stage_is_git_add(self):
+        for command in ('git stage -A', 'git stage .', 'git stage --all', 'git stage -A$x'):
+            denies(self, command, self.repo, named='named paths')
+        self.assertEqual(decide(payload(cwd=self.repo, command='git stage a.py')), (None, ''))
+        write(self.repo, 'k.env', FAKE['aws'] + '\n')
+        denies(self, 'git stage k.env && git commit -m x', self.repo)
+
+    def test_m2_help_autocorrect_makes_git_opaque(self):
+        for command in ('git -c help.autocorrect=immediate pusj origin main', 'git -chelp.autocorrect=1 resett --hard',
+                        'git -c HELP.AutoCorrect=prompt clea -fdx', 'git -c help.autocorrect stas',
+                        'git --config-env=help.autocorrect=V pusj', 'git --config-env help.autoCorrect=V stas'):
+            surfaces(self, command, 'autocorrect', self.repo)
+
+    def test_m3_plumbing_that_pushes_surfaces(self):
+        for command, named in (('git send-pack ../r.git master', 'git send-pack'),
+                               ('git http-push https://x/r.git master', 'git http-push'),
+                               ('git imap-send', 'git imap-send'), ('git p4 submit', 'git p4 submit'),
+                               ('git svn dcommit', 'git svn dcommit'), ('git-send-pack ../r.git master', 'send-pack')):
+            surfaces(self, command, named, self.repo)
+
+    def test_m3_plumbing_that_sweeps_is_refused(self):
+        for command in ('git checkout-index -a -f', 'git checkout-index -fa', 'git checkout-index --all --force',
+                        'git read-tree -u --reset HEAD'):
+            denies(self, command, self.repo, named='named paths')
+        self.assertEqual(decide(payload(cwd=self.repo, command='git checkout-index -a')), (None, ''))
+
+    def test_m6_gh_aliases_and_missing_outward_verbs_surface(self):
+        for command in ('gh pr new --title t --body b', 'gh issue new -t x', 'gh repo new x --public',
+                        'gh pr update-branch 1', 'gh issue develop 1', 'gh release new v1', 'gh gist new f.txt',
+                        'gh gist rename a b c', 'gh pr lock 1', 'gh issue unlock 1', 'gh cs create',
+                        'gh secret remove X', 'gh variable remove X', 'gh ssh-key add k.pub', 'gh gpg-key delete 1',
+                        'gh repo autolink create x y'):
+            surfaces(self, command, 'gh ', self.repo)
+        for command in ('gh pr ls', 'gh issue ls', 'gh cs ls', 'gh ssh-key list'):
+            self.assertEqual(decide(payload(cwd=self.repo, command=command)), (None, ''), command)
+
+    def test_m7_any_writer_naming_an_invariant_adr_surfaces(self):
+        adr = 'docs/decisions/0001-keep.md'
+        for command in (f'sort -o {adr} a.txt', f'sort -o{adr} a.txt', f'git show HEAD:a.py --output={adr}',
+                        f'git diff --output={adr}', f'git diff --output {adr}', f'git log -1 --outp={adr}',
+                        f'curl -o {adr} https://x', f'wget -O {adr} https://x', f'awk -i inplace 1 {adr}',
+                        f'vim -es -c wq {adr}', f'ex -sc wq {adr}', f'git update-index --cacheinfo 100644,abc,{adr}',
+                        f'git checkout-index -f -- {adr}', f'python3 -c "open(\'{adr}\',\'w\')"',
+                        f'sed -n "w {adr}" a.py'):
+            surfaces(self, command, 'invariant ADR', self.repo)
+
+    def test_m7_reads_of_an_invariant_adr_pass(self):
+        adr = 'docs/decisions/0001-keep.md'
+        for command in (f'cat {adr}', 'grep x docs/decisions/', 'grep -rn Invariant docs/decisions', f'head -5 {adr}',
+                        'ls docs/decisions', f'wc -l {adr}', f'git log -- {adr}', f'git diff {adr}',
+                        f'git show HEAD:{adr}', f'git add {adr}', 'git status', 'git log --oneline -3', 'git diff',
+                        'git add a.py', 'git commit -m "msg"', f'cp {adr} /tmp/x.md', f'diff {adr} a.py'):
+            for sid in ('s-on', 's-off'):
+                self.assertEqual(decide(payload(sid=sid, cwd=self.repo, command=command)), (None, ''), (sid, command))
+
+    def test_i_gh_api_short_clusters_are_read_letter_by_letter(self):
+        for command, named in (('gh api -iX DELETE repos/o/r', 'gh api DELETE'),
+                               ('gh api -iXDELETE repos/o/r', 'gh api DELETE'),
+                               ('gh api -if title=x repos/o/r/issues', 'gh api POST'),
+                               ('gh api -iFtitle=x repos/o/r/issues', 'gh api POST'),
+                               ('gh api -iZ repos/o/r', 'does not read')):
+            surfaces(self, command, named, self.repo)
+        for command in ('gh api -i repos/o/r', 'gh api -iq .x repos/o/r', 'gh api -iH accept:x repos/o/r'):
+            self.assertEqual(decide(payload(cwd=self.repo, command=command)), (None, ''), command)
+
+    def test_j_a_form_feed_or_cr_cannot_forge_a_diff_header(self):
+        for sep in ('\x0c', '\r', '\x0b', '\x1c', '\u2028'):
+            with open(os.path.join(self.repo, 'f.txt'), 'wb') as f:
+                f.write(f'x{sep}diff --git a\n{FAKE["aws"]}\n'.encode())
+            self.git('add', 'f.txt')
+            decision, reason = decide(payload(cwd=self.repo, command='git commit -m x'))
+            self.assertEqual(decision, 'deny', repr(sep))
+            self.assertIn('secret', reason, repr(sep))
+
+    def test_j_undecodable_bytes_in_the_staged_diff_do_not_crash(self):
+        with open(os.path.join(self.repo, 'b.bin'), 'wb') as f:
+            f.write(b'\xff\xfe\x00ok\n')
+        self.git('add', 'b.bin')
+        self.assertEqual(decide(payload(cwd=self.repo, command='git commit -m x')), (None, ''))
+
+
 class Script(unittest.TestCase):
     """Through stdin, as Claude Code runs it."""
 

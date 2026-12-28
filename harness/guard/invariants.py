@@ -28,8 +28,14 @@ path checked for an ADR, a folder delete too big to search, any GIT_* assignment
 or commit, a launcher option it does not know, wrappers that run a string (watch, script, su, ssh, parallel and more),
 xargs feeding a shell or checked command, and a single word command string. It still reads them as best it can, so a
 sweep or secret inside is still refused.
-It matches strings: a script file, an alias or function it cannot see (shell aliases, git config aliases), a variable
-holding the command, a built up name, or a program that runs commands itself (python -c, make) gets past.
+A $ outside single quotes ($PWD and $HOME aside) makes a command not simple when it holds a guarded word, a word the
+parser reads (git, gh, rm, writers, cloud tools), or a guarded word once quotes and $ expansions are taken out. A write
+path holding a variable surfaces. Any program or git verb outside a short read only list that names an invariant ADR
+(also after =, a comma, inside code or glued to an option) surfaces. git stage is git add, -c help.autocorrect and a
+wildcard in the git verb are not read, and send-pack, http-push, imap-send, p4 submit and svn dcommit surface.
+It matches strings: a script file, an alias or function it cannot see (shell aliases, git config aliases, gh aliases),
+git config set in an earlier call (help.autocorrect), a command built with no guarded or parsed word in its text, or a
+program that runs commands itself (python -c, make) gets past.
 Any error while reading a call exits 2, and the hook is registered with onFailure block.
 """
 import glob, json, os, re, shlex, subprocess, sys
@@ -143,12 +149,18 @@ VERCEL_READ = {'ls', 'list', 'inspect', 'pull', 'help', 'switch'}
 PUBLISH = {'npm': {'publish', 'unpublish'}, 'pnpm': {'publish'}, 'bun': {'publish'}, 'twine': {'upload'},
            'cargo': {'publish', 'yank'}, 'gem': {'push', 'yank'}, 'poetry': {'publish'}, 'uv': {'publish'},
            'flit': {'publish'}, 'hatch': {'publish'}}
-GH = {'pr': {'create', 'merge', 'comment', 'review', 'close', 'edit', 'ready', 'reopen'},
-      'issue': {'create', 'comment', 'close', 'edit', 'delete', 'reopen', 'transfer', 'lock', 'unlock', 'pin', 'unpin'},
-      'release': {'create', 'upload', 'delete', 'edit', 'delete-asset'},
-      'repo': {'create', 'delete', 'edit', 'rename', 'archive', 'unarchive', 'fork', 'sync', 'deploy-key'},
-      'gist': {'create', 'delete', 'edit'}, 'workflow': {'run', 'enable', 'disable'}, 'run': {'rerun', 'cancel', 'delete'},
-      'secret': {'set', 'delete', 'remove'}, 'variable': {'set', 'delete'}, 'label': {'create', 'edit', 'delete', 'clone'},
+# Outward verbs, aliases included (gh 2.73 `<group> <verb> --help` ALIASES: pr/issue/release/repo/gist new, secret and
+# variable remove; group aliases cs and rs).
+GH = {'pr': {'create', 'new', 'merge', 'comment', 'review', 'close', 'edit', 'ready', 'reopen', 'lock', 'unlock',
+             'update-branch'},
+      'issue': {'create', 'new', 'comment', 'close', 'edit', 'delete', 'reopen', 'transfer', 'lock', 'unlock', 'pin',
+                'unpin', 'develop'},
+      'release': {'create', 'new', 'upload', 'delete', 'edit', 'delete-asset'},
+      'repo': {'create', 'new', 'delete', 'edit', 'rename', 'archive', 'unarchive', 'fork', 'sync', 'deploy-key',
+               'autolink'},
+      'gist': {'create', 'new', 'delete', 'edit', 'rename'}, 'workflow': {'run', 'enable', 'disable'},
+      'run': {'rerun', 'cancel', 'delete'}, 'ssh-key': {'add', 'delete'}, 'gpg-key': {'add', 'delete'},
+      'secret': {'set', 'delete', 'remove'}, 'variable': {'set', 'delete', 'remove'}, 'label': {'create', 'edit', 'delete', 'clone'},
       'cache': {'delete'}, 'codespace': {'create', 'delete', 'edit'},
       'discussion': {'create', 'comment', 'close', 'delete', 'edit'}, 'ruleset': {'create', 'delete', 'edit'},
       'project': {'create', 'delete', 'edit', 'close', 'copy', 'link', 'item-add', 'item-create', 'item-edit',
@@ -162,6 +174,24 @@ MCP_SCHEDULED = {'message', 'messages', 'email', 'post', 'tweet', 'send'}   # wi
 ARTIFACT_OUTWARD = {'delete', 'remove', 'trash', 'share', 'unshare', 'send', 'post', 'comment'}
 WRITERS_ALL = {'tee', 'rm', 'unlink', 'truncate', 'mv', 'shred'}
 WRITERS_LAST = {'cp', 'ln', 'install', 'rsync'}
+# Programs that only read the files they name. Any other program, or git verb, naming an invariant ADR surfaces.
+READ_ONLY = {'cat', 'head', 'tail', 'grep', 'egrep', 'fgrep', 'rg', 'wc', 'ls', 'stat', 'file', 'diff', 'cmp', 'md5',
+             'md5sum', 'shasum', 'sha1sum', 'sha256sum', 'cksum', 'realpath', 'readlink', 'basename', 'dirname', 'test',
+             '[', 'du', 'nl', 'od', 'hexdump', 'strings', 'echo', 'printf', 'jq', 'cut', 'comm', 'paste', 'join', 'tac',
+             'rev', 'bat', 'less', 'more', 'cd'}
+GIT_READ_ONLY = {'status', 'log', 'diff', 'show', 'blame', 'annotate', 'grep', 'ls-files', 'ls-tree', 'cat-file',
+                 'rev-parse', 'add', 'commit', 'check-ignore', 'check-attr', 'shortlog', 'describe', 'rev-list',
+                 'whatchanged', 'diff-tree', 'diff-index', 'diff-files', 'range-diff'}
+ADR_WORD = re.compile(r'[^\s\'"=,:;()<>|&`]*decisions[^\s\'"=,:;()<>|&`]*', re.I)
+
+
+def names_adr(words, ctx):
+    """Surfaces a word that names an invariant ADR anywhere in it (after an =, a comma, inside code, or glued to a
+    short option)."""
+    for w in words:
+        for found in ADR_WORD.findall(w):
+            for p in [found, *([found[2:]] if short(found) else [])]:
+                adr_target(p, ctx)
 INVARIANT = re.compile(r'^[\s*_>#-]*invariant[\s*_]*:[\s*_]*yes\b', re.I | re.M)
 
 
@@ -195,7 +225,7 @@ def opaque(ctx, what):
 
 # Words of a guarded step, matched anywhere, case blind, between non word characters (so git-push and $'push' count).
 GUARDED = re.compile(
-    r'(?<![A-Za-z0-9_])(push|reset|checkout|restore|stash|clean|add|commit|switch|worktree|send-email|gh|curl|wget|rm|'
+    r'(?<![A-Za-z0-9_])(push|reset|checkout|restore|stash|stage|clean|add|commit|switch|worktree|send-email|gh|curl|wget|rm|'
     r'publish|unpublish|deploy|redeploy|upload|yank|vercel)(?![A-Za-z0-9_])|'
     r'(?<![A-Za-z0-9_-])(decisions)(?=/)|(?<=/)(decisions)(?![A-Za-z0-9_-])', re.I)
 NOT_SIMPLE = [('|', 'a pipe'), (';', 'a ;'), ('&', 'an & or &&'), ('\n', 'more than one line'), ('\r', 'a CR'),
@@ -212,8 +242,8 @@ PRECOMMANDS = {'sudo', 'doas', 'env', 'timeout', 'nice', 'ionice', 'nohup', 'std
                'readonly', 'export', 'let'}
 CD_PREFIX = re.compile(r'[ \t]*cd[ \t]+(?:"(/[A-Za-z0-9 /._-]*)"|\'(/[A-Za-z0-9 /._-]*)\'|(/[A-Za-z0-9/._-]*))'
                        r'[ \t]*&&[ \t]*')
-GATE_HINT = (' Run each guarded step as its own single simple command, with no pipes, &&, ;, redirections, $( or '
-             'here-documents, and write a commit message with -m "plain text" or -F <file>.')
+GATE_HINT = (' Run each guarded step as its own single simple command, with no pipes, &&, ;, redirections, $ '
+             'variables, $( or here-documents, and write a commit message with -m "plain text" or -F <file>.')
 
 
 def not_simple(text):
@@ -226,6 +256,8 @@ def not_simple(text):
     for chars, why in NOT_SIMPLE:
         if chars in text:
             return why
+    if unquoted_dollar(text):
+        return DOLLAR_WHY
     words = text.split()
     if not words:
         return None
@@ -240,15 +272,58 @@ def not_simple(text):
     return None
 
 
+DOLLAR_WHY = 'a $ variable or expansion'
+EXPANSION = r'\$(?:\{[^}]*\}|[A-Za-z_]\w*|[0-9@*#?$!-])'
+DEFAULT_WORD = re.compile(r'\$\{[#!]?\w*(?:\[[^]]*\])?:?[-=+?]([^}]*)\}')   # ${x:-word} stands for word when x is unset
+
+
+KNOWN_VARS = re.compile(r'\$(?:\{(?:PWD|HOME)\}|(?:PWD|HOME)(?![A-Za-z0-9_]))')   # the parser fills these in
+
+
+def unquoted_dollar(text):
+    """Whether a $ stands outside single quotes and is not escaped, so the shell expands it. $PWD and $HOME, which the
+    parser reads as the folder and home, do not count."""
+    quote, i = None, 0
+    while i < len(text):
+        c = text[i]
+        if quote == "'":
+            quote = None if c == "'" else quote
+        elif c == '\\':
+            i += 1
+        elif c == '$' and KNOWN_VARS.match(text, i):
+            i = KNOWN_VARS.match(text, i).end()
+            continue
+        elif c == '$':
+            return True
+        elif c == '"':
+            quote = None if quote == '"' else '"'
+        elif c == "'" and quote is None:
+            quote = "'"
+        i += 1
+    return False
+
+
+def spellings(text):
+    """The raw text, and the words it can stand for once quotes, backslashes and $ expansions are taken out (an
+    expansion with a default value left as that value)."""
+    unquote = lambda t: re.sub(r"\$'|[\'\"\\]", '', t)
+    return [text, unquote(text), unquote(re.sub(EXPANSION, '', text)),
+            unquote(re.sub(EXPANSION, '', DEFAULT_WORD.sub(r'\1', text)))]
+
+
 def gate(text, ctx):
-    """A guarded word in a command that is not one simple command: an always surface step."""
-    bare = re.sub(r"\$'|[\'\"\\]", '', text)
-    m = GUARDED.search(text) or GUARDED.search(bare)
-    if not m:
-        return
-    why = not_simple(text)
+    """A guarded word in a command that is not one simple command, or a $ expansion in a command that holds a guarded
+    word or one the parser reads: an always surface step."""
+    spelled = spellings(text)
+    m = next((m for t in spelled for m in [GUARDED.search(t)] if m), None)
+    if m:
+        word, why = next(g for g in m.groups() if g), not_simple(text)
+    else:
+        m = next((m for t in spelled for m in PREFILTER.finditer(t) if m.group(0) != '>'), None)
+        if not m or not unquoted_dollar(text):
+            return
+        word, why = m.group(0), DOLLAR_WHY
     if why:
-        word = next(g for g in m.groups() if g)
         ctx.surface.append(f'a guarded step ({word.lower()}) in a command that is {SIMPLE_WORDS} ({why}), which the '
                            'hook does not read')
         ctx.hint = GATE_HINT
@@ -623,6 +698,9 @@ def simple(words, redirects, bodies, ctx, depth, piped=None, fed=False):
         return
     name, args = os.path.basename(words[0]).lower(), words[1:]
     fed = fed or any('<' in op for op, _ in redirects)
+    if name not in READ_ONLY and name not in WRITERS_ALL and name not in WRITERS_LAST and name not in ('dd', 'git') \
+            and not name.startswith('git-'):
+        names_adr(args, ctx)   # any other program that names an invariant ADR may write it
     if re.search(r'\s', words[0]):
         opaque(ctx, f'`{words[0][:40]}` as a single word command string')
     if 'xargs' in ctx.via and (name in SHELLS or name in RUNNERS or name in ('eval', 'source', '.') or
@@ -836,6 +914,10 @@ def sweeping(paths, base):
     return any(wide(p, base) for p in paths) or (excluded and len(excluded) == len(paths))
 
 
+GIT_OUTWARD = {'push', 'send-email', 'send-pack', 'http-push', 'imap-send'}
+GIT_OUTWARD_VERBS = {'subtree': {'push'}, 'lfs': {'push'}, 'p4': {'submit'}, 'svn': {'dcommit', 'branch', 'tag'}}
+
+
 def git(args, ctx, depth=0):
     if depth > MAX_DEPTH:
         raise Unreadable('nested too deep')
@@ -845,8 +927,16 @@ def git(args, ctx, depth=0):
         if a[:2] in ('-C', '-c') and len(a) > 2:   # glued value
             args = [*args[:i], a[:2], a[2:], *args[i + 1:]]
             a = args[i]
+        elif a.startswith('--') and '=' in a and a.split('=', 1)[0] in GIT_VALUED:
+            args = [*args[:i], *a.split('=', 1), *args[i + 1:]]
+            a = args[i]
         if a in GIT_VALUED and i + 1 < len(args):
             globals_ += [a, args[i + 1]]
+            key = args[i + 1].split('=', 1)[0].lower() if a in ('-c', '--config-env') else ''
+            if key == 'help.autocorrect':
+                opaque(ctx, f'git {a} help.autocorrect, which runs the verb git guesses from a misspelled one')
+            elif key.startswith('alias.') and a == '--config-env':
+                opaque(ctx, 'git --config-env alias, an alias read from the environment')
             m = re.match(r'alias\.([^=]+)=(.*)$', args[i + 1], re.I | re.S) if a == '-c' else None
             if m:
                 aliases[m.group(1).lower()] = m.group(2)
@@ -857,6 +947,9 @@ def git(args, ctx, depth=0):
     if i >= len(args):
         return
     sub, rest = args[i].lower(), args[i + 1:]
+    sub = 'add' if sub == 'stage' else sub   # git stage is git add
+    if any(c in sub for c in '*?['):
+        return opaque(ctx, f'the git verb {sub[:40]} holding a wildcard')
     if sub in aliases:   # an alias set in this command
         value = aliases[sub]
         if value.startswith('!'):
@@ -877,6 +970,11 @@ def git(args, ctx, depth=0):
             base = os.path.normpath(os.path.join(base, os.path.expanduser(globals_[j + 1])))
             rooted = rooted or os.path.isabs(os.path.expanduser(globals_[j + 1]))
     env = {**ctx.env, **ctx.cmd_env}
+    if sub not in GIT_READ_ONLY:
+        names_adr(rest, ctx)
+    for j, a in enumerate(rest):   # diff, show and log write a file with --output
+        if lopt(a, '--output'):
+            adr_target(a.split('=', 1)[1] if '=' in a else (rest[j + 1] if j + 1 < len(rest) else ''), ctx)
     if sub in ('add', 'commit', 'commit-tree') or any(lopt(a, '--continue') for a in rest):
         for g in globals_:
             if g in ('-C', '--git-dir', '--work-tree') or g.startswith(('--git-dir=', '--work-tree=')):
@@ -915,6 +1013,10 @@ def git(args, ctx, depth=0):
         if verb not in ('list', 'show'):
             return sweep()
     if sub == 'clean':
+        return sweep()
+    flag = lambda long, letter: any(lopt(a, long) or (short(a) and letter in a) for a in rest)
+    if (sub == 'checkout-index' and flag('--all', 'a') and flag('--force', 'f')) or \
+            (sub == 'read-tree' and any(lopt(a, '--reset') for a in rest) and flag('-u', 'u')):
         return sweep()
     if sub == 'worktree' and next((a for a in rest if not a.startswith('-')), None) == 'add':
         ctx.deny.append('`git worktree add`: this harness uses no worktrees, so it is refused at every level. Work in '
@@ -993,10 +1095,11 @@ def git(args, ctx, depth=0):
                 opaque(ctx, f'the git pathspec {p[:60]} with magic or a wildcard')
                 continue
             adr_target(p, ctx, tree=not (sub == 'mv' and k == len(named) - 1), base=base if rooted else None)
-    if sub in ('push', 'send-email'):
+    if sub in GIT_OUTWARD:
         ctx.surface.append(f'git {sub}')
-    if sub in ('subtree', 'lfs') and [a for a in rest if not a.startswith('-')][:1] == ['push']:
-        ctx.surface.append(f'git {sub} push')
+    verb = next((a for a in rest if not a.startswith('-')), None)
+    if verb in GIT_OUTWARD_VERBS.get(sub, ()):
+        ctx.surface.append(f'git {sub} {verb}')
 
 
 # ---- other tools
@@ -1021,9 +1124,13 @@ def cloud(name, args, ctx):
                 return
 
 
+GH_GROUPS = {'cs': 'codespace', 'rs': 'ruleset'}
+
+
 def gh(args, ctx):
     words = [a for j, a in enumerate(args) if not a.startswith('-') and
              (j == 0 or args[j - 1] not in ('-R', '--repo', '--hostname'))]
+    words[:1] = [GH_GROUPS.get(w, w) for w in words[:1]]
     if len(words) >= 2 and words[1] in GH.get(words[0], ()):
         ctx.surface.append(f'gh {words[0]} {words[1]}')
         return
@@ -1034,6 +1141,7 @@ def gh(args, ctx):
 GH_API_VALUED = {'-X': 'method', '--method': 'method', '-f': 'field', '-F': 'field', '--field': 'field',
                  '--raw-field': 'field', '--input': 'input', '-H': '', '--header': '', '-q': '', '--jq': '', '-t': '',
                  '--template': '', '--cache': '', '--hostname': '', '-p': '', '--preview': ''}
+GH_API_FLAGS = 'i'   # the short options of gh api (2.73) that take no value
 
 
 def gh_api(args, ctx):
@@ -1042,16 +1150,30 @@ def gh_api(args, ctx):
     while j < len(args):
         a = args[j]
         if a.startswith('-') and len(a) > 1 and a != '--':
-            key, value = (a.split('=', 1) + [None])[:2] if a.startswith('--') else (a[:2], a[2:] or None)
-            kind = GH_API_VALUED.get(key)
-            if kind is not None and value is None:
-                value, j = (args[j + 1] if j + 1 < len(args) else ''), j + 1
-            if kind == 'method':
-                method = value
-            elif kind == 'field':
-                values.append(value)
-            elif kind == 'input':
-                given_input = True
+            if a.startswith('--'):
+                key, value = (a.split('=', 1) + [None])[:2]
+                opts = [(key, value)]
+            else:   # a short cluster, letter by letter: a valued letter takes the rest of the word
+                opts, pos = [], 1
+                while pos < len(a):
+                    key = '-' + a[pos]
+                    if key not in GH_API_VALUED and a[pos] not in GH_API_FLAGS:
+                        opaque(ctx, f'gh api {key}, an option the hook does not read')
+                        break
+                    if key in GH_API_VALUED:
+                        opts.append((key, a[pos + 1:] or None))
+                        break
+                    pos += 1
+            for key, value in opts:
+                kind = GH_API_VALUED.get(key)
+                if kind is not None and value is None:
+                    value, j = (args[j + 1] if j + 1 < len(args) else ''), j + 1
+                if kind == 'method':
+                    method = value
+                elif kind == 'field':
+                    values.append(value)
+                elif kind == 'input':
+                    given_input = True
         elif a != '--' and endpoint is None:
             endpoint = a
         j += 1
@@ -1117,6 +1239,7 @@ def adr_target(path, ctx, tree=False, base=None):
     base = base or ctx.cwd
     path = os.path.join(base, os.path.expanduser(expand(path, ctx.cwd)))
     if '$' in path:
+        opaque(ctx, f'a write to {path[-60:]}, a path holding a variable that may reach an invariant ADR')
         return
     try:
         spelled = braces(path)
@@ -1187,13 +1310,14 @@ def git_run(cwd, globals_, args, git_env=None):
     safe = ['-c', 'core.fsmonitor=false', '-c', 'core.hooksPath=/dev/null', '-c', 'diff.external=']
     env = dict(os.environ, **(git_env or {}), GIT_OPTIONAL_LOCKS='0', GIT_TERMINAL_PROMPT='0', GIT_NO_LAZY_FETCH='1')
     try:
-        r = subprocess.run(['git', *safe, *keep, *args], cwd=cwd, capture_output=True, text=True, errors='replace',
-                           timeout=GIT_TIMEOUT, stdin=subprocess.DEVNULL, env=env)
+        # bytes, decoded by hand: text mode would turn a \r in file content into a line break
+        r = subprocess.run(['git', *safe, *keep, *args], cwd=cwd, capture_output=True, timeout=GIT_TIMEOUT,
+                           stdin=subprocess.DEVNULL, env=env)
     except (OSError, subprocess.SubprocessError) as e:
         raise Unreadable(f'git: {e}')
     if r.returncode != 0:
-        raise Unreadable('git: ' + (r.stderr.strip().splitlines() or ['failed'])[-1][:200])
-    return r.stdout
+        raise Unreadable('git: ' + (r.stderr.decode('utf-8', 'replace').strip().splitlines() or ['failed'])[-1][:200])
+    return r.stdout.decode('utf-8', 'replace')
 
 
 def read_paths(cwd, globals_, path, git_env=None, ignored=False):
@@ -1227,9 +1351,10 @@ def read_paths(cwd, globals_, path, git_env=None, ignored=False):
 
 def added_lines(diff):
     """The added lines of a unified diff. Only the lines from a `diff --git` to the first @@ are headers, so an added
-    line that starts with ++ (shown as +++) is content."""
+    line that starts with ++ (shown as +++) is content. Lines end at \\n only, as git writes them, so a form feed or CR
+    in file content cannot start a forged header."""
     out, header = [], False
-    for line in diff.splitlines():
+    for line in diff.split('\n'):
         if line.startswith('diff --git '):
             header = True
         elif line.startswith('@@'):
