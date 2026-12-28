@@ -60,6 +60,10 @@ Where the work stands; finished work is taken out.
 - `git rm -r --cached .` is now refused as a sweep.
 - `git checkout-index -f --prefix=x/ -- *` is refused as a sweep even though it writes outside the work tree.
 - `less` with an `o` glued into an option value, such as `less -pfoo`, asks.
+- The safety hook does not read `git apply`, `tar -x`, `unzip` or `git checkout-index -f -- docs` writing over an ADR. It does not read `checkout-index --stdin` or GNU sed `e` either.
+- `gh ... --template '{{...}}'` and `--jq '{...}'` ask, since the gate counts any `{` in a gh command.
+- `git notes push` and other git verbs that reach a remote but are not listed pass the safety hook.
+- A package or cloud option value that equals an outward verb, such as `kubectl logs -c create pod`, now asks.
 - A symlink to docs/decisions made in an earlier call and used by a program outside the parser's list, with no glob in its words, still passes the ADR check.
 - The commit secret scan reads UTF-8 and UTF-16 only. Base64 or other encodings still carry a key past it.
 - A new ADR written with `Invariant: yes` passes; only an existing one is guarded.

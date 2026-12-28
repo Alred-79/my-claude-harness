@@ -1102,6 +1102,143 @@ class Review7(unittest.TestCase):
         self.assertEqual(ctx.surface, [])
 
 
+class Review8(unittest.TestCase):
+    """R5 findings F1 to F7 and the plugin items: built command names, nested braces, verbs after option values, git
+    shell strings, fast caps, $PWD and $HOME reassigned, every spelling expanded, gh third verbs, short option
+    clusters, the ADR check past the prefilter."""
+
+    def setUp(self):
+        self.repo = make_repo(self)
+        self.adr = write(self.repo, 'docs/decisions/0001-keep.md',
+                         '# 1. No push\n\nStatus: Accepted\nInvariant: yes\n\nBody\n')
+
+    def passes(self, *commands, cwd=None):
+        for command in commands:
+            for sid in ('s-on', 's-off'):
+                self.assertEqual(decide(payload(sid=sid, cwd=cwd or self.repo, command=command)), (None, ''),
+                                 (sid, command))
+
+    def test_f6_f7_a_command_name_built_from_a_brace_ansi_c_or_glob_surfaces(self):
+        for command in ("command {$'\\x67'it,--no-pager} $'\\x70'ush origin HEAD:main",
+                        "{$'\\x67'it,--exec-path=.} $'\\x70'ush origin HEAD:main",
+                        "command {$'\\x67'it,--no-pager} $'\\x72'eset --hard",
+                        "command {$'\\x67'it,--no-pager} $'\\x63'lean -fdx",
+                        "/usr/bin/gi? $'\\x70'ush origin HEAD:main", "/usr/bin/g[i]t $'\\x70'ush origin HEAD:main",
+                        '/usr/bin/gi? -C . pus[h] origin HEAD:main'):
+            surfaces(self, command, 'does not read', self.repo)
+        self.assertIn('push', ' '.join(invariants.spellings("git $'\\x70'ush")))
+        ctx = invariants.Ctx(self.repo)
+        for words in (['/usr/bin/gi?', 'pus[h]'], ['{git,x}', 'status'], ['$X', 'status'], ['nice', 'g*t', 'x']):
+            invariants.simple(words, [], [], ctx, 0)
+        self.assertEqual(len(ctx.surface), 4, ctx.surface)
+        self.passes('[ -f a.py ]', 'test -f a.py', "git log --format='%h %s'")
+
+    def test_f5_a_brace_expansion_holding_a_literal_brace_is_not_simple(self):
+        self.assertTrue(invariants.unquoted_brace('kubectl {ap,{}}ply'))
+        self.assertTrue(invariants.unquoted_brace('kubectl {{ap,x}}ply'))
+        self.assertFalse(invariants.unquoted_brace('kubectl {a, b}'))
+        for command in ('aws --region r --profile p s3 {cp,{}} s3://b/k', 'git p4 {submit,{}}',
+                        'kubectl -n a --context b --cluster c --user d {ap,{}}ply -f x.yaml'):
+            surfaces(self, command, 'does not read', self.repo)
+        self.passes('cp a.py{,.bak}', "docker inspect --format '{{.State.Status}}' c",
+                    "kubectl get pods -o 'jsonpath={.items[*].metadata.name}'", 'git show HEAD@{1}',
+                    'git log @{u}..HEAD --oneline')
+
+    def test_f4_package_and_cloud_verbs_after_option_values_surface(self):
+        for command in ('docker --context c --host h --config d --log-level debug push img',
+                        'npm --prefix a --userconfig b --cache c --registry d publish',
+                        'cargo --config a --color never -Z x --locked publish',
+                        'kubectl -n a --context b --cluster c --user d apply -f x.yaml',
+                        'helm --namespace a --kube-context b --kubeconfig c --repository-config d install x y',
+                        'gcloud --project p --account a --configuration c --verbosity debug compute instances create x',
+                        'aws --region r --profile p --output json ec2 run-instances --image-id x',
+                        'npm --prefix a --userconfig b --cache c exec x'):
+            decision, reason = decide(payload(cwd=self.repo, command=command))
+            self.assertEqual(decision, 'ask', command)
+        self.passes('npm run publish-docs', 'docker run img push', 'kubectl -n a get pods', 'aws --region r s3 ls',
+                    'gcloud --project p config list', 'npm --prefix a test', 'helm --namespace a list',
+                    'gcloud --project p config set project x', 'docker --context c ps')
+
+    def test_f3_git_shell_strings_are_read_as_inner_commands(self):
+        for command in ("git rebase -x 'git push origin HEAD:main' HEAD~1", "git rebase --exec 'git push' HEAD~1",
+                        "git rebase --exec='git push' HEAD~1", "git rebase -i -x 'git push' HEAD~1",
+                        "git submodule foreach 'git push'", 'git submodule foreach --recursive git push',
+                        'git bisect run git push origin HEAD:main', "git difftool -x 'git push' HEAD~1",
+                        "git difftool --extcmd='git push' HEAD~1", "git -c core.pager='git push origin HEAD:main' log",
+                        "git -c core.editor='git push' commit --amend", "git -c sequence.editor='git push' rebase -i HEAD~1",
+                        "git -c diff.external='git push' diff", "git -c Core.SSHCommand='git push' fetch",
+                        "git filter-branch --tree-filter 'git push' HEAD"):
+            surfaces(self, command, 'git push', self.repo)
+        surfaces(self, "GIT_EDITOR='git push' git commit --amend", 'does not read', self.repo)
+        surfaces(self, "EDITOR='git push' git commit --amend", 'does not read', self.repo)
+        denies(self, "git rebase -x 'git reset --hard' HEAD~1", self.repo, named='named paths')
+        self.passes("git rebase -x 'npm test' HEAD~3", 'git -c core.editor=true commit --amend --no-edit',
+                    'git -c core.pager=cat log', 'git submodule foreach git status', 'git rebase -i HEAD~2')
+
+    def test_f1_f2_long_inputs_fail_closed_fast(self):
+        import tracemalloc
+        for command in ('git status {' + ',' * 20000, 'git status {' + ',' * 30000 + '}' + 'x' * 30000,
+                        'git status ' + '{' * 20000 + '}' * 20000, 'cp ' + '{a,b}' * 5000 + ' x',
+                        'git status {' + '..' * 20000, 'cp ' + '{' * 20000 + ' x', 'git status {' + 'a,' * 100000 + '}'):
+            tracemalloc.start()
+            start = time.perf_counter()
+            got = invariants.check(payload(cwd=self.repo, command=command))
+            took, peak = time.perf_counter() - start, tracemalloc.get_traced_memory()[1]
+            tracemalloc.stop()
+            self.assertLess(took, 3, command[:40])
+            self.assertLess(peak, 200_000_000, command[:40])
+            self.assertEqual(got[0], 'ask', command[:40])
+        start = time.perf_counter()
+        with self.assertRaises(invariants.Unreadable):
+            invariants.brace_words('{' + ',' * 30000 + '}' + 'x' * 30000)
+        self.assertLess(time.perf_counter() - start, 1)
+        self.passes('echo ' + 'a' * 20000)
+
+    def test_main_a_pwd_and_home_are_not_exempt_when_the_text_sets_them(self):
+        for command in ('printf -v PWD %s%s pu sh; git $PWD origin HEAD:main', 'PWD=x; git -C $PWD status',
+                        'export HOME=/x; git -C $HOME status', 'for PWD in a; do git -C $PWD status; done',
+                        'read HOME; git -C $HOME status', 'declare HOME=x; git -C $HOME status',
+                        'unset PWD; git -C $PWD status', 'git -C x$HOME status', 'git -C $HOMEx status'):
+            surfaces(self, command, '$', self.repo)
+        ctx = invariants.Ctx(self.repo)
+        invariants.simple(['git', '$PWD'], [], [], ctx, 0)
+        self.assertTrue(ctx.surface)
+        os.makedirs(os.path.join(self.repo, 'sub'))
+        self.passes('cd "$PWD/sub" && git status', 'git -C "$PWD" status', 'ls "$HOME/x"', 'git -C $PWD/docs status')
+
+    def test_main_b_every_spelling_is_brace_expanded(self):
+        surfaces(self, 'command {gi,x}${y}t {p,x}${y}ush origin HEAD:main', 'does not read', self.repo)
+
+    def test_main_c_gh_third_verb_after_option_values_surfaces(self):
+        for command in ('gh cs ports -c x visibility 80:public', 'gh codespace ports --codespace x visibility 80:public'):
+            surfaces(self, command, 'gh ', self.repo)
+        self.passes('gh codespace ports -c x')
+
+    def test_main_d_a_short_option_cluster_naming_an_adr_surfaces(self):
+        os.symlink(self.adr, os.path.join(self.repo, 'lnk.md'))
+        for command in ('sort -rodocs/decisions/0001-keep.md a.py', 'sort -rodocs/d*/0001-keep.md a.py',
+                        'sort -rolnk.md a.py'):
+            decision, reason = decide(payload(cwd=self.repo, command=command))
+            self.assertEqual(decision, 'ask', command)
+        self.passes('sort -ro out.txt a.py', 'cat -n docs/decisions/0001-keep.md')
+
+    def test_main_e_the_adr_check_runs_past_the_prefilter(self):
+        inside = os.path.join(self.repo, 'docs', 'decisions')
+        os.symlink(self.adr, os.path.join(self.repo, 'lnk.md'))
+        surfaces(self, 'sort -o 0001-keep.md a.py', 'invariant ADR', inside)
+        for command in ('sort -o lnk.md a.py', 'sort -o ~+/lnk.md a.py', 'awk -v x=1 --out=lnk.md a.py'):
+            surfaces(self, command, 'invariant ADR', self.repo)
+        self.passes('cat 0001-keep.md', 'wc -l 0001-keep.md', cwd=inside)
+        self.passes('cat lnk.md', 'sort -o out.txt a.py')
+
+    def test_main_f_an_escaped_blank_before_a_hash_does_not_hide_a_brace(self):
+        surfaces(self, "kubectl get x\\ #'\nkubectl '{ap,x}ply -f y.yaml' #'", 'does not read', self.repo)
+
+    def test_rsync_backup_dir_into_the_adr_folder_surfaces(self):
+        surfaces(self, 'rsync -a --backup-dir=docs/decisions x/ y/', 'invariant ADR', self.repo)
+        self.passes('rsync -a --backup-dir=/tmp/bak x/ y/')
+
+
 class Install(unittest.TestCase):
     def test_install_adds_and_uninstall_removes_the_hook(self):
         base = tempfile.mkdtemp(dir=TMP)

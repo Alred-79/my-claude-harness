@@ -40,6 +40,15 @@ source. git stage is git add, -c help.autocorrect and a wildcard or brace in the
 http-push, imap-send, p4 submit, svn dcommit and subtree push surface. git rm and checkout-index -f over the whole tree
 are sweeps. git grep -O, rg --pre and --hostname-bin, and less -o, -O and --log-file are not read. The commit scan
 ignores diff.relative and renames and reads UTF-16 text.
+A command name built from a brace, glob or $ is not read and surfaces, and the gate decodes $'...' and brace expands
+every spelling. A nested brace like {ap,{}} counts. Package and cloud verbs are looked for past global option values.
+git strings run by a shell (rebase -x, difftool -x, submodule foreach, bisect run, filter-branch filters, upload-pack,
+and -c keys such as core.editor, core.pager or diff.external) are read as inner commands. A command past 16 KB holding
+a { or a guarded word surfaces before any expansion. $PWD and $HOME are exempt only at a word start and only when the
+text never names them bare. A short option cluster naming decisions surfaces, and a word naming an invariant ADR
+(a symlink, a name inside docs/decisions) is read past the prefilter. rsync --backup-dir is checked.
+Not read: git apply, tar -x, unzip and git checkout-index -f -- <folder> over an ADR, checkout-index --stdin, GNU sed
+e, git notes push and other git verbs not listed above.
 It matches strings: a script file, an alias or function it cannot see (shell aliases, git config aliases, gh aliases),
 git config set in an earlier call (help.autocorrect), a command built with no guarded or parsed word in its text, or a
 program that runs commands itself (python -c, make) gets past.
@@ -200,9 +209,12 @@ def names_adr(words, ctx, base=None):
     short option, and any piece holding "decisions" (after an =, a comma, inside code). A glob is matched. base: the
     folder git runs in, when it is known."""
     for w in words:
+        if short(w) and 'decisions' in w.lower():   # a cluster can glue the path to any letter of it
+            ctx.surface.append(f'the short option cluster {w[:60]}, which may name an invariant ADR')
+            continue
         found = ADR_WORD.findall(w)
         whole = [*([w] if not w.startswith('-') else []), *([w.split('=', 1)[1]] if '=' in w else []),
-                 *([w[2:]] if short(w) and len(w) > 2 else [])]
+                 *(w[k:] for k in range(2, min(len(w), 256)) if short(w))]
         for p in dict.fromkeys([*whole, *found, *(f[2:] for f in found if short(f))]):
             if p and (p in found or not (('$' in p or (ctx.lost and not base)) and not ADR_WORD.search(p))):
                 adr_target(p, ctx, base=base)
@@ -291,13 +303,17 @@ EXPANSION = r'\$(?:\{[^}]*\}|[A-Za-z_]\w*|[0-9@*#?$!-])'
 DEFAULT_WORD = re.compile(r'\$\{[#!]?\w*(?:\[[^]]*\])?:?[-=+?]([^}]*)\}')   # ${x:-word} stands for word when x is unset
 
 
-# The parser fills these in, only when a /, a quote, a space or the end follows (zsh reads $PWD[2] and $PWD:h).
-KNOWN_VARS = re.compile(r'\$(?:\{(?:PWD|HOME)\}|(?:PWD|HOME))(?=[/\'"\s]|$)')
+# The parser fills these in, only at the start of a word and when a /, a closing quote or the end of the word follows
+# (zsh reads $PWD[2] and $PWD:h), and only when the text never names PWD or HOME bare (an assignment, export, read,
+# for, declare, printf -v, unset and the like could set them).
+KNOWN_VARS = re.compile(r'(?:^|(?<=[\s="\']))\$(?:\{(?:PWD|HOME)\}|(?:PWD|HOME))(?=/|["\']?(?:\s|$))')
+SETS_KNOWN = re.compile(r'(?<![$\w])(?<!\$\{)(?:PWD|HOME)(?!\w)')
 
 
 def unquoted_dollar(text):
     """Whether a $ stands outside single quotes and is not escaped, so the shell expands it. $PWD and $HOME, which the
-    parser reads as the folder and home, do not count."""
+    parser reads as the folder and home, do not count unless the text may set them."""
+    known = KNOWN_VARS if not SETS_KNOWN.search(text) else re.compile(r'(?!)')
     quote, i = None, 0
     while i < len(text):
         c = text[i]
@@ -305,8 +321,8 @@ def unquoted_dollar(text):
             quote = None if c == "'" else quote
         elif c == '\\':
             i += 1
-        elif c == '$' and KNOWN_VARS.match(text, i):
-            i = KNOWN_VARS.match(text, i).end()
+        elif c == '$' and known.match(text, i):
+            i = known.match(text, i).end()
             continue
         elif c == '$':
             return True
@@ -318,17 +334,26 @@ def unquoted_dollar(text):
     return False
 
 
+ANSI_QUOTED = re.compile(r"\$'(?:\\.|[^'\\])*'", re.S)
+UNQUOTE = re.compile(r"\$'|[\'\"\\]")
+
+
 def spellings(text):
-    """The raw text, and the words it can stand for once quotes, backslashes and $ expansions are taken out (an
-    expansion with a default value left as that value)."""
-    unquote = lambda t: re.sub(r"\$'|[\'\"\\]", '', t)
-    out = [text, unquote(text), unquote(re.sub(EXPANSION, '', text)),
-           unquote(re.sub(EXPANSION, '', DEFAULT_WORD.sub(r'\1', text)))]
-    return out + [' '.join(w for word in out[1].split() for w in brace_words(word))] if '{' in text else out
+    """The raw text, and the words it can stand for once $'...' is decoded, quotes, backslashes and $ expansions are
+    taken out (an expansion with a default value left as that value), and each of those brace expanded."""
+    decoded = ANSI_QUOTED.sub(lambda m: ansi_c(m.group(0), 2)[0], text)
+    out = []
+    for t in dict.fromkeys([text, decoded]):
+        out += [t, UNQUOTE.sub('', t), UNQUOTE.sub('', re.sub(EXPANSION, '', t)),
+                UNQUOTE.sub('', re.sub(EXPANSION, '', DEFAULT_WORD.sub(r'\1', t)))]
+    out = list(dict.fromkeys(out))
+    if '{' in text:
+        out += [' '.join(w for word in t.split() for w in brace_words(word)) for t in out if '{' in t]
+    return out
 
 
-BRACE = re.compile(r'\{[^\s{}]*(?:,|\.\.)[^\s{}]*\}')
 RANGE = re.compile(r'(-?\d+|[A-Za-z])\.\.(-?\d+|[A-Za-z])(?:\.\.-?\d+)?')
+GATE_CAP = 16384   # a longer command holding a { or a guarded word surfaces before any expansion
 # Parsed words whose brace expansions are only paths, which the ADR check expands itself.
 BRACE_PATH_WORDS = {'tee', 'unlink', 'truncate', 'mv', 'shred', 'cp', 'ln', 'install', 'rsync', 'sed', 'perl', 'dd',
                     'decisions'}
@@ -350,6 +375,8 @@ def brace_words(word, limit=256, steps=4096):
         body, r = m.group(1), RANGE.fullmatch(m.group(1))
         digits = r and r.group(1).lstrip('-').isdigit()
         if ',' in body:
+            if body.count(',') + len(done) + len(todo) >= limit:   # checked before any alternative is built
+                raise Unreadable('a brace expansion too big to read')
             alts = body.split(',')
         elif r and digits == r.group(2).lstrip('-').isdigit():
             lo, hi = (int(r.group(1)), int(r.group(2))) if digits else (ord(r.group(1)), ord(r.group(2)))
@@ -367,10 +394,30 @@ def brace_words(word, limit=256, steps=4096):
 QUOTED = re.compile(r"\\.|\$'(?:\\.|[^'\\])*'|'[^']*'|\"(?:\\.|[^\"\\])*\"", re.S)
 
 
+def brace_group(text):
+    """Whether text holds a {...} group, at any depth, with a comma at its own level or a body that is a range. An
+    unquoted blank ends a word, and with it every open group. One pass, no backtracking."""
+    stack = []   # per open group: [start index, comma seen, .. seen]
+    for i, c in enumerate(text):
+        if c in ' \t\n':
+            stack = []
+        elif c == '{':
+            stack.append([i, False, False])
+        elif c == ',' and stack:
+            stack[-1][1] = True
+        elif c == '.' and stack and text[i - 1] == '.':
+            stack[-1][2] = True
+        elif c == '}' and stack:
+            start, comma, dots = stack.pop()
+            if comma or (dots and (i - start > 80 or RANGE.fullmatch(text[start + 1:i]))):
+                return True   # a long body with .. counts without a look, so no pass is quadratic
+    return False
+
+
 def unquoted_brace(text):
-    """Whether a brace expansion ({a,b} or {x..y}) stands outside quotes, so the shell expands it. Quotes and escapes
-    are masked in one left to right pass, and a quote in a comment opens nothing. A quote left unbalanced counts
-    every brace in the text."""
+    """Whether a brace expansion ({a,b}, {x..y}, nested or not) stands outside quotes, so the shell expands it. Quotes
+    and escapes are masked in one left to right pass, and a quote in a comment opens nothing. A quote left unbalanced
+    counts every brace in the text."""
     out, i, n = [], 0, len(text)
     while i < n:
         m = QUOTED.match(text, i)
@@ -380,7 +427,7 @@ def unquoted_brace(text):
             continue
         c = text[i]
         if c in '\'"':
-            return bool(BRACE.search(text))   # unbalanced
+            return brace_group(text)   # unbalanced
         if c == '#' and (i == 0 or text[i - 1] in ' \t\n;&|()<>'):
             end = text.find('\n', i)
             end = n if end < 0 else end
@@ -389,12 +436,16 @@ def unquoted_brace(text):
             continue
         out.append(c)
         i += 1
-    return bool(BRACE.search(''.join(out)))
+    return brace_group(''.join(out))
 
 
 def gate(text, ctx):
     """A guarded word in a command that is not one simple command, or a $ expansion in a command that holds a guarded
     word or one the parser reads: an always surface step."""
+    if len(text) > GATE_CAP and ('{' in text or GUARDED.search(UNQUOTE.sub('', text))):
+        opaque(ctx, f'a command longer than {GATE_CAP} characters holding a {{ or a guarded word ({text[:60]})')
+        ctx.hint = GATE_HINT
+        return
     try:
         spelled = spellings(text)
     except Unreadable as e:   # past the expansion cap: never a partial list
@@ -586,6 +637,21 @@ def inner_substitutions(word):
 GROUP_OPENERS = {'{', 'while', 'until', 'for', 'if', 'select', 'case', '!', 'coproc'}
 
 
+def names_known_adr(text, cwd):
+    """Whether a word of the text, or a piece of it after an =, a comma, a colon or a short option letter, is a path
+    to an invariant ADR with no "decisions" in it (a symlink, or a name from inside docs/decisions), so the prefilter
+    must not skip the ADR check."""
+    for w in re.split(r'[\s;&|()<>]+', text):
+        if len(w) > 4096:
+            continue
+        pieces = [w, *re.split(r'[=,:]', w)[1:], *(w[k:] for k in range(2, len(w)) if short(w))]
+        for p in pieces:
+            full = os.path.join(cwd, os.path.expanduser(expand(p, cwd))) if p else ''
+            if full and os.path.isfile(full) and invariant_adr(os.path.realpath(full)):
+                return True
+    return False
+
+
 def analyse_text(text, ctx, depth=0, stdin=False):
     """stdin: the text runs with its standard input fed from a pipe or file, so every shell in it reads that."""
     if depth > MAX_DEPTH:
@@ -599,7 +665,7 @@ def analyse_text(text, ctx, depth=0, stdin=False):
     bare = re.sub(r'[\'"\\]', '', text)
     if not stdin and not any(p.search(t) for p in (PREFILTER, OPAQUE_PRE, GLOB_PRE) for t in (text, bare)) and \
             not any(INTERP_PRE.search(t) for t in (text, bare) if '|' in t or '<' in t) and \
-            not any(PREFILTER.search(b) for b in bodies):
+            not any(PREFILTER.search(b) for b in bodies) and not names_known_adr(bare, ctx.cwd):
         return
     segment, redirects, piped, fed, sticky = [], [], None, False, stdin
     toks = tokens(text) + [';']
@@ -794,6 +860,9 @@ def simple(words, redirects, bodies, ctx, depth, piped=None, fed=False):
         names_adr(args, ctx)   # any other program that names an invariant ADR may write it
     if re.search(r'\s', words[0]):
         opaque(ctx, f'`{words[0][:40]}` as a single word command string')
+    if words[0] not in ('[', '[[') and any(c in expand(words[0], ctx.cwd) for c in '{$*?['):
+        opaque(ctx, f'the command name {words[0][:40]}, which is built when it runs')
+        return
     if name == 'rg' and any(a.split('=', 1)[0] in ('--pre', '--hostname-bin') for a in args):
         opaque(ctx, 'rg --pre or --hostname-bin, which runs a program')
     if name == 'less' and any((short(a) and ('o' in a or 'O' in a)) or lopt(a.lower(), '--log-file') for a in args):
@@ -884,13 +953,12 @@ def simple(words, redirects, bodies, ctx, depth, piped=None, fed=False):
     plain = [a for a in args if not a.startswith('-')]
     if name in PACKAGE_TOOLS or name in CLOUD or name == 'gh':   # a verb holding { may be built by a brace expansion
         slots = (gh_words(args)[:1] if gh_words(args)[:1] == ['api'] else gh_words(args)[:3]) if name == 'gh' else \
-            plain[:2] if name == 'aws' else plain[:4] if name in CLOUD else plain[:3]
+            verb_words(args, 2 if name == 'aws' else 4 if name in CLOUD else 3)
         held = next((w for w in slots if brace_verb(w)), None)
         if held:
             opaque(ctx, f'{name} {held[:40]}, a verb holding a brace')
     # a runner verb may sit behind a global option's value (npm --prefix x exec, pnpm -C dir dlx)
-    verb = next((a for a in plain[:3] if a in RUNNER_VERBS), None) if plain[:1] not in (['run'], ['run-script']) \
-        else None
+    verb = next((a for a in verb_words(args, 1) if a in RUNNER_VERBS), None)
     if name in ('npm', 'pnpm', 'yarn', 'bun') and verb:
         opaque(ctx, f'the package runner {name} {verb}')
         rest = args[args.index(verb) + 1:]
@@ -902,9 +970,8 @@ def simple(words, redirects, bodies, ctx, depth, piped=None, fed=False):
     elif name.startswith('git-') and len(name) > 4:   # git-push and the other dashed binaries are git
         git([name[4:], *args], ctx, depth)
     elif name in PUBLISH:
-        plain = [a for a in args if not a.startswith('-')]
-        verb = next((a for a in plain[:3] if a in PUBLISH[name]), None)
-        if verb is None and name == 'npm' and len(plain[0] if plain else '') >= 2 and 'publish'.startswith(plain[0]):
+        verb = next((a for a in verb_words(args, 2) if a in PUBLISH[name]), None)
+        if verb is None and name == 'npm' and any(len(a) >= 2 and 'publish'.startswith(a) for a in verb_words(args, 1)):
             verb = 'publish'   # npm takes an abbreviated verb
         if verb:
             ctx.surface.append(f'{name} {verb}')
@@ -912,8 +979,7 @@ def simple(words, redirects, bodies, ctx, depth, piped=None, fed=False):
         if 'publish' in [a for a in args if not a.startswith('-')]:
             ctx.surface.append('yarn publish')
     elif name in ('docker', 'podman'):
-        plain = [a for a in args if not a.startswith('-')]
-        if 'push' in plain[:2] or (plain[:1] in (['buildx'], ['build']) and '--push' in args):
+        if 'push' in verb_words(args, 2) or ({'buildx', 'build'} & set(verb_words(args, 1)) and '--push' in args):
             ctx.surface.append(f'{name} push')
     elif name in CLOUD:
         cloud(name, args, ctx)
@@ -934,6 +1000,10 @@ def simple(words, redirects, bodies, ctx, depth, piped=None, fed=False):
         into(args, ctx, name)
         if name == 'rsync':   # --remove-source-files deletes the sources, and its options can name a file to write
             names_adr(args, ctx)
+            for j, a in enumerate(args):   # a backup folder may take a file of an ADR's name
+                if lopt(a, '--backup-dir'):
+                    adr_target(a.split('=', 1)[1] if '=' in a else (args[j + 1] if j + 1 < len(args) else ''), ctx,
+                               tree=True)
             if any(lopt(a, '--remove-source-files', '--remove-sent-files') for a in args):
                 for a in args[:-1]:
                     if not a.startswith('-'):
@@ -1025,6 +1095,46 @@ GIT_OUTWARD = {'push', 'send-email', 'send-pack', 'http-push', 'imap-send'}
 GIT_OUTWARD_VERBS = {'subtree': {'push'}, 'lfs': {'push'}, 'p4': {'submit'}, 'svn': {'dcommit', 'branch', 'tag'}}
 
 
+# Config keys whose value git runs as a shell command (or a program it starts).
+GIT_RUN_KEYS = re.compile(r'core\.(?:editor|pager|sshcommand|askpass|fsmonitor|alternaterefscommand)|sequence\.editor|'
+                          r'pager\..+|diff\.external|diff\..+\.(?:textconv|command)|merge\..+\.driver|'
+                          r'filter\..+\.(?:clean|smudge|process)|credential(?:\..+)?\.helper|gpg(?:\..+)?\.program|'
+                          r'interactive\.difffilter|sendemail\..+|remote\..+\.(?:receivepack|uploadpack)|'
+                          r'uploadpack\.packobjectshook|(?:diff|merge)tool\..+\.cmd|web\.browser|browser\..+\.cmd')
+# Per verb: its options that take a command (git reads any long option prefix), and its short letter for one.
+GIT_RUN_OPTS = {'rebase': ({'--exec'}, 'x'), 'difftool': ({'--extcmd'}, 'x'), 'clone': ({'--upload-pack'}, 'u'),
+                'ls-remote': ({'--upload-pack'}, 'u'), 'fetch': ({'--upload-pack'}, ''), 'pull': ({'--upload-pack'}, ''),
+                'archive': ({'--exec'}, ''), 'push': ({'--receive-pack', '--exec'}, ''),
+                'filter-branch': ({'--tree-filter', '--index-filter', '--msg-filter', '--env-filter', '--commit-filter',
+                                   '--parent-filter', '--tag-name-filter'}, '')}
+
+
+def git_shell_strings(sub, rest):
+    """The strings a git verb hands to a shell: rebase and difftool -x, options that take a command, submodule foreach
+    and bisect run (their words joined, as git joins them)."""
+    out, (opts, letters) = [], GIT_RUN_OPTS.get(sub, (set(), ''))
+    for j, a in enumerate(rest):
+        if a == '--':
+            break
+        nxt = rest[j + 1] if j + 1 < len(rest) else ''
+        if lopt(a, *opts):
+            out.append(a.split('=', 1)[1] if '=' in a else nxt)
+        elif letters and short(a):
+            for pos, ch in enumerate(a[1:], 1):
+                if ch in letters:
+                    out.append(a[pos + 1:] or nxt)
+                    break
+    words = [a for a in rest if not a.startswith('-')]
+    if sub == 'submodule' and 'foreach' in words:
+        after = rest[rest.index('foreach') + 1:]
+        while after and after[0].startswith('-'):
+            after = after[1:]
+        out.append(' '.join(after))
+    if sub == 'bisect' and words[:1] == ['run']:
+        out.append(' '.join(shlex.quote(r) for r in rest[rest.index('run') + 1:]))
+    return [o for o in out if o]
+
+
 def git(args, ctx, depth=0):
     if depth > MAX_DEPTH:
         raise Unreadable('nested too deep')
@@ -1040,6 +1150,11 @@ def git(args, ctx, depth=0):
         if a in GIT_VALUED and i + 1 < len(args):
             globals_ += [a, args[i + 1]]
             key = args[i + 1].split('=', 1)[0].lower() if a in ('-c', '--config-env') else ''
+            if GIT_RUN_KEYS.fullmatch(key):   # a config value git runs as a shell command
+                if a == '--config-env':
+                    opaque(ctx, f'git --config-env {key}, a command read from the environment')
+                elif '=' in args[i + 1]:
+                    analyse_text(args[i + 1].split('=', 1)[1].lstrip('!'), ctx, depth + 1)
             if key == 'help.autocorrect':
                 opaque(ctx, f'git {a} help.autocorrect, which runs the verb git guesses from a misspelled one')
             elif key.startswith('alias.') and a == '--config-env':
@@ -1055,8 +1170,8 @@ def git(args, ctx, depth=0):
         return
     sub, rest = args[i].lower(), args[i + 1:]
     sub = 'add' if sub == 'stage' else sub   # git stage is git add
-    if any(c in sub for c in '*?[{'):
-        return opaque(ctx, f'the git verb {sub[:40]} holding a wildcard or brace')
+    if any(c in sub for c in '*?[{$'):
+        return opaque(ctx, f'the git verb {sub[:40]} holding a wildcard, brace or variable')
     if sub in aliases:   # an alias set in this command
         value = aliases[sub]
         if value.startswith('!'):
@@ -1065,6 +1180,8 @@ def git(args, ctx, depth=0):
             return git([*globals_, *shlex.split(value), *rest], ctx, depth + 1)
         except ValueError as e:
             raise Unreadable(str(e))
+    for inner in git_shell_strings(sub, rest):   # strings git hands to a shell
+        analyse_text(inner, ctx, depth + 1)
     shown = 'git ' + ' '.join([sub, *rest])[:60]
     if ctx.lost and (sub in ('add', 'commit', 'commit-tree') or any(lopt(a, '--continue') for a in rest)):
         ctx.deny.append(f'`{shown}`: an earlier cd in this command goes to a folder the hook could not tell, so it '
@@ -1222,6 +1339,24 @@ def git(args, ctx, depth=0):
 
 # ---- other tools
 
+def verb_words(args, levels, marked=False):
+    """The plain words that can hold a verb, up to the levels-th word that is surely a verb. A plain word right after
+    an option (with no =) may be that option's value or the verb, so it is kept and not counted. Global option values
+    so never push the verb out of reach. marked: (word, sure) pairs."""
+    out, sure, prev = [], 0, ''
+    for a in args:
+        if sure >= levels:
+            break
+        if a.startswith('-') and a != '-':
+            prev = a
+            continue
+        maybe = prev.startswith('-') and '=' not in prev and prev != '--'
+        out.append((a, not maybe))
+        sure += not maybe
+        prev = a
+    return out if marked else [w for w, _ in out]
+
+
 def cloud(name, args, ctx):
     words = [a for a in args if not a.startswith('-')][:4]
     if name == 'vercel':
@@ -1232,14 +1367,18 @@ def cloud(name, args, ctx):
         elif words[0].lower() in VERCEL_GROUPS and len(words) > 1 and words[1].lower() not in VERCEL_READ:
             ctx.surface.append(f'vercel {words[0]} {words[1]}')
         return
-    if not words or words[0].lower() in CLOUD_LOCAL or (name == 'helm' and words[0] == 'repo'):
-        return
-    for w in words:
-        for part in w.lower().split(':'):
-            if part in MUTATING or (part == 'run' and name in ('kubectl', 'fly', 'flyctl')) or \
-                    (name == 'aws' and part.startswith(AWS_PREFIXES)):
-                ctx.surface.append(f'{name} {" ".join(words[:words.index(w) + 1])}')
-                return
+    marked = verb_words(args, 4, marked=True)
+    words = [w for w, _ in marked]
+    outward = lambda w: any(part in MUTATING or (part == 'run' and name in ('kubectl', 'fly', 'flyctl')) or
+                            (name == 'aws' and part.startswith(AWS_PREFIXES)) for part in w.lower().split(':'))
+    first = next((k for k, (w, sure) in enumerate(marked) if sure), None)
+    if first is not None and (words[first].lower() in CLOUD_LOCAL or (name == 'helm' and words[first] == 'repo')) \
+            and not any(outward(w) for w in words[:first]):
+        return   # a local group, with no outward verb among the option values before it
+    for k, w in enumerate(words):
+        if outward(w):
+            ctx.surface.append(f'{name} {" ".join(words[:k + 1])}')
+            return
 
 
 GH_GROUPS = {'cs': 'codespace', 'rs': 'ruleset'}
@@ -1263,8 +1402,9 @@ def gh(args, ctx):
     if len(words) >= 2 and words[1] in GH.get(words[0], ()):
         ctx.surface.append(f'gh {words[0]} {words[1]}')
         return
-    if len(words) >= 3 and words[2] in GH_THIRD.get((words[0], words[1]), ()):
-        ctx.surface.append(f'gh {" ".join(words[:3])}')
+    third = next((w for w in words[2:] if w in GH_THIRD.get(tuple(words[:2]), ())), None)   # past -c x and the like
+    if third:
+        ctx.surface.append(f'gh {words[0]} {words[1]} {third}')
         return
     if words[:1] == ['api']:
         gh_api(args[args.index('api') + 1:], ctx)
@@ -1392,6 +1532,8 @@ def adr_target(path, ctx, tree=False, base=None):
 def braces(word, limit=256):
     """The words a shell brace expansion {a,b} makes of a word. A {1..3} range, or more than limit words, raises
     Unreadable."""
+    if len(word) > 4096 and '{' in word:
+        raise Unreadable('a word too long to brace expand')
     for i, c in enumerate(word):
         if c != '{':
             continue
