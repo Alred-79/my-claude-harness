@@ -27,12 +27,12 @@ writes to a path that still holds a $.
 Known limits. A command built only from variables passes. Text given to a shell through bash -c, env -S, watch, trap or a
 here-string is read less strictly than eval: a variable that starts it is not refused. A command name built from braces or
 a glob inside a compound command is not read. A HOME or PWD set again in the same command is read as the real one. Script
-files are not read: a package runner command is guarded when any word of it holds deploy, publish or release, and a
-shell script by its name alone, so a deploy inside a script with another name passes, as does make deploy. So do shell,
-git and gh aliases and git config set elsewhere, a deploy tool not listed here, database migration and push commands
-other than prisma migrate deploy, curl and wget, git
-apply or an unpacked archive over an ADR, a commit message file (-F), a file a build writes before a commit in the same
-command, and a write to a path it cannot tell when nothing in the command looks like an ADR.
+files are not read: a package runner command is guarded when any word of it holds deploy, publish or release or when it
+holds all the words of a FORCED entry, and a shell script by its name alone, so a deploy inside a script with another
+name passes, as does make deploy. So do shell, git and gh aliases and git config set elsewhere, a deploy tool not listed
+here, database commands not in FORCED (dropdb, psql -c), a command run in a container (docker compose exec), curl and
+wget, git apply or an unpacked archive over an ADR, a commit message file (-F), a file a build writes before a commit in
+the same command, and a write to a path it cannot tell when nothing in the command looks like an ADR.
 
 Any error while reading a call exits 2 (unless the text holds no guarded word), and the hook is registered with onFailure
 block.
@@ -149,6 +149,10 @@ PUBLISH.update(DEPLOYERS)
 BARE_PUBLISHERS = {'gh-pages', 'semantic-release', 'np'}   # they publish with no verb
 # A word that says something ships. Only the word is matched: no script or file is read.
 SHIPS = re.compile(r'deploy|publish|release', re.I)
+# Forced database and push commands: the tool and the words that together are guarded, wherever they sit.
+FORCED = [('prisma', 'migrate', 'deploy'), ('prisma', 'migrate', 'reset'), ('prisma', '--force-reset'),
+          ('prisma', '--accept-data-loss'), ('drizzle-kit', 'push', '--force'), ('supabase', 'db', 'push'),
+          ('amplify', 'push'), ('surge',), ('wrangler', 'd1', 'execute', '--remote')]
 INSTALL_VERBS = {'install', 'i', 'add', 'ci', 'remove', 'uninstall'}   # these only name packages
 # Outward verbs, aliases included (gh 2.73 `<group> <verb> --help` ALIASES: pr/issue/release/repo/gist new, secret and
 # variable remove; group aliases cs and rs).
@@ -647,6 +651,14 @@ def ship_words(name, args, ctx):
     word = next((a for a in args if SHIPS.search(a)), None)
     if word:
         real(ctx, f'{name} {unmark(word)[:40]}')
+    forced(args, ctx)
+
+
+def forced(words, ctx):
+    words = {re.sub(r'(?<=.)@[^/]*$', '', unmark(w)) for w in words}   # prisma@5 is prisma
+    for entry in FORCED:
+        if words.issuperset(entry):
+            real(ctx, ' '.join(entry))
 
 
 def unwrap(words, ctx, depth):
@@ -1070,8 +1082,8 @@ def simple(words, redirects, bodies, ctx, depth, piped=None, fed=False):
         tool = plain[2 if plain[0] == 'workspace' else 0:][:1] if plain else []
         if tool and tool[0] in {*CLOUD, *RUNNER_BIN, *DEPLOYERS, *BARE_PUBLISHERS}:
             return simple(runner(args[args.index(tool[0]):], ctx, depth), [], bodies, ctx, depth + 1)
-    if name == 'prisma' and {'migrate', 'deploy'} <= set(args):
-        real(ctx, 'prisma migrate deploy')
+    if any(name == entry[0] for entry in FORCED):
+        forced([name, *args], ctx)
     if name == 'git':
         git(args, ctx, depth)
     elif name.startswith('git-') and len(name) > 4:   # git-push and the other dashed binaries are git
@@ -1842,7 +1854,8 @@ def analyse(hook):
         try:
             analyse_text(command, ctx)
         except Unreadable:   # a text the hook cannot split
-            if GUARDED_TEXT.search(command) or SHIPS.search(command) or 'decision' in cwd.lower():
+            if GUARDED_TEXT.search(command) or SHIPS.search(command) or 'decision' in cwd.lower() or \
+                    any(all(w in command for w in entry) for entry in FORCED):
                 raise
         if ctx.commits and not ctx.deny:
             scan_commits(ctx)

@@ -1144,11 +1144,12 @@ class Script(unittest.TestCase):
         self.assertIn('invariants', err.getvalue())
 
     def test_an_unreadable_deploy_is_not_let_through(self):
-        for command in ('./scripts/release.sh', 'bash predeploy.sh', 'npm run deployProd', 'npx prisma migrate deploy'):
+        for command in ('./scripts/release.sh', 'bash predeploy.sh', 'npm run deployProd', 'npx prisma migrate deploy',
+                        'npx prisma migrate reset', 'npx surge dist'):
             with unittest.mock.patch.object(invariants, 'analyse_text', side_effect=invariants.Unreadable('boom')), \
                     self.assertRaises(invariants.Unreadable, msg=command):
                 invariants.check(payload(command=command))
-        for command in ('ls -la', 'npm test', 'cat notes.txt'):
+        for command in ('ls -la', 'npm test', 'cat notes.txt', 'npx prisma migrate dev'):
             with unittest.mock.patch.object(invariants, 'analyse_text', side_effect=invariants.Unreadable('boom')):
                 self.assertIsNone(invariants.check(payload(command=command)), command)
 
@@ -1605,6 +1606,23 @@ class Regressions(unittest.TestCase):
             surfaces(self, command, '')
         allows(self, 'npx sst dev', 'npx convex dev', 'npx changeset', 'npx changeset version', 'npx lerna run build',
                'npx supabase start', 'npx eas-cli build', 'npx gh-pages --help')
+
+    def test_forced_database_and_push_commands_surface(self):
+        for command in ('npx prisma migrate reset --force', 'npx prisma db push --force-reset', 'npx prisma db push --accept-data-loss',
+                        'npx drizzle-kit push --force', 'bunx prisma migrate reset --force', 'npm exec prisma migrate reset',
+                        'npx supabase db push', 'npx amplify push', 'npx surge dist shop.surge.sh',
+                        'npx wrangler d1 execute db --remote --command "drop table a"', 'npm run prisma -- migrate reset',
+                        'pnpm prisma migrate reset', 'yarn prisma migrate reset', 'npx -y prisma@5 migrate reset',
+                        'npx prisma --schema db/s.prisma migrate reset', 'npx -c "prisma migrate reset"', 'prisma migrate reset',
+                        './node_modules/.bin/prisma db push --force-reset', 'drizzle-kit push --force', 'supabase db push',
+                        'amplify push', 'surge dist', 'wrangler d1 execute db --remote --file x.sql', 'cd web && npx prisma migrate reset'):
+            surfaces(self, command, '')
+        allows(self, 'npx prisma migrate dev', 'npx prisma migrate dev --name init', 'npx prisma db push', 'npx prisma db seed',
+               'npx prisma generate', 'npx prisma studio', 'npx prisma migrate status', 'npx drizzle-kit generate',
+               'npx drizzle-kit push', 'npx drizzle-kit studio', 'npx supabase start',
+               'npx supabase gen types typescript --local', 'npx supabase migration new x', 'npx wrangler dev',
+               'npx wrangler d1 execute db --local --file schema.sql', 'npm install surge', 'npm i drizzle-kit',
+               'echo prisma migrate reset', 'grep -r surge src')
 
     def test_git_behind_a_variable_folder_is_git(self):
         for command in ('$X/git reset --hard', '${X}/bin/git reset --hard', '"$X"/git add -A',
