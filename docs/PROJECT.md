@@ -25,7 +25,7 @@ Always ask me about:
 - Harness rules for checking, workers, skills, cleanup, README, history, wrap-ups, phone, approvals, /think and the rename: [notes](notes/harness-rules.md)
 - AgentView, /pause and /quick: [AgentView spec](specs/agentview.md), [pause spec](specs/pause.md), [notes](notes/harness-rules.md)
 - Web research, queue jobs and the 90% wake-up: [notes](notes/queue-and-limits.md)
-- Live memory is live tracking plus a curator seeing all live decisions, a periodic contradiction sweep and `/save` as the review queue. Unanswered items hold as `assumed`. Not: tracking only, the full system or a `topic` field. [Spec](specs/live-memory.md). (you, 2026-12-24)
+- Live memory spec deleted; the shipped save (background record, conflict queue, /save) replaces it. Gap left: decisions made only in talk can be lost when a chat closes before an orchestrator returns or a compaction; a record on chat end hook is queued. (you, 2026-12-28)
 - Stored notes and save lists paraphrase the user and carry no quotes. (you, 2026-12-24)
 - Save reminders come at every prompt from 350,000 tokens until compaction. Was: at 350,000 and 390,000. (you, 2026-12-24)
 - Not doing Rattle: Linux only, so it cannot host the hooks or speed agents up. (assumed, 2026-12-24)
