@@ -1,7 +1,7 @@
 # Builder Check Prompt
 
-Dispatch a fresh general-purpose subagent with this prompt once the
-written design exists. Fill in the domain and the document path.
+Dispatch a fresh `worker-sonnet` (`model: sonnet`; without that type, any
+subagent) with this prompt once the written design exists. Fill in the domain and the document path.
 
 ```
 You are a talented [DOMAIN, e.g. "software engineer", "event planner",

@@ -1,6 +1,6 @@
 # Third-party skills
 
-Copied unchanged from their authors, except where noted below. Each folder carries the author's LICENSE. The installer puts them in your skills folder next to this repo's own.
+Copied unchanged from their authors, except where noted below. On 2026-12-26 the lines in `brainstorming`, `codebase-design` and `grilling` that start a subagent were edited to name the agent type and model. Each folder carries the author's LICENSE. The installer puts them in your skills folder next to this repo's own.
 
 | Skill | Source | Path there | Commit | Licence |
 |---|---|---|---|---|
@@ -19,6 +19,6 @@ The superpowers skills are the four the workers and the main chat use, copied in
 - `writing-plans`: plans save to `docs/plans/<name>-code.md`, named after the spec, not to `docs/superpowers/plans/` (path changed 2026-12-20), and tasks cite requirement numbers; the subagent-driven option and the execution-choice question are cut, and the skill ends by reporting the plan's path. On 2026-12-19 its three mentions of skills that are no longer copied (`using-git-worktrees`, and `executing-plans` twice) were cut or replaced: the orchestrator, or the worker whose brief names the plan, carries it out.
 - `brainstorming`: the description is narrowed to open-ended new work; a worker builds any spike with `prototype`; after approval the main chat commissions the work as usual instead of running `writing-plans`. On 2026-12-20: a small change gets a short design in the chat and no spec; a project's spec goes to `docs/specs/<name>.md` (not `docs/superpowers/specs/`) through the `save` skill, as a Draft that is neither written there nor committed until the user says yes, with numbered WHEN/THEN requirements; the builder check reads that draft copy; and the build starts only when the user asks for it. A `superpowers:<name>` reference to a copied skill means the same skill installed as plain `<name>`.
 
-`grilling` is copied unchanged, for one reason: the installed `loop-me` skill runs `/grilling`, and only the mattpocock-skills plugin had it. No worker card points at it, since it needs the user's answers.
+`grilling` is copied, apart from that line, for one reason: the installed `loop-me` skill runs `/grilling`, and only the mattpocock-skills plugin had it. No worker card points at it, since it needs the user's answers.
 
 `brainstorming` is not copied whole: its optional visual companion (`scripts/server.cjs`, `helper.js`, `frame-template.html`, `start-server.sh`, `stop-server.sh`, and `visual-companion.md`) was removed. A security review flagged `server.cjs` for trusting an auth token read from a file in the project tree, and the main chat, where `brainstorming` runs, has no way to start it. The lines of `SKILL.md` that offered the companion are cut.

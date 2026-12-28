@@ -1,17 +1,17 @@
 ---
 name: adversarial-verify
-description: "Adversarially verify, stress-test, or red-team a previous agent's output before trusting it. Dispatches a blind verifier subagent that must re-derive the answer and try to refute each claim, rather than skim and agree. Use this whenever an agent (this one or another) has produced a code change, research answer, plan, or analysis and you want to check it for hallucinated citations, stale facts, subtle logic bugs, overconfident claims, or hidden assumptions - especially before shipping, merging, or acting on it. Trigger phrasings: \"verify this\", \"double-check that\", \"is this actually right\", \"stress-test the answer\", \"did the last agent hallucinate\", \"red-team this plan\", \"prove this claim\", \"audit these results\", \"check before I ship\". Reach for it even when the output \"looks fine\" - looking fine is exactly when a rubber-stamp slips through."
+description: "Adversarially verify, stress-test, or red-team a previous agent's output before trusting it. Dispatches a fresh checker that never sees the builder's reasoning and must re-derive the answer and try to refute each claim, rather than skim and agree. Use this whenever an agent (this one or another) has produced a code change, research answer, plan, or analysis and you want to check it for hallucinated citations, stale facts, subtle logic bugs, overconfident claims, or hidden assumptions - especially before shipping, merging, or acting on it. Trigger phrasings: \"verify this\", \"double-check that\", \"is this actually right\", \"stress-test the answer\", \"did the last agent hallucinate\", \"red-team this plan\", \"prove this claim\", \"audit these results\", \"check before I ship\". Reach for it even when the output \"looks fine\" - looking fine is exactly when a rubber-stamp slips through."
 ---
 
 # Adversarial verify
 
-Verify a previous agent's deliverable by dispatching a verifier that is built to refute it, not to agree with it. Works on any output type: a code diff, a research answer, a plan, an analysis.
+Verify a previous agent's deliverable by dispatching a checker that is built to refute it, not to agree with it. Works on any output type: a code diff, a research answer, a plan, an analysis.
 
 ## Why this works (read before running)
 
 Two mechanisms carry the whole skill. Preserve them or the verification is theater.
 
-**Blindness.** The verifier never sees the original agent's reasoning - no "because", no justification, no framing language. It gets the claims and the raw artifact, and must re-derive the answer from scratch. Reasoning is contagious: an argument that sounds right pulls a reader toward "yes" before they have checked anything. Strip the argument and the only path left is independent work. A second-order version of the same trap: the verifier must build its searches and queries from the claim's own terms, never by copying the artifact's phrasing, or the artifact's spin leaks into the check.
+**Blindness.** The verifier never sees the original agent's reasoning - no "because", no justification, no framing language - in either packet (step 1). A `blind` packet also withholds the builder's source list, apart from sources the answer itself cites. It must re-derive the answer from the raw artifact. Reasoning is contagious: an argument that sounds right pulls a reader toward "yes" before they have checked anything. Strip the argument and the only path left is independent work. A second-order version of the same trap: the verifier must build its searches and queries from the claim's own terms, never by copying the artifact's phrasing, or the artifact's spin leaks into the check.
 
 **Disprove-mandate.** The verifier's job is to find the failing case, not to confirm the passing one. "Looks reasonable" is not evidence and earns nothing. This matters because confirmation is cheap and refutation is expensive: an agent asked "is this right?" will find reasons it is, an agent asked "show me where this breaks" has to actually go look. The strongest form is a counterexample - a concrete failing input, command, or scenario. An argument can be talked around; a reproducible counterexample cannot.
 
@@ -21,9 +21,20 @@ Everything below is in service of those two ideas.
 
 ### 1. Extract the verification packet
 
-Distill the target output into a packet the verifier can work from blind:
+Pick the packet:
+
+| Work | Packet | It gets | Model |
+|---|---|---|---|
+| Code built from a spec or the user's ask | `informed` | diff, spec or ask, how to run it, places the builder lists | `sonnet` |
+| Plan or design doc | `informed` | the doc and the user's ask | `sonnet` |
+| Research, facts, numbers | `blind` | numbered claims, the answer with arguments stripped, cited sources, the question | `sonnet` |
+| Security, or work from an outside author | `blind` | code and the user's requirement, no PR text, issue text or commit messages from the author | `opus` |
+| Data loss (deletes, migrations) | `informed` | diff, spec, schema or data shape | `opus` |
+
+Then distill the target output into the packet:
 
 - **Claims**, numbered as assertion rows (see the ledger format below). One checkable statement each.
+- **The ask or spec**, when there is one, in both packets.
 - **The artifact**: the diff, the file paths, the answer text, the plan - whatever is concretely being judged.
 - **The output type**: code / factual / analysis. This routes the audit in step 3.
 
@@ -33,9 +44,9 @@ Do not carry over the original agent's reasoning or persuasion. If a claim only 
 
 Rank each claim by blast radius if it is wrong: `high` / `medium` / `low`, recorded in the `risk` column. This is the verification budget. A wrong claim that silently corrupts data or ships a security hole gets the deep treatment; a cosmetic detail does not. Spend effort in risk order.
 
-### 3. Stage 1 - blind audit
+### 3. Stage 1 - audit
 
-Dispatch the verifier with the packet only. Route by output type:
+Dispatch a fresh `review-worker` with the packet only. Name the packet (`blind` or `informed`) in the brief and pass the `model` from the table. Route by output type:
 
 - **Code** - read the actual files (not the diff's description of them), run the tests, reproduce the behavior. Construct the input that breaks it.
 - **Factual** - search independently. Check every date and version against today's date. Do not trust a number because it is specific.
@@ -53,7 +64,7 @@ Assign each claim a terminal status with cited evidence. Keep the statuses disti
 
 ### 4. Stage 2 - full-output review
 
-Only if stage 1 passes. Now the verifier sees the original output verbatim and reads it as a hostile reviewer, looking for:
+The checker runs once, so plan this in its brief: give the path of the original output, to be opened only after its first verdicts are written to its findings file, and only if they all pass. It then reads the output as a hostile reviewer, looking for:
 
 - Overclaiming - conclusions stronger than the evidence supports.
 - Hedges that hide failures - "should work", "mostly", "in principle" covering a gap.
@@ -95,13 +106,11 @@ Because the format is shared across this repo's skills, this skill can audit ano
 
 ## The verifier agent
 
-The verifier is defined in `agents/adversarial-verifier.md` - a hardened agent (Read, Grep, Glob, Bash, WebSearch, WebFetch; no edit tools, and told by its prompt to stay read-only, since Bash can still write) whose system prompt encodes the disprove-mandate and a named failure-mode taxonomy. Dispatch it via the Agent tool with the packet.
-
-Claude Code does not auto-discover agents stored inside a skill folder. To get the named agent type, copy that file to `~/.claude/agents/` or the project's `.claude/agents/`.
+The verifier is the `review-worker` agent. Its own instructions carry the disprove-mandate, both packets and the verdict words. It can write files and run code, so "do not edit the work under review" rests on its prompt.
 
 **Verifier strength.** Every dispatch, fallback included, passes `model: sonnet`, or `model: opus` for security and data-loss reviews (deleting data, migrations that can lose data).
 
-**Portability fallback.** If the `adversarial-verifier` agent type is not available, dispatch `review-worker` if it exists, otherwise a `general-purpose` subagent, and paste the contents of `agents/adversarial-verifier.md` inline as its instructions. The instructions are the same, but those agents also have write tools, so read-only then rests on the prompt alone.
+**Portability fallback.** With no `review-worker` agent type, start a `general-purpose` subagent. Paste steps 3 and 5 into its brief, and tell it to try to refute each claim and to edit nothing.
 
 ## Invocation
 

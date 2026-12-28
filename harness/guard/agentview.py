@@ -26,7 +26,7 @@ CHANGES = ('Edit', 'Write', 'MultiEdit', 'NotebookEdit')
 WAITS = ('Agent', 'Task', 'TaskOutput', 'SendMessage', 'Monitor', 'Workflow')   # waiting on these is not a prompt
 REPORTS = ('SendMessage', 'Agent', 'Task')
 READS = ('Read', 'Grep', 'Glob')
-READ_ONLY_KINDS = ('review-worker', 'research-worker', 'web-researcher', 'Explore', 'adversarial-verifier', 'security-worker',
+READ_ONLY_KINDS = ('review-worker', 'research-worker', 'web-researcher', 'Explore', 'security-worker',
                    'claude-code-guide')
 PLAIN_READS = {'cat', 'head', 'tail', 'less', 'grep', 'rg', 'ls', 'find', 'wc', 'pwd', 'echo'}   # R5: a Bash command of only these is no work
 FIND_ACTS = ('-exec', '-execdir', '-ok', '-okdir', '-delete')
