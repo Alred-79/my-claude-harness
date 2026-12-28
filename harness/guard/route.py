@@ -27,7 +27,7 @@
 6. A read-only queue run may start web-researcher only, and neither may change files. The run reads
    local files and the searcher opens the web, never both in one agent. This is not a seal: the run writes the searcher's
    brief, so a planted instruction could still pass file contents on in it.
-7. A prompt with /quick or "quick question" in it turns rules 2 and 5 off until the next prompt, and refuses subagents other than a save.
+7. A prompt with /quick as its first or last word, or "quick question" in it, turns rules 2 and 5 off until the next prompt, and refuses subagents other than a save.
 8. A typed /pause or /unpause is answered here (pause.py), and while paused a main chat's Agent, Task or Workflow call
    is refused. A subagent's spawn is held by pause.py's own hook instead. Spawn logs drop no entry for age while paused.
 9. The hands on / hands off level (handslevel.py): a typed /handsoff or /handson is recorded here, typed prompts and
@@ -533,12 +533,12 @@ def main_tool_limit(tool, args):
             '(The user can lift this limit by starting Claude Code with CLAUDE_MAIN_TOOLS=all.)')
 
 
-# /quick after a space or at the start, not followed by a letter or slash (so /quickly and skills/quick/ stay off); or "quick question"
-QUICK = re.compile(r'(?<!\S)/quick(?![\w/])|(?<!\w)quick\s+question(?!\w)', re.I)
+# /quick only as the first or last word, punctuation after it allowed (a mid-sentence mention stays off); or "quick question"
+QUICK = re.compile(r'\A\s*/quick[.,!?;:]*(?!\S)|(?<!\S)/quick[.,!?;:]*\s*\Z|(?<!\w)quick\s+question(?!\w)', re.I)
 
 
 # What the quick skill tells the model. A /quick at the start loads the skill; the phrase or a /quick later in the message
-# does not, so the hook says it here. Lines after the first are the skill's own text (a test keeps them in step). A hook
+# (or one with punctuation on it) does not, so the hook says it here. Lines after the first are the skill's own text (a test keeps them in step). A hook
 # cannot change effort, so the phrase runs at the chat's normal effort.
 QUICK_NOTE = (
     'The user asked for quick in this message. Follow the quick skill:\n'
@@ -1523,7 +1523,7 @@ def decide(hook):
             os.remove(quick_mark(hook))
         out = guard.prompted(hook)
         out = guard.add_context(out, 'UserPromptSubmit', hands('main_line', hook))
-        if quick and not re.match(r'/quick(?![\w/])', prompt):   # a leading /quick loads the skill, which says this itself
+        if quick and not re.match(r'/quick(?!\S)', prompt):   # a leading /quick loads the skill, which says this itself
             out = guard.add_context(out, 'UserPromptSubmit', QUICK_NOTE)
         return out
     event = hook.get('hook_event_name')

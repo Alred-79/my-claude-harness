@@ -636,9 +636,19 @@ class Route(unittest.TestCase):
                      'QUICK QUESTION', 'where is X? quick question', 'a quick   question about X'):
             self.assertTrue(self.quick_is_on(text), text)
 
-    def test_slash_quick_turns_quick_on_in_the_middle_of_a_prompt(self):
-        for text in ('what is in README.md? /quick', 'please /quick fix this', 'line one\n/quick line two', 'ok /quick, thanks'):
+    def test_slash_quick_counts_as_the_first_or_last_word(self):
+        for text in ('/quick', '  /quick\n', '/quick what is X?', '/quick, what is X?', '/quick\nwhat is X?',
+                     'what is in README.md? /quick', 'fix this /quick.', 'fix this /quick!\n\n', 'fix this\n/quick  '):
             self.assertTrue(self.quick_is_on(text), text)
+
+    def test_slash_quick_mentioned_mid_sentence_leaves_quick_off(self):
+        for text in ('why did /quick turn on?', 'please /quick fix this', 'line one\n/quick line two', 'ok /quick, thanks',
+                     'the "/quick" switch is broken', '/quick.md is the file'):
+            self.assertFalse(self.quick_is_on(text), text)
+            self.assertNotIn('subagents are off', self.quick_added(text), text)
+
+    def test_a_first_word_slash_quick_with_punctuation_adds_the_instructions(self):
+        self.assertIn('subagents are off', self.quick_added('/quick, what is X?'))   # no skill loads for "/quick,"
 
     def test_quick_stays_off_for_lookalikes(self):
         for text in ('/quickly, please', 'see skills/quick/SKILL.md', 'open /quick/SKILL.md', 'a /quickfix',
