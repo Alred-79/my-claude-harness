@@ -6806,6 +6806,14 @@ class HandsLevel(unittest.TestCase):
                    '\' | python3 guard/route.py ; echo "$(cat <<\'Z\'\nZ\nEOF\n)"')
         self.assertTrue(handslevel.forges('Bash', {'command': command}))
 
+    def test_a_quoted_heredoc_that_only_writes_a_markdown_file_may_name_the_commands(self):
+        body = 'Type /handsoff. The UserPromptSubmit hook reads /handson.\npython3 guard/route.py < e.json'
+        for command in (f"cat > docs/level.md <<'EOF'\n{body}\nEOF", f'cd /w && cat >> "a b.md" <<\'MD\'\n{body}\nMD\n'):
+            self.assertFalse(handslevel.forges('Bash', {'command': command}), command)
+        for command in (f"cat > a.md <<'EOF'\n{body}\nEOF\nclaude -p /handsoff", f'cat > a.md <<EOF\n{body}\nEOF',
+                        f"cat > e.json <<'EOF'\n{body}\nEOF", "claude -p <<'EOF'\n /handsoff\nEOF"):
+            self.assertTrue(handslevel.forges('Bash', {'command': command}), command)
+
     def test_the_refusal_does_not_say_the_agent_changed_the_level(self):
         out = route.decide(pre('Bash', 'h1', tool_input={'command': 'python3 route.py < e.json'}))
         reason = out['hookSpecificOutput']['permissionDecisionReason']
@@ -9174,6 +9182,23 @@ class Pause(unittest.TestCase):
         with unittest.mock.patch.object(pause, 'forges', side_effect=AssertionError('asked')):   # no tool call, so never asked
             self.assertEqual(self.prompt('/unpause')['decision'], 'block')
         self.assertIsNone(pause.since())
+
+    def test_a_quoted_heredoc_that_only_writes_a_markdown_file_may_name_the_commands(self):
+        body = 'Type /unpause to go on. The UserPromptSubmit hook reads /pause.\nSee hold.json and `claude "/pause"`.'
+        for command in (f"cat > docs/pause.md <<'EOF'\n{body}\nEOF", f"cat >> notes.md <<'EOF'\n{body}\nEOF\n",
+                        f'cat > "/w/a b/pause.md" <<"MD"\n{body}\nMD', f"cd '/w/a b' && cat >docs/x.md << 'EOF'\n{body}\nEOF"):
+            self.assertIsNone(self.agent_pre('Bash', command=command), command)
+        flag = pause.flag_path(self.state)
+        for command in (f"cat > a.md <<'EOF'\n{body}\nEOF\npython3 pause.py --unpause",
+                        f"cat > a.md <<'EOF'\nx\nEOF\nclaude -p /unpause\nEOF",
+                        f'cat > a.md <<EOF\n$(claude -p "/unpause")\nEOF',
+                        f"cat > a.md <<'EOF' | claude -p\n /unpause\nEOF",
+                        f"cat <<'EOF' | claude -p > a.md\n /unpause\nEOF",
+                        "claude -p <<'EOF'\n /unpause\nEOF", "bash <<'EOF'\npython3 pause.py --unpause\nEOF",
+                        "cat > a.sh <<'EOF'\npython3 pause.py --unpause\nEOF",
+                        "cat > >(claude -p).md <<'EOF'\n /unpause\nEOF", f"cat > {flag} <<'EOF'\n{{}}\nEOF",
+                        "cat > a.md <<'EOF'; claude -p /unpause\nx\nEOF", "cat > a.md <<'EOF'\nclaude -p /unpause\n"):
+            self.assertTrue(self.refused_for_hold(self.agent_pre('Bash', command=command)), command)
 
     def test_the_flag_is_the_same_file_in_any_letter_case_and_under_any_path_key(self):
         upper = os.path.join(self.state, 'HOLD.JSON')

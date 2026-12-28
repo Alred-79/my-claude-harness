@@ -154,19 +154,38 @@ def hold_for_usage(resets_at, now=None, state=None):
     return 'usage'
 
 
+# The first line of a here-document that writes a .md file: `cat >` or `>>`, a quoted delimiter, nothing else on the line.
+DOC = re.compile(r'''(?:cd (?:"[^"$`\\\n]*"|'[^'\n]*'|[\w./~+-]+) && )?'''
+                 r'''cat >>? ?(?:"[^"$`\\\n]*\.md"|'[^'\n]*\.md'|[\w./~+-]+\.md) << ?(['"])(\w+)\1''')
+
+
+def writes_doc(command):
+    """Whether the whole command is one such here-document, so its body is only text: the first line that is the delimiter
+    is the last line. handslevel.forges lets the same form through."""
+    first, _, rest = command.partition('\n')
+    found = DOC.fullmatch(first)
+    if not found:
+        return False
+    lines = rest.removesuffix('\n').split('\n')
+    return lines[-1] == found[2] and found[2] not in lines[:-1]
+
+
 def forges(tool, args):
     """Whether a tool call (from an agent or a main chat) would set or clear the pause in the user's place (route.py refuses it).
 
     The first defence is that pause.py has no --pause: only route.py, on a typed /pause, sets the flag. This is the second layer.
     Bash, in any letter case: a command that types /pause or /unpause into the user's hooks (burst.types_command), runs this
     script with --unpause, runs or imports the module (`-m pause`, `import os, pause`, `__import__`, importlib, runpy) or names
-    the flag file. Reading stays free: one grep or one git commit -m passes, as in burst.forges_heavy. Other tools: a prompt that
+    the flag file. Reading stays free: one grep or one git commit -m passes, as in burst.forges_heavy, and so does writing a
+    .md file by here-document (writes_doc). Other tools: a prompt that
     starts with /pause or /unpause, or a write aimed at the flag file, in any letter case, under any argument whose name ends in
     path. It refuses the known ways in, not every way: anything that runs as the user can write the file."""
     if not isinstance(args, dict):
         return False
     if tool == 'Bash':
         command = str(args.get('command'))
+        if writes_doc(command):
+            return False
         sys.path.insert(0, HERE)
         import burst
         def has(pattern):   # any letter case: macOS opens PAUSE.PY as pause.py

@@ -145,7 +145,7 @@ def forges(tool, args):
     Bash, in any letter case, and with backslash-newlines joined as the shell joins them: a command that types /handsoff
     or /handson into the user's hooks (burst.types_command), names a level file, runs or imports this module, or runs
     route.py by one of the forms in RUNS_ROUTER and NAMES_HANDS with something piped or redirected (hand made hook JSON).
-    Reading and writing about it stay free in the forms of burst.PLAIN and LOOKING. A command over LOOK_CAP characters is
+    Reading and writing about it stay free in the forms of burst.PLAIN, LOOKING and pause.writes_doc. A command over LOOK_CAP characters is
     refused if it names route.py, handslevel, the route module, either command or UserPromptSubmit. Other tools: a prompt
     that starts with either command, or a write aimed at a level file under any argument whose name ends in path.
     It refuses the known ways in, not every way: dynamic imports, globs, variables, copies and built up names get past,
@@ -155,8 +155,8 @@ def forges(tool, args):
             return False
         if tool == 'Bash':
             command = str(args.get('command'))
-            import burst
-            if burst.PLAIN.fullmatch(command) or LOOKING.fullmatch(command):
+            import burst, pause
+            if burst.PLAIN.fullmatch(command) or LOOKING.fullmatch(command) or pause.writes_doc(command):
                 return False
             joined = command.replace('\\\n', '')
             if len(command) > LOOK_CAP:
