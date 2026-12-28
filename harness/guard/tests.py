@@ -10138,7 +10138,9 @@ class SaveShrink(ProjectCase):
             '3. docs/PROJECT.md: Not doing a mobile app: no demand. (2026-12-01)',
             '4. docs/notes/data.md: Keep a year of logs. Why: audits. (you, 2026-12-20)',
             '5. docs/notes/data.md: Back up nightly. (agreed, 2026-12-20)',
-            '6. docs/notes/data.md: Use tabs.']))  # D3: the assumed line goes silently; an untagged one in notes/ does not
+            '6. docs/notes/data.md: Use tabs.',  # D3: an untagged line in notes/ does not go silently
+            "7. docs/notes/data.md: an assumed choice becomes the user's: Keep two years of logs. Why: audits. (you, 2026-12-21) "
+            '(assumed in docs/notes/data.md: Cache in memory. (assumed, 2026-12-20))']))  # an assumed one does, but not beside a new user line
 
     def test_d2_a_tag_or_date_change_is_always_listed(self):
         self.repo()

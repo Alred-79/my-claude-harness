@@ -881,6 +881,21 @@ def choice(line):
     return words(untagged(re.split(r'\sWhy:', line)[0]))
 
 
+SMALL = set('a an and are as at be by do doing for from in is it its keep no not of on or that the this to use using we with'.split())
+
+
+def telling(line):
+    """The words of its choice, up to Why: or Not:, less the SMALL ones and link targets."""
+    return set(words(re.split(r'(?i)\b(?:why|not):', re.sub(r'\]\([^)\s]*\)', ']', untagged(line)))[0]).split()) - SMALL
+
+
+def alike(one, two):
+    """Whether two choices share at least two telling() words and more than half of the shorter one's, or have the same ones.
+    So "Use Postgres for jobs" and "Use Postgres for sessions", which share one word of two, are not alike."""
+    one, two = telling(one), telling(two)
+    return len(one & two) > max(1, min(len(one), len(two)) / 2) or one == two != set()
+
+
 def items(text):
     """Each list item and requirement, on one line, other than check results and progress."""
     return [line for _, line in items_in(text)]
@@ -1265,7 +1280,7 @@ def few(lines):
     return '; '.join(lines[:3]) + (f'; and {len(lines) - 3} more' if len(lines) > 3 else '')
 
 
-Loss = collections.namedtuple('Loss', 'kind name line text now', defaults=('',))  # now: the new line, if a retag makes it the user's
+Loss = collections.namedtuple('Loss', 'kind name line text now', defaults=('',))  # now: the new line, if a retag or a reword makes it the user's
 
 
 def said(entry, name):
@@ -1281,7 +1296,7 @@ def defined(text):
     return [e.raw for e in entries(text) if any(']:' in line and rows[e.at - 1 + n][0] != 'code' for n, line in enumerate(e.raw.split('\n')))]
 
 
-def losses(files, was):
+def losses(files, was, notes):
     """[Loss] for a save: all that may lose, change or hide a decision the user recorded. The one check --record and
     --ready share: --record holds each, --ready shows each. Every recorded entry (see look()) of the old text, on disk at the
     draft and last saved, must stand in the new text as often as before: the same raw text but for runs of spaces, in the
@@ -1290,19 +1305,25 @@ def losses(files, was):
     its tag now says less or holds other words, and 'tag', it says as much or more; if all its lines stand, 'moved', 'joined'
     (more text follows in it) or 'form' (its line breaks, marker or indentation changed). And: 'unsure', from look(); 'down',
     an Agreed spec made Draft; 'defs', a link or footnote definition changed in a file with recorded decisions; 'up', a line
-    that was no decision, tagged as one, or an assumed one so tagged with another Why:. Not found: a new entry that contradicts a decision, a change to an untagged
-    paragraph or fence of its own, and an add-on of one renderer."""
+    that was no decision now tagged as one: with the same words (up to Why: is enough if it was assumed), or, and then now is
+    set, a new line of the user's where the save takes out or changes an assumed one under the same headings, or that is
+    alike() to one assumed in the old text of these files or in `notes`, {name: text} of the project's others. Not found: a
+    new entry that contradicts a decision, a change to an untagged paragraph or fence of its own, and an add-on of one renderer."""
     own = functools.cache(said)  # a long entry is asked for once per decision in it
     found, looks = [], {name: look(name, f, was[name]) for name, f in files.items()}
     news = [(name, e) for name, f in files.items() for e in entries(f['new'])]
     kept = {name: set(k[2]) for name, (k, _) in looks.items()}
     olds = {name: (f['base'], was[name]) for name, f in files.items()}
     tags, loose = {}, {}  # by keys(), of each old line: its tags; one that was not recorded
+    yours, guesses = set(), []  # the keys() of each old line that is the user's; (file, headings, line) of each assumed one
+    theirs = lambda line: tag(line) != 'assumed' and CONFIRMED.search(line)
     keys = lambda line: [k for k in (bare(line), ('choice', choice(line))) if k[-1:] != ('',)]
     for name, texts in olds.items():
         for text, old in zip(texts, looks[name][0]):
             sure = {line for e in old for line in own(e, name)}
-            for _, line, _ in lines_in(text, name):
+            yours.update(key for line in sure if theirs(line) for key in keys(line))
+            for heads, line, _ in lines_in(text, name):
+                guesses += [(name, heads, line)] if tag(line) == 'assumed' else []
                 for key in keys(line):
                     tags.setdefault(key, set()).add(tag(line))
                     if line not in sure and (key == bare(line) or tag(line) == 'assumed'):
@@ -1354,14 +1375,22 @@ def losses(files, was):
                     found.append(Loss('moved', name, plain_text(e.raw), f'now in {at}, ' + cut(' '.join(' / '.join(to.place).split()), 80)))
                 else:
                     found.append(Loss('form', name, plain_text(e.raw), 'line breaks, marker or indentation'))
+    shown = {x.now for x in found}  # a retag's new line
+    stand = {bare(line) for name, f in files.items() for _, line, _ in lines_in(f['new'], name) if tag(line) == 'assumed'}
+    guesses += [(name, None, line) for name, text in notes.items() if 'assumed' in text.casefold()
+                for _, line, _ in lines_in(text, name) if tag(line) == 'assumed']
     for name, (k, _) in looks.items():
-        for line in dict.fromkeys(line for e in k[2] for line in own(e, name)):
+        for heads, line in dict.fromkeys((e.heads, line) for e in k[2] for line in own(e, name)):
             key = next((k for k in keys(line) if k in loose and tag(line) not in tags[k]), None)
             if key is not None:
                 at, old = loose[key]
                 to = f'tag {tag(old)} to {tag(line).replace("none", "recorded")}'
-                theirs = tag(line) in ('you', 'agreed')
-                found.append(Loss('up', name, line, f'{name}: {to}: {line}' if theirs else f'{at}: {to}: {cut(old)}'))
+                found.append(Loss('up', name, line, f'{name}: {to}: {line}' if tag(line) in ('you', 'agreed') else f'{at}: {to}: {cut(old)}'))
+            elif theirs(line) and line not in shown and yours.isdisjoint(keys(line)):
+                at, _, old = next((g for g in guesses if alike(line, g[2])), None) or next(
+                    (g for g in guesses if g[:2] == (name, heads) and bare(g[2]) not in stand), (None,) * 3)
+                if old:
+                    found.append(Loss('up', name, line, f"{name}: an assumed choice becomes the user's: {line} (assumed in {at}: {cut(old)})", line))
     return list(dict.fromkeys(found))
 
 
@@ -1392,15 +1421,15 @@ def shown_loss(loss):
     return f'{loss.name}: {loss.text}: {loss.now or cut(loss.line)}' if loss.kind in ('tag', 'retag') else loss.text
 
 
-def record_holds(files, was):
+def record_holds(files, was, notes):
     """What --record leaves to the user, a line each: all that losses() finds."""
-    found, lost = [], losses(files, was)
+    found, lost = [], losses(files, was, notes)
     for name, f in files.items():
         out = [loss.line for loss in lost if loss.name == name and loss.kind == 'out']
         if f['new'] is None and out:
             found.append(whole(name, out))
         for loss in (loss for loss in lost if loss.name == name):
-            if loss.kind == 'up':
+            if loss.kind == 'up' and not loss.now:
                 found.append(f'{name}: a line that was no recorded decision is tagged as one: {cut(loss.line)}')
             elif loss.kind in ('out', 'tag', 'retag'):
                 if f['new'] is not None:
@@ -1415,13 +1444,13 @@ def whole(name, lines):
     return f'{name}: removed whole, with {len(lines)} recorded decision{"" if len(lines) == 1 else "s"}: ' + few([cut(line, 80) for line in lines])
 
 
-def recorded_changes(files, was, own=''):
+def recorded_changes(files, was, own, notes):
     """(shown, problems) for a /save list. shown: (kind, text) for each line under RECORDED, unnumbered: all that losses()
     finds, a file taken out whole on one line but for what moved elsewhere; and, for a spec that becomes Agreed, each
     requirement new since the last save. problems: each decision taken out, reworded or retagged down that no list.md item
     names with Replaces: (D3: only a line the user changed may go), a spec made Draft that none does, each recorded line new
     to the save that no item states, and a spec made Agreed that no item names."""
-    old, new, agreed, lost = {}, {}, {}, losses(files, was)
+    old, new, agreed, lost = {}, {}, {}, losses(files, was, notes)
     for name, f in files.items():
         spec = under(name, 'docs/specs/')
         agreed[name] = (spec and 'Agreed' in (spec_status(f['base']), spec_status(was[name])),
@@ -1435,7 +1464,7 @@ def recorded_changes(files, was, own=''):
     news = {}  # the tags of each new line's bare() text
     for line in (line for lines in new.values() for line in lines):
         news.setdefault(bare(line), set()).add(tag(line))
-    found, problems, nows = [], [], set()  # nows: new lines shown whole as the now of a reword
+    found, problems, nows = [], [], set()  # nows: new lines shown whole, as the now of a reword or an assumed choice made the user's
     owe = lambda name, does, key: problems.append(
         f'{name}: this save {does} and no list item says Replaces: {key}. Keep it in the copies, or, if the user changed it in '
         'this chat, add Replaces: to that item')
@@ -1448,6 +1477,7 @@ def recorded_changes(files, was, own=''):
             line = loss.line
             if loss.kind != 'out':
                 found.append((loss.kind, shown_loss(loss)))
+                nows.update([loss.now] if loss.kind == 'up' and loss.now else [])
             if loss.kind == 'down':
                 down = True
                 if not replaced(own, name=name):
@@ -1486,7 +1516,7 @@ def recorded_changes(files, was, own=''):
                       if rec and REQ.match(line) and bare(line) not in last]
         for line, rec in new[name].items():
             # a retag up, each copy now tagged you or agreed, is listed and needs no item
-            confirmed = any(x.kind == 'up' and bare(x.line) == bare(line) for x in lost) and news[bare(line)] <= {'you', 'agreed'}
+            confirmed = any(x.kind == 'up' and not x.now and bare(x.line) == bare(line) for x in lost) and news[bare(line)] <= {'you', 'agreed'}
             if not rec or bare(line) in had or confirmed or up and REQ.match(line):
                 continue
             said = stated(own, line)
@@ -1792,15 +1822,16 @@ def ready(start, headline, closes=(), record=False):
         moved = aside(root, old, {name: f['new'] for name, f in files.items()}, committable(root, list(files))[0])
         # Shown: list.md, then what losses() finds. The rest is in the log.
         # An invariant ADR changed or removed is one more line, which the user's yes or keep answers
+        notes = other_notes(root, rec)
         inv, top = invariant_changes(files, was), max(map(int, numbers), default=0)
         if record:  # no list, so nothing is owed one; a new line or a spec made Agreed goes through
-            held = inv + record_holds(files, was) + spec_changes(files, was)
+            held = inv + record_holds(files, was, notes) + spec_changes(files, was)
             if held or problems:
                 return 1, ['Needs the user: nothing was recorded. Each of these needs a list the user sees (/save), or the '
                            'copies fixed:'] + [f'- {p}' for p in dict.fromkeys(held + problems)]
             found = []
         else:
-            found, owed = recorded_changes(files, was, own)
+            found, owed = recorded_changes(files, was, own, notes)
             found = [('invariant', line) for line in inv] + found  # on top of its own lines, which stay shown and owed
             problems += owed
         final = own + (f'\n\n{RECORDED}' + ''.join(f'\n{top + n}. {line}' for n, (_, line) in enumerate(found, 1)) if found else '')
@@ -1818,7 +1849,6 @@ def ready(start, headline, closes=(), record=False):
             put(root, draft_name(rec, f'new/{name}'), f['new'])
         work_folder(root)
         write_log(root, rec, headline, files, was, moved, warnings, record)
-        notes = other_notes(root, rec)
         rec.update(files=files, headline=headline, own=own, list=final, sealed=time.time(), others=others(root, rec, notes),
                    other_files=file_hashes(notes), closes=list(closes))
         keep(rec)

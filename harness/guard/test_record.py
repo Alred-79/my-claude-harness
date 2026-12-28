@@ -34,7 +34,7 @@ class Record(ProjectCase):
         return out
 
     LOSS = re.compile(r'^- (docs/[^:]+): (?:(removed whole, with|a recorded decision is taken out or reworded: )|a recorded decision |a line that was '
-                      r'no recorded|a link or footnote|line \d+.* may set or hide|Agreed to Draft)', re.M)
+                      r'no recorded|a link or footnote|line \d+.* may set or hide|Agreed to Draft|an assumed choice becomes)', re.M)
 
     def same_in_ready(self, out):
         """Every recorded decision --record holds in this draft is shown by --ready under RECORDED, and one taken out or
@@ -73,6 +73,8 @@ class Record(ProjectCase):
                 self.assertRegex(shown, rf'\n\d+\. {re.escape(name)}: ', out)
             for name, line in re.findall(r'^- (docs/[^:]+): .* tagged as one: (.*\((?:you|agreed), .*)', out, re.M):
                 self.assertRegex(shown, rf'\n\d+\. {re.escape(name)}: tag \w+ to (?:you|agreed): {re.escape(line)}(?:\n|$)', out)
+            for held in re.findall(r"^- (docs/.*: an assumed choice becomes the user's: .*)", out, re.M):
+                self.assertRegex(shown, rf'\n\d+\. {re.escape(held)}(?:\n|$)', out)
         finally:
             for n, at in enumerate((self.root, self.state)):
                 shutil.rmtree(at)
@@ -1405,6 +1407,88 @@ class Record(ProjectCase):
                 self.refused(f'- {name}: ')
                 self.assertRegex(self.ready('1. Tidied.').partition(project.RECORDED)[2],
                                  rf'\n\d+\. {name}: tag \w+ to (you|agreed): .*{re.escape(new)}(\n|$)')
+
+    CACHE = '- Cache in memory for speed. Why: fast. Not: Redis. (assumed, 2026-12-02)'
+    MAIN, NOTE = 'docs/PROJECT.md', 'docs/notes/storage.md'
+
+    def assumptions(self):
+        """An assumed line under Decisions and two in a note, committed."""
+        self.put(self.NOTE, '# Storage\n\n- Vacuum weekly. Why: size. (assumed, 2026-12-02)\n\n## Jobs\n- Use Postgres for jobs. Why: joins. (assumed, 2026-12-02)\n')
+        return self.decisions(self.CACHE)
+
+    def test_an_assumed_choice_reworded_as_the_users_is_held_and_shown_whole(self):
+        start = self.assumptions()
+        note = self.read(self.NOTE)
+        out = lambda t: t.replace(self.CACHE + '\n', '')
+        long = f'Cache in memory for speed {"and so on " * 20}. (you, 2026-12-28)'
+        cache, vacuum = f'{self.MAIN}: Cache in memory', f'{self.NOTE}: Vacuum weekly'
+        for case, new, old, edits in (
+                ('shorter', 'Cache in memory. Why: fast. Not: Redis. (you, 2026-12-28)', cache, None),
+                ('other words round it', 'Keep the cache in memory for speed. Why: fast. (you, 2026-12-28)', cache, None),
+                ('agreed', 'Keep the cache in memory for speed. Why: fast. (agreed, 2026-12-28)', cache, None),
+                ('Not before Why', 'Cache in memory for speed. Not: Redis. Why: fast. (you, 2026-12-28)', cache, None),
+                ('no word the same', 'Hold hot rows in RAM. (you, 2026-12-28)', cache, None),
+                ('overridden', 'Not doing any caching: one user. (you, 2026-12-28)', cache, None),
+                ('a date after the tag', 'Hold hot rows in RAM. (you, 2026-12-28) Checked (2026-12-28)', cache, None),
+                ('a long line', long, cache, None),
+                ('another file', 'Keep the cache in memory. (you, 2026-12-28)', cache,
+                 {self.NOTE: lambda t: t + '- Keep the cache in memory. (you, 2026-12-28)\n', self.MAIN: out}),
+                ('another heading', 'Keep the cache in memory. (you, 2026-12-28)', cache,
+                 {self.MAIN: lambda t: out(t) + '\n## How we work\n- Keep the cache in memory. (you, 2026-12-28)\n'}),
+                ('the assumed line kept', 'Keep the cache in memory. (you, 2026-12-28)', cache,
+                 {self.MAIN: self.add('Keep the cache in memory. (you, 2026-12-28)')}),
+                ('its file taken out', 'Vacuum the disk weekly. (you, 2026-12-28)', vacuum,
+                 {self.MAIN: self.add('Vacuum the disk weekly. (you, 2026-12-28)'), self.NOTE: None}),
+                ('a note not in the draft', 'Vacuum weekly. Why: size. (you, 2026-12-28)', vacuum,
+                 {self.MAIN: self.add('Vacuum weekly. Why: size. (you, 2026-12-28)')}),
+                ('that note, reworded', 'Vacuum the disk weekly. (you, 2026-12-28)', vacuum,
+                 {self.MAIN: self.add('Vacuum the disk weekly. (you, 2026-12-28)')})):
+            with self.subTest(case):
+                self.fresh(start)
+                edits = edits or {self.MAIN: lambda t: t.replace(self.CACHE, f'- {new}')}
+                at = self.draft(*edits)
+                for name, change in edits.items():
+                    self.edit(at, name, change)
+                where = self.NOTE if case == 'another file' else self.MAIN
+                self.refused(f"- {where}: an assumed choice becomes the user's: {new} (assumed in {old}")
+                shown = self.ready(f'1. {new}').partition(project.RECORDED)[2]
+                self.assertRegex(shown, rf"\n\d+\. {where}: an assumed choice becomes the user's: {re.escape(new)} \(assumed in {re.escape(old)}")
+                self.assertEqual(shown.count(new), 1)
+        self.fresh(start)
+        self.edit(self.draft(self.MAIN), self.MAIN, lambda t: t.replace(self.CACHE, '- Hold hot rows in RAM. (you, 2026-12-28)'))
+        self.assertIn('no list item states: hold hot rows in ram', self.not_ready('1. Tidied.'))  # still owed an item
+        self.assertEqual(self.read(self.NOTE), note)
+
+    def test_a_retag_beside_a_dropped_assumed_line_or_under_a_decision_is_shown_once(self):
+        self.put(self.NOTE, '# Storage\n\n- Use WAL. (2026-12-01)\n  - Checkpoint hourly. (assumed, 2026-12-02)\n- Vacuum weekly. (assumed, 2026-12-02)\n')
+        self.commit('note')
+        for old, new in (('WAL. (2026-12-01)', 'WAL. (you, 2026-12-28)'), ('hourly. (assumed, 2026-12-02)', 'hourly. (you, 2026-12-28)')):
+            with self.subTest(old):
+                self.edit(self.draft(self.NOTE), self.NOTE, lambda t: t.replace(old, new).replace('- Vacuum weekly. (assumed, 2026-12-02)\n', ''))
+                self.assertEqual(self.ready('1. Tidied.').partition(project.RECORDED)[2].count(new), 1)
+                self.cli('--discard', self.root)
+
+    def test_a_save_that_makes_no_assumed_choice_the_users_records(self):
+        start = self.assumptions()
+        main = lambda change: {self.MAIN: change}
+        user = 'Ship on Fridays. Why: demos. (you, 2026-12-28)'
+        out = lambda t: t.replace(self.CACHE + '\n', '')
+        self.recorded_all([
+            ('a new decision beside it', main(self.add(user))),
+            ('one about the same thing', main(self.add('Use Postgres for sessions. (you, 2026-12-28)'))),
+            ('one word the same', main(self.add('Use memory. (you, 2026-12-28)'))),
+            ('only the reason the same', main(self.add('Ship on Fridays. Why: fast weekly vacuum in memory. Not: Redis cache. (you, 2026-12-28)'))),
+            ('dropped', main(out)),
+            ('reworded, still assumed', main(lambda t: t.replace('Cache in memory for speed', 'Keep the cache in memory'))),
+            ('its date changed beside a new one', main(lambda t: self.add(user)(t.replace('(assumed, 2026-12-02)', '(assumed, 2026-12-28)')))),
+            ('dropped, a new one elsewhere', main(lambda t: out(t) + f'\n## How we work\n- {user}\n')),
+            ('moved word for word', {self.MAIN: out, self.NOTE: lambda t: t + self.CACHE + '\n'}),
+            ('moved word for word, a new one there', {self.MAIN: lambda t: self.add(user)(out(t)), self.NOTE: lambda t: t + self.CACHE + '\n'}),
+            ('nothing assumed', {'docs/STATE.md': lambda t: t + '- The export. (you, 2026-12-28)\n'})])
+        self.fresh(start)
+        self.put(self.MAIN, self.add('Keep the cache in memory. (you, 2026-12-20)')(self.read(self.MAIN)))
+        self.commit('the user said so already')
+        self.recorded_all([('already the users', main(out)), ('beside it', main(self.add(user)))])
 
     def test_an_old_tag_form_on_an_untouched_line_and_prose_block_nothing(self):
         old = ('- Use Go (You, 2026-12-01)', '- Use WAL (agreed 2026-12-01, tests changed 2026-12-02)', '- Cap at 5 (you, 2026-12-01, dev only)')
