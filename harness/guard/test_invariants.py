@@ -57,6 +57,14 @@ SWEEPING = ['git reset --hard', 'git reset --hard HEAD~1', 'git checkout .', 'gi
             'false || git restore .', 'git status\ngit reset --hard', 'GIT reset --hard', '/usr/bin/git add -A',
             'command git add .', 'nohup git clean -f &', 'timeout 10 git stash', 'xargs git add -A',
             'git add . && git commit -m x', 'if true; then git stash; fi', 'git reset --hard # tidy up']
+# Review round 1: long option prefixes (F1), whole-tree pathspecs (F2), aliases in the command (F3), stash pathspec (F4),
+# quotes inside the name (F5), a here-string into a shell (F8).
+SWEEPING_R1 = ['git reset --ha', 'git reset --hard=HEAD', 'git add --a', 'git add --al', 'git add --upd',
+               'git add --all=true', 'git checkout --forc main', 'git switch --discard main', 'git checkout ./.',
+               'git add ./.', 'git add src/..', "git add ':!foo'", "git add ':(exclude)foo'", "git restore ':(glob)**'",
+               "git add ':(glob)*'", "git restore ':(top).'", 'git checkout -- "$PWD"', 'git checkout HEAD~1 -- $(pwd)',
+               'git checkout -- ../repo', "git -c alias.x='reset --hard' x", 'git -calias.x=reset x --hard',
+               "git -c alias.p='!git add -A' p", 'git stash -- list', 'g"i"t reset --hard', "bash <<< 'git reset --hard'"]
 
 ALLOWED = ['git status', 'git diff', 'git diff --cached', 'git log --oneline -5', 'git add a.py b.py',
            'git add -- a.py', 'echo "git push origin main"', "echo 'git reset --hard'", 'git stash list',
@@ -68,6 +76,10 @@ ALLOWED = ['git status', 'git diff', 'git diff --cached', 'git log --oneline -5'
            'docker build .', 'vercel dev', 'git reset HEAD a.py', 'git reset --soft HEAD~1', 'git worktree list',
            'echo "use git add -u" > notes.txt', 'git branch -D old', 'printf "%s" "git clean"', 'echo a#b',
            'echo "héllo ✓"', '', '   ', 'git commit --amend --no-edit']
+ALLOWED_R1 = ['git add src/a.py', "git add ':!foo' a.py", 'git checkout ../other -- a.py', 'git -c alias.st=status st',
+              'npm run build', 'npm un left-pad', 'gh pr -R a/b view 1', 'vercel env ls', 'vercel env pull',
+              'vercel domains ls', 'find . -name "*.py" -exec grep -n x {} \\;', 'npx prettier --check .',
+              "echo 'git status' | bash", 'git stash list', 'git reset --soft HEAD~1', 'docker build -t x .']
 
 SURFACE = ['git push', 'git push origin main', 'git push --force-with-lease', 'git -C x push', 'cd a && git push',
            'bash -c "git push"', 'git commit -m x && git push', 'GIT_SSH_COMMAND=ssh git push', 'git push 🚀',
@@ -83,12 +95,22 @@ SURFACE = ['git push', 'git push origin main', 'git push --force-with-lease', 'g
            'gh issue create -t x', 'gh issue comment 1 -b x', 'gh release create v1', 'gh repo create o/x',
            'gh gist create f.txt', 'gh api -X POST repos/o/r/issues', 'gh api --method PATCH repos/o/r',
            'gh api -XDELETE repos/o/r', 'gh api repos/o/r/issues -f title=x', 'sudo -u me npm publish']
+# Review round 1: options before the verb and verb prefixes (F6), package runners, find -exec, coproc and functions (F7),
+# here-strings, pipes and options before -c (F8), billable or outward verbs (F9).
+SURFACE_R1 = ['npm --registry x publish', 'npm publ', 'npm pu', 'gh pr -R a/b create', 'gh -R a/b pr create',
+              'gh --repo a/b pr create', 'yarn workspace a npm publish', 'npx vercel deploy', 'npx vercel',
+              'bunx vercel --prod', 'pnpm dlx vercel deploy', 'npx -y wrangler deploy', 'find . -exec git push \\;',
+              'coproc git push', 'function f { git push; }; f', "bash <<< 'git push'", "echo 'git push' | bash",
+              "echo 'git push' | sh -s", "bash -c -x 'git push'", "bash -o errexit -c 'git push'",
+              'vercel domains buy x', 'vercel domains add x', 'vercel dns add x', 'vercel env add X', 'vercel env rm X',
+              'gh codespace create', 'docker build --push .', 'git subtree push', 'git lfs push']
 
 MCP_SURFACE = ['mcp__claude_ai_Gmail__send_email', 'mcp__slack__post_message', 'mcp__slack__slack_post_message',
                'mcp__github__create_pull_request', 'mcp__claude_ai_Google_Drive__trash_file',
                'mcp__claude_ai_Google_Drive__share_file', 'mcp__vercel__deploy_to_vercel', 'mcp__notion__delete_page',
                'mcp__github__add_issue_comment', 'mcp__github__merge_pull_request', 'mcp__x__publishPost',
-               'mcp__claude-artifacts__delete_artifact']
+               'mcp__claude-artifacts__delete_artifact', 'mcp__slack__slack_schedule_message',
+               'mcp__claude_ai_Google_Calendar__create_event', 'mcp__notion__notion-create-pages']
 MCP_ALLOWED = ['mcp__claude-artifacts__create_artifact', 'mcp__claude-artifacts__publish',
                'mcp__claude-artifacts__update_artifact', 'mcp__claude_ai_Gmail__create_draft',
                'mcp__github__get_issue', 'mcp__plugin_playwright_playwright__browser_click', 'mcp__posthog__query_run',
@@ -130,6 +152,19 @@ class Commands(unittest.TestCase):
         with unittest.mock.patch.dict(os.environ, {'CLAUDE_UNATTENDED': '1'}):
             for command in SURFACE:
                 self.assertEqual(decide(payload(command=command))[0], 'deny', command)
+
+    def test_review_round_1_sweeps_are_refused(self):
+        for command in SWEEPING_R1:
+            self.assertEqual(decide(payload(command=command))[0], 'deny', command)
+
+    def test_review_round_1_plain_commands_pass(self):
+        for command in ALLOWED_R1:
+            self.assertEqual(decide(payload(command=command)), (None, ''), command)
+
+    def test_review_round_1_surface_effects_ask(self):
+        for command in SURFACE_R1:
+            self.assertEqual(decide(payload(command=command))[0], 'ask', command)
+            self.assertEqual(decide(payload(sid='s-off', command=command))[0], 'deny', command)
 
     def test_the_ask_names_the_effect(self):
         self.assertIn('git push', decide(payload(command='git push origin main'))[1])
@@ -225,6 +260,31 @@ class Secrets(unittest.TestCase):
         self.assertEqual(decision, 'deny')
         os.remove(sub)
 
+    def test_git_dir_and_pushd_pick_the_repo_that_is_scanned(self):
+        inner = os.path.join(self.repo, 'inner')
+        subprocess.run(['git', 'init', '-q', inner], check=True)
+        write(inner, 'k.txt', FAKE['aws'] + '\n')
+        subprocess.run(['git', '-C', inner, 'add', 'k.txt'], check=True)
+        for command in ('GIT_DIR=inner/.git GIT_WORK_TREE=inner git commit -m x',
+                        'env GIT_DIR=inner/.git GIT_WORK_TREE=inner git commit -m x',
+                        'export GIT_DIR=inner/.git GIT_WORK_TREE=inner; git commit -m x',
+                        'pushd inner; git commit -m x', 'git -Cinner commit -m x'):
+            self.assertEqual(decide(payload(cwd=self.repo, command=command))[0], 'deny', command)
+
+    def test_a_no_diff_attribute_does_not_hide_a_staged_secret(self):
+        write(self.repo, '.gitattributes', '*.cfg -diff\n')
+        write(self.repo, 'a.cfg', FAKE['aws'] + '\n')
+        self.git('add', '.gitattributes', 'a.cfg')
+        self.assertEqual(decide(payload(cwd=self.repo, command='git commit -m x'))[0], 'deny')
+
+    def test_other_verbs_that_commit_the_index_are_scanned(self):
+        write(self.repo, 'conf.txt', FAKE['aws'] + '\n')
+        self.git('add', 'conf.txt')
+        for command in ('git merge --continue', 'git rebase --continue', 'git cherry-pick --continue',
+                        'git revert --continue', 'git am --continue', 'git commit-tree HEAD^{tree} -m x',
+                        'git -c alias.ci=commit ci -m x'):
+            self.assertEqual(decide(payload(cwd=self.repo, command=command))[0], 'deny', command)
+
     def test_git_errors_fail_closed(self):
         plain = tempfile.mkdtemp(dir=TMP)
         decision, reason = decide(payload(cwd=plain, command='git commit -m x'))
@@ -266,6 +326,37 @@ class Decisions(unittest.TestCase):
                         'printf x | tee docs/decisions/0001-no-push.md', 'rm docs/decisions/0001-no-push.md'):
             self.assertEqual(decide(payload(cwd=self.repo, command=command))[0], 'ask', command)
         for command in ('cat docs/decisions/0001-no-push.md', 'echo x >> docs/decisions/0002-style.md'):
+            self.assertEqual(decide(payload(cwd=self.repo, command=command)), (None, ''), command)
+
+
+    def test_symlinks_case_and_cd_reach_the_invariant_adr(self):
+        os.makedirs(os.path.join(self.repo, 'other'))
+        os.symlink(self.invariant, os.path.join(self.repo, 'other/link.md'))
+        os.symlink(os.path.dirname(self.invariant), os.path.join(self.repo, 'other/dlink'))
+        os.symlink(self.plain, os.path.join(self.repo, 'other/plain.md'))
+        paths = ['other/link.md', 'other/dlink/0001-no-push.md']
+        if os.path.exists(os.path.join(self.repo, 'DOCS')):   # a case-blind file system, as on macOS
+            paths += ['docs/Decisions/0001-no-push.md', 'DOCS/decisions/0001-no-push.md']
+        for path in paths:
+            for p in (path, os.path.join(self.repo, path)):
+                self.assertEqual(decide(payload(tool='Write', cwd=self.repo, file_path=p))[0], 'ask', p)
+        for command in ('cd docs/decisions && echo x > 0001-no-push.md', 'echo x > other/link.md',
+                        'printf x > $PWD/docs/decisions/0001-no-push.md', 'echo x > docs/decisions/0001-*.md'):
+            self.assertEqual(decide(payload(cwd=self.repo, command=command))[0], 'ask', command)
+        here = os.path.dirname(self.invariant)
+        self.assertEqual(decide(payload(cwd=here, command='echo x > 0001-no-push.md'))[0], 'ask')
+        self.assertEqual(decide(payload(tool='Write', cwd=self.repo, file_path='other/plain.md')), (None, ''))
+        self.assertEqual(decide(payload(cwd=self.repo, command='echo x > other/plain.md')), (None, ''))
+
+    def test_deletes_and_git_writes_of_the_invariant_adr_are_caught(self):
+        for command in ('rm -rf docs/decisions', 'rm -rf docs', 'rm -r .', 'git rm docs/decisions/0001-no-push.md',
+                        'git checkout HEAD~1 -- docs/decisions/0001-no-push.md',
+                        'git restore -s HEAD~1 -- docs/decisions/0001-no-push.md', 'git mv docs/decisions/0001-no-push.md x',
+                        'dd of=docs/decisions/0001-no-push.md if=/dev/null', 'cp -t docs/decisions 0001-no-push.md'):
+            self.assertEqual(decide(payload(cwd=self.repo, command=command))[0], 'ask', command)
+        os.makedirs(os.path.join(self.repo, 'other'), exist_ok=True)
+        for command in ('rm -rf other', 'git rm docs/decisions/0002-style.md', 'cp x.md docs/',
+                        'cp -t docs/decisions new.md'):
             self.assertEqual(decide(payload(cwd=self.repo, command=command)), (None, ''), command)
 
 

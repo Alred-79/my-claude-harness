@@ -344,7 +344,7 @@ class Install:
             with open(src) as f:
                 text = f.read()
             with open(dst, 'w') as f:
-                f.write(text.replace('{{HARNESS}}', self.h))
+                f.write(text.replace('{{HARNESS}}', self.h).replace('{{SKILLS}}', os.path.join(self.cfg, 'skills')))
         log(f'  agents: {len(self.m["agents"])} installed')
 
     def plugins(self):

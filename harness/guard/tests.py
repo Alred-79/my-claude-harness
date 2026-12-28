@@ -6869,6 +6869,13 @@ class Installer(unittest.TestCase):
                 json.dump(s, f)
         return s
 
+    def test_no_installed_agent_holds_a_placeholder(self):
+        r = self.install('--skip-plugins')
+        self.assertEqual(r.returncode, 0, r.stderr)
+        files = {f: t for f, t in self.files().items() if f.startswith('agents' + os.sep)}
+        self.assertTrue(files)
+        self.assertEqual([f for f, t in files.items() if '{{' in t], [])
+
     def test_a_rerun_keeps_what_the_user_set_since(self):
         self.put('settings.json', '{"autoCompactWindow": 250000}')
         self.assertEqual(self.install('--skip-plugins').returncode, 0)

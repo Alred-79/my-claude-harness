@@ -10,7 +10,7 @@ Where the work stands; finished work is taken out.
 - specs/usage-hold.md: R1-R8 built and checked (2026-12-21 22:15)
 
 ## Now
-- Holistic build is in its gate, not committed.
+- Holistic build: 7 local commits, in review.
 - Trial week: real work from 2026-12-20, then cut what went unused.
 
 ## Next

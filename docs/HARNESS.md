@@ -72,7 +72,7 @@ At both levels, work you asked for carries on with Claude's recommendation while
 
 A choice made this way is marked `assumed`. It is named in the wrap-up and is never recorded as your decision. It goes into the save queue so `/save` can put it to you. State now in the wrap-up shows the current level.
 
-**Hands off.** Nothing asks you in the middle of a run and no turn ends on a question. An orchestrator keeps iterating and may add side work or depart from the literal ask. It stops when the work is done and a review finds no blockers or majors, when a round finds no fewer problems than the last, when it needs an answer only you have, when the next step is always surface or when the task cannot be done. Each step is one commit of named paths with an `Assumed: <choice>` line in its message, so you can undo it. A step git cannot undo is never `assumed` and comes back open.
+**Hands off.** Nothing asks you in the middle of a run and no turn ends on a question. An orchestrator keeps iterating and may add side work or depart from the literal ask. It stops when the work is done and a review finds no blockers or majors, when a round finds no fewer problems than the last, when it needs an answer only you have, when the next step is always surface or when the task cannot be done. Each step is one commit of named paths with an `Assumed: <choice>` line in its message, so you can undo it. A step git cannot undo is never `assumed`. It is skipped and listed as waiting.
 
 **Always surface.** These wait for your yes at both levels. Nothing switches that off.
 

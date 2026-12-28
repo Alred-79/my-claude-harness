@@ -124,17 +124,157 @@ class Record(ProjectCase):
     def test_an_invariant_adr_change_is_refused_and_listed(self):
         self.put('docs/decisions/0001-push.md', ADR)
         self.commit('adr')
-        for change, said in ((lambda t: t.replace('every push', 'a force push'), 'invariant ADR changed'),
-                             (None, 'invariant ADR removed')):
+        for change, said, item in ((lambda t: t.replace('every push', 'a force push'), 'invariant ADR changed', '1. x'),
+                                   (None, 'invariant ADR removed', '1. x. Replaces: docs/decisions/0001-push.md')):
             with self.subTest(said):
                 at = self.draft('docs/decisions/0001-push.md')
                 self.edit(at, 'docs/decisions/0001-push.md', change)
                 self.refused(f'docs/decisions/0001-push.md: {said}')
-                self.put(os.path.join(at, 'list.md'), '1. x')
+                self.put(os.path.join(at, 'list.md'), item)  # its own recorded lines are owed too (security 3)
                 code, out = self.cli('--ready', self.root, 'Save')
                 self.assertEqual(code, 0, out)
                 self.assertIn(f'{project.RECORDED}\n2. docs/decisions/0001-push.md: {said}', out)
                 self.cli('--discard', self.root)
+
+    # ---- F1 round
+    def test_a_record_never_takes_this_chats_list(self):  # I-F1
+        at = self.draft('docs/PROJECT.md')
+        self.edit(at, 'docs/PROJECT.md', self.add('Use Redis. Why: a.'))
+        self.ready('1. Use Redis. Why: a.')
+        at = self.draft('docs/PROJECT.md')  # a record worker in this chat
+        self.edit(at, 'docs/PROJECT.md', lambda t: t.replace('\n\n## Later', '\n- Ship weekly. Why: b.\n\n## Later'))
+        out = self.refused('list.md')
+        self.assertNotIn('take out', out)
+        os.remove(os.path.join(at, 'list.md'))
+        self.refused('/save list')
+
+    def test_a_record_deletes_nothing_in_removed(self):  # I-F2
+        old = self.put('docs/work/removed/save-old/docs/x.md', 'x\n')
+        for path in (old, os.path.dirname(old), os.path.dirname(os.path.dirname(old))):
+            os.utime(path, (1, 1))
+        at = self.draft('docs/PROJECT.md')
+        self.edit(at, 'docs/PROJECT.md', self.add('Use Redis. Why: a. (you, 2026-12-26)'))
+        self.recorded_ok()
+        self.assertTrue(os.path.exists(old))
+
+    def test_a_decision_moved_into_later_or_open_is_refused(self):  # I-F3
+        line, you = '- Use SQLite for storage. Why: one user. (2026-12-01)', '- Ship weekly. Why: users. (you, 2026-12-20)'
+        self.put('docs/PROJECT.md', self.read('docs/PROJECT.md').replace('\n\n## Later', f'\n{you}\n\n## Later'))
+        self.commit('you')
+        for case, edits in (
+                ('under Later', {'docs/PROJECT.md': lambda t: t.replace(line + '\n', '') + line + '\n'}),
+                ('into later.md', {'docs/PROJECT.md': lambda t: t.replace(line + '\n', ''),
+                                   'docs/notes/later.md': f'# Later\n\n{line}\n'}),
+                ('into STATE Open', {'docs/PROJECT.md': lambda t: t.replace(you + '\n', ''),
+                                     'docs/STATE.md': lambda t: t + f'\n## Open\n{you}\n'})):
+            with self.subTest(case):
+                at = self.draft(*edits)
+                for name, change in edits.items():
+                    self.edit(at, name, change)
+                self.refused('docs/PROJECT.md')
+                self.cli('--discard', self.root)
+
+    def test_a_kept_item_closes_with_no_change(self):  # I-F6
+        self.ask('shrink', 'The storage decision is long')
+        at = self.draft('docs/PROJECT.md')
+        self.put(os.path.join(at, 'list.md'), '1. Keep the storage decision as it is.')
+        code, out = self.cli('--ready', self.root, 'Keep storage', '--closes', '1')
+        self.assertEqual(code, 0, out)
+        self.assertIn('Saved', self.apply())
+        self.assertEqual(self.cli('--asks', self.root)[1], 'No items wait for the user.\n')
+
+    def test_a_case_variant_path_is_refused(self):  # B-F16
+        self.put('docs/decisions/0001-push.md', ADR)
+        self.put('docs/specs/login.md', '# Login\n\nStatus: Agreed 2026-12-26\n\n## Requirements\n- R1. WHEN x, THEN y.\n')
+        self.commit('adr')
+        if not os.path.exists(os.path.join(self.root, 'docs', 'DECISIONS')):
+            self.skipTest('a case-sensitive file system')
+        for name in ('docs/Decisions/0001-push.md', 'docs/SPECS/login.md', 'docs/specs/LOGIN.md'):
+            with self.subTest(name):
+                code, out = self.cli('--draft', self.root, name)
+                self.assertEqual(code, 1, out)
+                self.assertIn('case', out)
+        self.assertEqual(project.waiting(self.root), [])
+
+    def test_commit_fails_when_git_commits_nothing(self):  # B-F16
+        self.put('docs/decisions/0001-push.md', ADR)
+        self.commit('adr')
+        if not os.path.exists(os.path.join(self.root, 'docs', 'DECISIONS')):
+            self.skipTest('a case-sensitive file system')
+        self.put('docs/decisions/0001-push.md', ADR.replace('every', 'a force'))
+        self.assertIsNotNone(project.commit(self.root, 'x', ['docs/Decisions/0001-push.md']))
+        self.assertIsNone(project.commit(self.root, 'x', ['docs/decisions/0001-push.md']))
+        self.assertIsNone(project.commit(self.root, 'x', ['docs/decisions/0001-push.md']))  # an earlier run got this far
+
+    def test_an_agreed_spec_in_any_form_and_any_spec_removed_are_refused(self):  # B-F17
+        table = '# A\n\nStatus: Agreed 2026-12-26\n\n## Requirements\n| ID | Rule |\n|---|---|\n| R1 | WHEN x, THEN y. |\n'
+        numbered = '# B\n\nStatus: Agreed 2026-12-26\n\n## Requirements\n1. WHEN x, THEN y.\n2. WHEN a, THEN b.\n'
+        self.put('docs/specs/a.md', table)
+        self.put('docs/specs/b.md', numbered)
+        self.put('docs/specs/c.md', '# C\n\nStatus: Draft\n\nWhy.\n')
+        self.put('docs/plans/done.md', '# Done\n\nAll built.\n')
+        self.commit('specs')
+        for name, change in (('docs/specs/a.md', lambda t: t.replace('THEN y', 'THEN z')),
+                             ('docs/specs/b.md', lambda t: t.replace('THEN b', 'THEN c')),
+                             ('docs/specs/b.md', lambda t: t.replace('2. WHEN a, THEN b.\n', '')),
+                             ('docs/specs/b.md', lambda t: t + '3. WHEN c, THEN d.\n'),
+                             ('docs/specs/b.md', None), ('docs/specs/c.md', None)):
+            with self.subTest(name, change=change):
+                at = self.draft(name)
+                self.edit(at, name, change)
+                self.refused(name)
+                self.cli('--discard', self.root)
+        at = self.draft('docs/plans/done.md')
+        self.edit(at, 'docs/plans/done.md', None)
+        code, out = self.record()
+        self.assertEqual((code, out.split(' (')[0]), (0, 'Recorded: Record it'), out)  # a finished plan goes
+        self.assertFalse(os.path.exists(os.path.join(self.root, 'docs/plans/done.md')))
+
+    def test_an_untrusted_project_loads_no_titles_or_queue(self):  # security 1
+        self.put('docs/decisions/0001-push.md', ADR)
+        self.ask('clash', 'Postgres against SQLite')
+        self.assertIn('Never push without a yes', self.added())
+        self.assertIn('project data', self.added())
+        os.remove(os.path.join(self.root, 'docs/PROJECT.md'))
+        os.remove(os.path.join(self.root, 'docs/STATE.md'))
+        os.remove(project.record_file())
+        got = self.added() or ''
+        self.assertNotIn('Never push', got)
+        self.assertNotIn('save queue', got)
+
+    def test_an_invariant_change_keeps_its_own_findings(self):  # security 3
+        self.put('docs/decisions/0001-push.md', ADR + '- Ask before a tag push.\n')
+        self.commit('adr')
+        at = self.draft('docs/decisions/0001-push.md')
+        self.edit(at, 'docs/decisions/0001-push.md', lambda t: t.replace('a tag push', 'no tag push'))
+        self.put(os.path.join(at, 'list.md'), '1. x')
+        code, out = self.cli('--ready', self.root, 'Save')
+        self.assertEqual(code, 1, out)
+        self.assertIn('takes out the recorded decision "Ask before a tag push."', out)
+        self.put(os.path.join(at, 'list.md'), '1. Ask before no tag push. Replaces: Ask before a tag push.')
+        code, out = self.cli('--ready', self.root, 'Save')
+        self.assertEqual(code, 0, out)
+        self.assertIn(f'{project.RECORDED}\n2. docs/decisions/0001-push.md: invariant ADR changed\n3. docs/decisions/0001-push.md: ',
+                      out)
+
+    def test_a_malformed_queue_is_refused(self):
+        os.makedirs(project.state('asks'), exist_ok=True)
+        for q in ({'project': 'x', 'next': 2, 'items': [1]}, {'next': 2, 'items': [{'id': 'a'}]}, [1]):
+            with self.subTest(q=q):
+                with open(project.queue_path(self.root), 'w') as f:
+                    json.dump(q, f)
+                code, out = self.cli('--asks', self.root)
+                self.assertEqual(code, 1, out)
+                self.assertIn('cannot be read', out)
+
+    def test_the_log_of_a_record_says_so(self):
+        at = self.draft('docs/STATE.md')
+        self.edit(at, 'docs/STATE.md', lambda t: t + '- task\n')
+        self.recorded_ok()
+        log, = os.listdir(os.path.join(self.root, 'docs/work/save-log'))
+        text = self.read(f'docs/work/save-log/{log}')
+        self.assertIn('by --record', text)
+        self.assertNotIn('--ready', text)
 
     def test_invariant_marks(self):
         for text, want in (('# A\n\nInvariant: yes\n', True), ('# A\n\n**Invariant:** yes (you, 2026-12-20)\n', True),

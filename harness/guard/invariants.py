@@ -6,12 +6,15 @@ add, and a git commit whose staged diff or named paths hold a known secret patte
 Always surface effects (push, publish, deploy, billable cloud creates, outward gh and MCP calls, edits of an ADR marked
 `Invariant: yes`): asks the user under hands on, refuses under hands off or in an unattended run.
 
-It reads the command as the shell would split it, following bash -c, eval, $(...), backticks, subshells, sudo, env and
-VAR=val prefixes, and skips quoted text, here-documents and comments, so a message that only mentions a command passes.
-It matches strings: a script, an alias, a variable holding the command or a built up name gets past.
+It reads the command as the shell would split it, following bash -c, eval, $(...), backticks, subshells, here-strings,
+echo or printf piped into a shell, find -exec, sudo, env, npx and VAR=val prefixes, git -c alias.<name> set in the same
+command, and GIT_DIR, export and pushd for the secret scan. It skips quoted text, here-documents and comments, so a message
+that only mentions a command passes. It reads an ADR path through symlinks and without regard to case.
+It matches strings: a script file, an alias or function it cannot see (shell aliases, git config aliases), a variable
+holding the command, a built up name, or a program that runs commands itself (python -c, make) gets past.
 Any error while reading a call exits 2, and the hook is registered with onFailure block.
 """
-import json, os, re, shlex, subprocess, sys
+import glob, json, os, re, shlex, subprocess, sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 MATCHER = '^(Bash|Edit|Write|MultiEdit|NotebookEdit|mcp__.*)$'
@@ -24,7 +27,7 @@ SCAN_FILES, SCAN_BYTES = 2000, 20_000_000
 PREFILTER = re.compile(
     r'(?<![\w-])(?:git|npm|pnpm|yarn|bun|twine|cargo|gem|docker|podman|vercel|netlify|fly|flyctl|firebase|wrangler|'
     r'railway|heroku|terraform|tofu|pulumi|cdk|kubectl|helm|aws|gcloud|az|doctl|sam|serverless|sls|eb|gh|poetry|uv|'
-    r'flit|hatch)(?![\w-])|decisions', re.I)
+    r'flit|hatch|tee|rm|unlink|truncate|mv|shred|cp|ln|install|rsync|sed|perl|dd)(?![\w-])|decisions|>', re.I)
 
 SECRETS = [('AWS access key', re.compile(r'\b(?:AKIA|ASIA)[0-9A-Z]{16}\b')),
            ('GitHub token', re.compile(r'\bgh[pousr]_[A-Za-z0-9]{36,}')),
@@ -47,7 +50,10 @@ SHELLS = {'bash', 'sh', 'zsh', 'dash', 'ksh', 'fish'}
 WRAPPERS = {'sudo': 'ughpCDrtUT', 'doas': 'uC', 'env': 'uCS', 'nice': 'n', 'nohup': '', 'time': '', 'command': '',
             'builtin': '', 'exec': 'a', 'stdbuf': 'ioe', 'timeout': 'sk', 'caffeinate': 'wt', 'xargs': 'IinPLdEsa',
             'unbuffer': '', 'noglob': '', 'then': '', 'do': '', 'else': '', 'elif': '', 'if': '', 'while': '',
-            'until': '', '!': '', '{': '', 'watch': 'nd'}
+            'until': '', '!': '', '{': '', 'watch': 'nd', 'npx': 'p', 'bunx': 'p', 'pnpx': 'p', 'coproc': '',
+            'parallel': 'jS'}
+GIT_ENV = {'GIT_DIR', 'GIT_WORK_TREE', 'GIT_INDEX_FILE', 'GIT_OBJECT_DIRECTORY', 'GIT_COMMON_DIR'}
+TREE_DEPTH, TREE_DIRS = 3, 2000   # how far a folder delete is searched for an invariant ADR
 MUTATING = {'deploy', 'publish', 'up', 'apply', 'destroy', 'create', 'delete', 'remove', 'rm', 'launch', 'put', 'upload',
             'scale', 'promote', 'rollback', 'redeploy', 'release', 'set', 'unset', 'add', 'attach', 'detach', 'replace',
             'patch', 'import', 'sync', 'cp', 'mv', 'start', 'stop', 'restart', 'install', 'upgrade', 'uninstall',
@@ -62,6 +68,9 @@ AWS_PREFIXES = ('create-', 'delete-', 'put-', 'run-', 'terminate-', 'update-', '
 VERCEL_LOCAL = {'dev', 'ls', 'list', 'logs', 'inspect', 'whoami', 'login', 'logout', 'link', 'pull', 'env', 'help',
                 'build', 'init', 'switch', 'teams', 'projects', 'project', 'domains', 'dns', 'certs', 'secrets', 'git',
                 'integration', 'bisect', 'telemetry'}
+# Of these, the ones with sub-verbs are local only for reading verbs (vercel domains buy is a purchase).
+VERCEL_GROUPS = {'env', 'teams', 'projects', 'project', 'domains', 'dns', 'certs', 'secrets', 'git', 'integration'}
+VERCEL_READ = {'ls', 'list', 'inspect', 'pull', 'help', 'switch'}
 PUBLISH = {'npm': {'publish', 'unpublish'}, 'pnpm': {'publish'}, 'bun': {'publish'}, 'twine': {'upload'},
            'cargo': {'publish', 'yank'}, 'gem': {'push', 'yank'}, 'poetry': {'publish'}, 'uv': {'publish'},
            'flit': {'publish'}, 'hatch': {'publish'}}
@@ -71,12 +80,16 @@ GH = {'pr': {'create', 'merge', 'comment', 'review', 'close', 'edit', 'ready', '
       'repo': {'create', 'delete', 'edit', 'rename', 'archive', 'unarchive', 'fork', 'sync', 'deploy-key'},
       'gist': {'create', 'delete', 'edit'}, 'workflow': {'run', 'enable', 'disable'}, 'run': {'rerun', 'cancel', 'delete'},
       'secret': {'set', 'delete', 'remove'}, 'variable': {'set', 'delete'}, 'label': {'create', 'edit', 'delete', 'clone'},
-      'cache': {'delete'}}
+      'cache': {'delete'}, 'codespace': {'create', 'delete', 'edit'},
+      'discussion': {'create', 'comment', 'close', 'delete', 'edit'}, 'ruleset': {'create', 'delete', 'edit'},
+      'project': {'create', 'delete', 'edit', 'close', 'copy', 'link', 'item-add', 'item-create', 'item-edit',
+                  'item-delete', 'item-archive', 'field-create', 'field-delete'}}
 MCP_OUTWARD = {'send', 'post', 'publish', 'deploy', 'delete', 'remove', 'trash', 'share', 'unshare', 'comment', 'reply',
                'forward', 'merge', 'upload', 'invite', 'tweet', 'transfer', 'push', 'redeploy', 'rollback', 'promote',
                'destroy', 'purge', 'revoke', 'submit'}
 MCP_CREATE_OUTWARD = {'pull', 'issue', 'release', 'repository', 'repo', 'gist', 'deployment', 'webhook', 'message',
-                      'invite'}
+                      'invite', 'event', 'events', 'page', 'pages'}
+MCP_SCHEDULED = {'message', 'messages', 'email', 'post', 'tweet', 'send'}   # with schedule: sent later
 ARTIFACT_OUTWARD = {'delete', 'remove', 'trash', 'share', 'unshare', 'send', 'post', 'comment'}
 WRITERS_ALL = {'tee', 'rm', 'unlink', 'truncate', 'mv', 'shred'}
 WRITERS_LAST = {'cp', 'ln', 'install', 'rsync'}
@@ -92,7 +105,9 @@ class Ctx:
         self.cwd = cwd
         self.deny, self.surface = [], []   # reasons; effect names
         self.added = []                    # paths staged by git add earlier in the same command
-        self.commits = []                  # (cwd, git globals, named paths)
+        self.commits = []                  # (cwd, git globals, named paths, GIT_* environment)
+        self.env = {}                      # GIT_* variables exported earlier in the command
+        self.cmd_env = {}                  # GIT_* prefixes of the command being read
 
 
 # ---- shell reading
@@ -133,7 +148,11 @@ def prepare(text):
             while i < n and text[i] != '\n':
                 i += 1
             continue
-        elif text.startswith('<<', i) and not text.startswith('<<<', i):
+        elif text.startswith('<<<', i):   # a here-string: its word stays in the text
+            out.append('<<<')
+            i += 3
+            continue
+        elif text.startswith('<<', i):
             m = re.compile(r'<<(-?)[ \t]*(?:\'([^\'\n]*)\'|"([^"\n]*)"|\\?([\w.-]+))').match(text, i)
             if m:
                 word = m.group(2) if m.group(2) is not None else m.group(3) if m.group(3) is not None else m.group(4)
@@ -198,10 +217,14 @@ def analyse_text(text, ctx, depth=0):
     if depth > MAX_DEPTH:
         raise Unreadable('nested too deep')
     text, bodies = prepare(text.replace('\\\n', ''))
-    if not PREFILTER.search(text) and not any(PREFILTER.search(b) for b in bodies):
+    if not PREFILTER.search(text) and not PREFILTER.search(re.sub(r'[\'"\\]', '', text)) and \
+            not any(PREFILTER.search(b) for b in bodies):
         return
-    segment, redirects = [], []
+    segment, redirects, piped = [], [], None
     toks = tokens(text) + [';']
+    for k in range(len(toks) - 3, -1, -1):   # an unquoted $(pwd) splits into four words: one again
+        if toks[k:k + 4] == ['$', '(', 'pwd', ')']:
+            toks[k:k + 4] = ['$(pwd)']
     k = 0
     while k < len(toks):
         tok = toks[k]
@@ -213,13 +236,23 @@ def analyse_text(text, ctx, depth=0):
             continue
         if is_op(tok):
             if segment or redirects:
-                simple(segment, redirects, bodies, ctx, depth)
+                simple(segment, redirects, bodies, ctx, depth, piped)
+            piped = echoed(segment) if tok in ('|', '|&') else None
             segment, redirects = [], []
         else:
             for inner in inner_substitutions(tok):
                 analyse_text(inner, ctx, depth + 1)
             segment.append(tok)
         k += 1
+
+
+def echoed(words):
+    """What echo or printf with literal words writes to a pipe, or None."""
+    name = os.path.basename(words[0]) if words else ''
+    if name not in ('echo', 'printf'):
+        return None
+    args = [a for a in words[1:] if not (name == 'echo' and re.fullmatch(r'-[neE]+', a))]
+    return '\n'.join(args).replace('\\n', '\n')
 
 
 def unwrap(words, ctx, depth):
@@ -229,7 +262,11 @@ def unwrap(words, ctx, depth):
         w = words[0]
         name = os.path.basename(w).lower()
         if re.match(r'[A-Za-z_]\w*=', w):
+            var(w, ctx.cmd_env)
             words = words[1:]
+            continue
+        if name == 'function':
+            words = words[2:]
             continue
         if name not in WRAPPERS:
             return words
@@ -247,12 +284,20 @@ def unwrap(words, ctx, depth):
         if name == 'timeout' and rest:
             rest = rest[1:]   # the duration
         while name == 'env' and rest and re.match(r'[A-Za-z_]\w*=', rest[0]):
+            var(rest[0], ctx.cmd_env)
             rest = rest[1:]
         words = rest
     return words
 
 
-def simple(words, redirects, bodies, ctx, depth):
+def var(word, env):
+    name, value = word.split('=', 1)
+    if name in GIT_ENV:
+        env[name] = value
+
+
+def simple(words, redirects, bodies, ctx, depth, piped=None):
+    ctx.cmd_env = {}
     words = unwrap(list(words), ctx, depth)
     for op, target in redirects:
         if '>' in op:
@@ -261,49 +306,114 @@ def simple(words, redirects, bodies, ctx, depth):
         return
     name, args = os.path.basename(words[0]).lower(), words[1:]
     if name in SHELLS:
-        for idx, a in enumerate(args):
-            if a.startswith('-') and not a.startswith('--') and 'c' in a[1:]:
-                if idx + 1 < len(args):
-                    analyse_text(args[idx + 1], ctx, depth + 1)
-                return
-            if not a.startswith('-') and not a.startswith('+'):
-                break   # a script: not read
+        cmode, stdin, j = False, False, 0
+        while j < len(args):
+            a = args[j]
+            if a == '--':
+                j += 1
+                break
+            if a in ('-o', '+o', '-O', '+O', '--rcfile', '--init-file'):
+                j += 2
+                continue
+            if a[:1] in '-+' and len(a) > 1:
+                cmode = cmode or (not a.startswith('--') and 'c' in a[1:])
+                stdin = stdin or (not a.startswith('--') and 's' in a[1:])
+                j += 1
+                continue
+            break
+        if cmode:
+            if j < len(args):
+                analyse_text(args[j], ctx, depth + 1)
+            return
+        if j < len(args) and not stdin:
+            return   # a script: not read
         for op, target in redirects:
-            if op.startswith('<<') and target.startswith('\x00'):
+            if op == '<<<':
+                analyse_text(target, ctx, depth + 1)
+            elif op.startswith('<<') and target.startswith('\x00'):
                 analyse_text(bodies[int(target[1:])], ctx, depth + 1)
+        if piped:
+            analyse_text(piped, ctx, depth + 1)
         return
     if name == 'eval':
         analyse_text(' '.join(args), ctx, depth + 1)
         return
-    if name == 'cd':
-        dest = next((a for a in args if not a.startswith('-')), None)
+    if name in ('cd', 'pushd'):
+        dest = next((a for a in args if not a.startswith(('-', '+'))), None)
         if dest and '$' not in dest:
             ctx.cwd = os.path.normpath(os.path.join(ctx.cwd, os.path.expanduser(dest)))
         return
+    if name in ('export', 'unset'):
+        for a in args:
+            if name == 'export' and '=' in a:
+                var(a, ctx.env)
+            elif name == 'unset':
+                ctx.env.pop(a, None)
+        return
+    if name == 'find':
+        for j, a in enumerate(args):
+            if a in ('-exec', '-execdir', '-ok', '-okdir'):
+                end = next((e for e in range(j + 1, len(args)) if args[e] in (';', '+', '\\;')), len(args))
+                simple(args[j + 1:end], [], bodies, ctx, depth + 1)
+        return
+    if name in ('npm', 'pnpm', 'yarn', 'bun') and args[:1] in (['dlx'], ['exec'], ['x']):
+        rest = args[1:]
+        while rest and rest[0].startswith('-'):
+            rest = rest[1:]
+        return simple(rest, [], bodies, ctx, depth + 1)
     if name == 'git':
-        git(args, ctx)
+        git(args, ctx, depth)
     elif name in PUBLISH:
-        verb = next((a for a in args if not a.startswith('-')), '')
-        if verb in PUBLISH[name]:
+        plain = [a for a in args if not a.startswith('-')]
+        verb = next((a for a in plain[:3] if a in PUBLISH[name]), None)
+        if verb is None and name == 'npm' and len(plain[0] if plain else '') >= 2 and 'publish'.startswith(plain[0]):
+            verb = 'publish'   # npm takes an abbreviated verb
+        if verb:
             ctx.surface.append(f'{name} {verb}')
     elif name == 'yarn':
-        plain = [a for a in args if not a.startswith('-')]
-        if plain[:1] == ['publish'] or plain[:2] == ['npm', 'publish']:
+        if 'publish' in [a for a in args if not a.startswith('-')]:
             ctx.surface.append('yarn publish')
     elif name in ('docker', 'podman'):
         plain = [a for a in args if not a.startswith('-')]
-        if 'push' in plain[:2] or (plain[:1] == ['buildx'] and '--push' in args):
+        if 'push' in plain[:2] or (plain[:1] in (['buildx'], ['build']) and '--push' in args):
             ctx.surface.append(f'{name} push')
     elif name in CLOUD:
         cloud(name, args, ctx)
     elif name == 'gh':
         gh(args, ctx)
-    if name in WRITERS_ALL or (name in ('sed', 'perl') and any(
-            a == '--in-place' or (a.startswith('-') and not a.startswith('--') and 'i' in a) for a in args)):
+    if name == 'dd':
         for a in args:
-            adr_target(a, ctx)
+            if a.startswith('of='):
+                adr_target(a[3:], ctx)
+    elif name in WRITERS_ALL or (name in ('sed', 'perl') and any(
+            a == '--in-place' or (a.startswith('-') and not a.startswith('--') and 'i' in a) for a in args)):
+        for j, a in enumerate(args):
+            adr_target(a, ctx, tree=name == 'rm' or (name == 'mv' and j < len(args) - 1))
+        if name == 'mv':
+            into(args, ctx)
     elif name in WRITERS_LAST and args:
         adr_target(args[-1], ctx)
+        into(args, ctx)
+
+
+def into(args, ctx):
+    """cp, mv, ln, install and rsync into a folder (the last word, or -t): the file each source lands on."""
+    folder, sources, j = None, [], 0
+    while j < len(args):
+        a = args[j]
+        if a in ('-t', '--target-directory') and j + 1 < len(args):
+            folder, j = args[j + 1], j + 2
+            continue
+        if a.startswith('--target-directory='):
+            folder = a.split('=', 1)[1]
+        elif not a.startswith('-'):
+            sources.append(a)
+        j += 1
+    if folder is None and len(sources) > 1:
+        folder, sources = sources[-1], sources[:-1]
+    if folder and os.path.isdir(os.path.join(ctx.cwd, os.path.expanduser(folder))):
+        for src in sources:
+            adr_target(os.path.join(folder, os.path.basename(src.rstrip('/'))), ctx)
 
 
 # ---- git
@@ -312,12 +422,66 @@ def short(arg):
     return arg.startswith('-') and not arg.startswith('--') and len(arg) > 1
 
 
-def git(args, ctx):
-    globals_, i = [], 0
+def lopt(arg, *names):
+    """A long option as git reads it: any prefix of one of the names, with or without =value."""
+    arg = arg.split('=', 1)[0]
+    return len(arg) > 2 and arg.startswith('--') and any(n.startswith(arg) for n in names)
+
+
+def expand(path, cwd):
+    """The working folder and home spelled as variables, which the shell would fill in."""
+    for v in ('$(pwd)', '${PWD}', '$PWD'):
+        path = path.replace(v, cwd)
+    return path.replace('${HOME}', '~').replace('$HOME', '~')
+
+
+def magic(p):
+    """A pathspec's magic words and the path after them."""
+    if not p.startswith(':'):
+        return set(), p
+    m = re.match(r':\(([^)]*)\)(.*)$', p, re.S)
+    if m:
+        return {w.strip().lower() for w in m.group(1).split(',')}, m.group(2)
+    m = re.match(r':([/!^]*):?(.*)$', p, re.S)
+    words = {'top' if c == '/' else 'exclude' for c in m.group(1)}
+    return words, m.group(2)
+
+
+def wide(p, base):
+    """Whether a pathspec covers the whole tree or the folder the command runs in (or above it)."""
+    if p in SWEEP_PATHS:
+        return True
+    words, rest = magic(expand(p, base))
+    if 'exclude' in words:
+        return False
+    bare = rest.replace('*', '')
+    if not bare.strip('/') or os.path.normpath(bare) in ('.', '/'):
+        return True   # empty, '.', or wildcards only
+    if 'top' in words:
+        return False
+    full = os.path.normpath(os.path.join(base, os.path.expanduser(bare)))
+    return full == base or base.startswith(full.rstrip(os.sep) + os.sep)
+
+
+def sweeping(paths, base):
+    excluded = [p for p in paths if 'exclude' in magic(p)[0]]
+    return any(wide(p, base) for p in paths) or (excluded and len(excluded) == len(paths))
+
+
+def git(args, ctx, depth=0):
+    if depth > MAX_DEPTH:
+        raise Unreadable('nested too deep')
+    globals_, aliases, i = [], {}, 0
     while i < len(args) and args[i].startswith('-'):
         a = args[i]
+        if a[:2] in ('-C', '-c') and len(a) > 2:   # glued value
+            args = [*args[:i], a[:2], a[2:], *args[i + 1:]]
+            a = args[i]
         if a in GIT_VALUED and i + 1 < len(args):
             globals_ += [a, args[i + 1]]
+            m = re.match(r'alias\.([^=]+)=(.*)$', args[i + 1], re.I | re.S) if a == '-c' else None
+            if m:
+                aliases[m.group(1).lower()] = m.group(2)
             i += 2
             continue
         globals_.append(a)
@@ -325,18 +489,32 @@ def git(args, ctx):
     if i >= len(args):
         return
     sub, rest = args[i].lower(), args[i + 1:]
+    if sub in aliases:   # an alias set in this command
+        value = aliases[sub]
+        if value.startswith('!'):
+            return analyse_text(value[1:] + ' ' + ' '.join(shlex.quote(r) for r in rest), ctx, depth + 1)
+        try:
+            return git([*globals_, *shlex.split(value), *rest], ctx, depth + 1)
+        except ValueError as e:
+            raise Unreadable(str(e))
     shown = 'git ' + ' '.join([sub, *rest])[:60]
+    base = ctx.cwd
+    for j, g in enumerate(globals_):
+        if g == '-C' and j + 1 < len(globals_):
+            base = os.path.normpath(os.path.join(base, os.path.expanduser(globals_[j + 1])))
+    env = {**ctx.env, **ctx.cmd_env}
 
     def sweep(what=None):
         ctx.deny.append(f'`{what or shown}`' + SWEEP_REASON)
 
-    if sub == 'reset' and '--hard' in rest:
+    if sub == 'reset' and any(lopt(a, '--hard') for a in rest):
         return sweep()
     if sub == 'checkout':
-        if any(a in ('-f', '--force') or (short(a) and 'f' in a.split('b')[0].split('B')[0]) for a in rest) \
-                or any(a in SWEEP_PATHS for a in rest):
+        named = rest[rest.index('--') + 1:] if '--' in rest else [a for a in rest if not a.startswith('-')]
+        if any(lopt(a, '--force') or (short(a) and 'f' in a.split('b')[0].split('B')[0]) for a in rest) \
+                or any(wide(a, base) for a in rest if not a.startswith('-')) or sweeping(named, base):
             return sweep()
-    if sub == 'switch' and any(a in ('-f', '--force', '--discard-changes') or
+    if sub == 'switch' and any(lopt(a, '--force', '--discard-changes') or
                                (short(a) and 'f' in a.split('c')[0].split('C')[0]) for a in rest):
         return sweep()
     if sub == 'restore':
@@ -352,10 +530,10 @@ def git(args, ctx):
             if not a.startswith('-') or a.startswith('--pathspec-from-file'):
                 paths.append(a)
             j += 1
-        if not paths or any(p in SWEEP_PATHS for p in paths):
+        if not paths or sweeping(paths, base):
             return sweep()
     if sub == 'stash':
-        verb = next((a for a in rest if not a.startswith('-')), None)
+        verb = next((a for a in rest if a == '--' or not a.startswith('-')), None)
         if verb not in ('list', 'show'):
             return sweep()
     if sub == 'clean':
@@ -372,9 +550,11 @@ def git(args, ctx):
             elif not ended and (a in ('-A', '--all', '-u', '--update', '--no-ignore-removal') or
                                 (short(a) and ('A' in a or 'u' in a))):
                 return sweep()
+            elif not ended and lopt(a, '--all', '--update', '--no-ignore-removal'):
+                return sweep()
             elif ended or not a.startswith('-'):
                 paths.append(a)
-        if any(p in SWEEP_PATHS for p in paths):
+        if sweeping(paths, base):
             return sweep()
         ctx.added += [(ctx.cwd, globals_, p) for p in paths]
     if sub == 'commit':
@@ -386,7 +566,7 @@ def git(args, ctx):
             if a == '--':
                 paths += rest[j + 1:]
                 break
-            if a == '--all':
+            if lopt(a, '--all'):
                 return sweep()
             if a.startswith('--'):
                 j += 2 if a in valued_long else 1
@@ -405,11 +585,27 @@ def git(args, ctx):
                 continue
             paths.append(a)
             j += 1
-        if any(p in SWEEP_PATHS for p in paths):
+        if sweeping(paths, base):
             return sweep()
-        ctx.commits.append((ctx.cwd, globals_, paths))
+        ctx.commits.append((ctx.cwd, globals_, paths, env))
+    if sub == 'commit-tree' or (sub in ('merge', 'rebase', 'cherry-pick', 'revert', 'am') and
+                                any(lopt(a, '--continue') for a in rest)):
+        ctx.commits.append((ctx.cwd, globals_, [], env))   # commits the index as it stands
+    if sub in ('rm', 'checkout', 'restore', 'mv'):   # each writes or removes the named files
+        named, j = [], 0
+        while j < len(rest):
+            if rest[j] in ('-s', '--source'):
+                j += 2
+                continue
+            if not rest[j].startswith('-'):
+                named.append(rest[j])
+            j += 1
+        for k, p in enumerate(named):
+            adr_target(p, ctx, tree=not (sub == 'mv' and k == len(named) - 1), base=base)
     if sub in ('push', 'send-email'):
         ctx.surface.append(f'git {sub}')
+    if sub in ('subtree', 'lfs') and [a for a in rest if not a.startswith('-')][:1] == ['push']:
+        ctx.surface.append(f'git {sub} push')
 
 
 # ---- other tools
@@ -421,6 +617,8 @@ def cloud(name, args, ctx):
             return
         if not words or words[0].lower() not in VERCEL_LOCAL:
             ctx.surface.append('vercel ' + (words[0] if words else 'deploy'))
+        elif words[0].lower() in VERCEL_GROUPS and len(words) > 1 and words[1].lower() not in VERCEL_READ:
+            ctx.surface.append(f'vercel {words[0]} {words[1]}')
         return
     if not words or words[0].lower() in CLOUD_LOCAL or (name == 'helm' and words[0] == 'repo'):
         return
@@ -433,7 +631,8 @@ def cloud(name, args, ctx):
 
 
 def gh(args, ctx):
-    words = [a for a in args if not a.startswith('-')]
+    words = [a for j, a in enumerate(args) if not a.startswith('-') and
+             (j == 0 or args[j - 1] not in ('-R', '--repo', '--hostname'))]
     if len(words) >= 2 and words[1] in GH.get(words[0], ()):
         ctx.surface.append(f'gh {words[0]} {words[1]}')
         return
@@ -462,26 +661,51 @@ def mcp(tool):
     words = set(re.split(r'[^a-z0-9]+', re.sub(r'([a-z0-9])([A-Z])', r'\1_\2', name).lower()))
     if 'artifact' in server.lower():
         return bool(words & ARTIFACT_OUTWARD)
-    return bool(words & MCP_OUTWARD) or ('create' in words and bool(words & MCP_CREATE_OUTWARD))
+    return bool(words & MCP_OUTWARD) or ('create' in words and bool(words & MCP_CREATE_OUTWARD)) or \
+        ('schedule' in words and bool(words & MCP_SCHEDULED))
 
 
-def invariant_adr(path, cwd):
-    if not isinstance(path, str) or not path or 'decisions' not in path or '$' in path:
+def invariant_adr(full):
+    """Whether a real path is an ADR marked Invariant: yes. Folder names are compared case-blind, as on macOS."""
+    if not os.path.isfile(full):
         return False
-    full = os.path.realpath(os.path.join(cwd, os.path.expanduser(path)))
-    if 'decisions' not in full.split(os.sep)[:-1] or not os.path.isfile(full):
-        return False
-    parts = full.split(os.sep)
-    if parts[parts.index('decisions') - 1] != 'docs':
+    parts = full.lower().split(os.sep)
+    if not any(parts[k] == 'decisions' and parts[k - 1] == 'docs' for k in range(1, len(parts) - 1)):
         return False
     with open(full, errors='replace') as f:
         head = ''.join(f.readline() for _ in range(10))
     return bool(INVARIANT.search(head))
 
 
-def adr_target(path, ctx):
-    if invariant_adr(path, ctx.cwd):
-        ctx.surface.append(f'a change to the invariant ADR {os.path.basename(path)}')
+def adr_under(folder):
+    """Whether an invariant ADR sits in a folder or a few levels below it. The look is bounded."""
+    top, seen = folder.count(os.sep), 0
+    for d, dirs, names in os.walk(folder):
+        seen += 1
+        if seen > TREE_DIRS:
+            return False
+        if 'decisions' in d.lower() and any(invariant_adr(os.path.join(d, n)) for n in names):
+            return True
+        dirs[:] = [] if d.count(os.sep) - top >= TREE_DEPTH else \
+            [x for x in dirs if not x.startswith('.') and x != 'node_modules']
+    return False
+
+
+def adr_target(path, ctx, tree=False, base=None):
+    """Surfaces a write to an invariant ADR, read through symlinks, $PWD and globs. tree: a folder counts too."""
+    if not isinstance(path, str) or not path:
+        return
+    if '\x00' in path:
+        raise Unreadable('a path holds a NUL byte')
+    base = base or ctx.cwd
+    path = os.path.join(base, os.path.expanduser(expand(path, ctx.cwd)))
+    if '$' in path:
+        return
+    for p in (glob.glob(path) if any(c in path for c in '*?[') else [path]):
+        full = os.path.realpath(p)
+        if invariant_adr(full) or (tree and os.path.isdir(full) and adr_under(full)):
+            ctx.surface.append(f'a change to the invariant ADR {os.path.basename(full)}')
+            return
 
 
 # ---- secrets
@@ -490,7 +714,7 @@ def secret_hits(text):
     return sorted({label for label, pattern in SECRETS if pattern.search(text)})
 
 
-def git_run(cwd, globals_, args):
+def git_run(cwd, globals_, args, git_env=None):
     keep, i = [], 0
     while i < len(globals_):   # only the options that pick the repo
         if globals_[i] in ('-C', '--git-dir', '--work-tree') and i + 1 < len(globals_):
@@ -501,7 +725,7 @@ def git_run(cwd, globals_, args):
             keep.append(globals_[i])
         i += 1
     safe = ['-c', 'core.fsmonitor=false', '-c', 'core.hooksPath=/dev/null', '-c', 'diff.external=']
-    env = dict(os.environ, GIT_OPTIONAL_LOCKS='0', GIT_TERMINAL_PROMPT='0', GIT_NO_LAZY_FETCH='1')
+    env = dict(os.environ, **(git_env or {}), GIT_OPTIONAL_LOCKS='0', GIT_TERMINAL_PROMPT='0', GIT_NO_LAZY_FETCH='1')
     try:
         r = subprocess.run(['git', *safe, *keep, *args], cwd=cwd, capture_output=True, text=True, errors='replace',
                            timeout=GIT_TIMEOUT, stdin=subprocess.DEVNULL, env=env)
@@ -537,9 +761,10 @@ def read_paths(cwd, globals_, path):
 
 
 def scan_commits(ctx):
-    for cwd, globals_, paths in ctx.commits:
+    for cwd, globals_, paths, env in ctx.commits:
         try:
-            diff = git_run(cwd, globals_, ['diff', '--cached', '--no-color', '--no-ext-diff', '--no-textconv', '-U0'])
+            diff = git_run(cwd, globals_, ['diff', '--cached', '--text', '--no-color', '--no-ext-diff', '--no-textconv',
+                                           '-U0'], env)
             text = '\n'.join(l[1:] for l in diff.splitlines() if l.startswith('+') and not l.startswith('+++'))
             named = [(cwd, globals_, p) for p in paths] + ctx.added
             text += '\n' + '\n'.join(read_paths(c, g, p) for c, g, p in named)
