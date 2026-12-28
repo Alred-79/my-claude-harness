@@ -29,8 +29,8 @@ here-string is read less strictly than eval: a variable that starts it is not re
 a glob inside a compound command is not read. A HOME or PWD set again in the same command is read as the real one. Script
 files are not read: a package runner command is guarded when any word holds deploy, publish or release or when its words
 hold a whole FORCED entry, save the value of a DATA_OPTIONS option and a test file (deploy.test.ts). A make target is
-judged by the same three words, a shell script by its name and a Python or Node one only when it is named exactly deploy,
-publish or release. So a deploy inside a script with another name passes, and npx eslint src/deploy.ts is refused.
+judged by the same three words, a shell script by its name and a Python or Node script, module or manage.py command only when
+it is named exactly deploy, publish or release. So a deploy inside a script with another name passes, and npx eslint src/deploy.ts is refused.
 PowerShell is read with Unix shell rules.
 MCP tools are judged by name: a server's tool that starts with a read verb and still changes something passes. So do
 shell, git and gh aliases and git config set elsewhere, a deploy tool not listed here, SQL from a file or a pipe, gcloud
@@ -144,7 +144,14 @@ AWS_READ = re.compile(r'(?:batch-)?(?:get|describe|list|check)-|(?:head|lookup|s
 # Changing verbs of gcloud and az that MUTATING lacks, matched whole or before a hyphen (add-iam-policy-binding).
 CLOUD_MORE = {'submit', 'enable', 'disable', 'reset', 'resize', 'suspend', 'resume', 'restore', 'assign', 'deallocate',
               'regenerate', 'renew', 'rotate', 'invoke', 'execute', 'call', 'failover', 'move', 'clone', 'cancel', 'grant',
-              'revoke', 'swap'}
+              'revoke', 'swap', 'config-zip'}
+AZ_RUNS = {('acr', 'build'), ('acr', 'run'), ('pipelines', 'run')}   # verbs that change something only in these groups
+# gsutil and bq verbs that MUTATING lacks, and the gsutil groups with a verb of their own.
+GSUTIL_MORE = {'rewrite', 'setmeta', 'compose'}
+GSUTIL_GROUPS = {'acl', 'autoclass', 'bucketpolicyonly', 'cors', 'defacl', 'defstorageclass', 'iam', 'kms', 'label', 'lifecycle',
+                 'logging', 'notification', 'pap', 'requesterpays', 'retention', 'rpo', 'ubla', 'versioning', 'web'}
+BQ_MORE = {'mk', 'load', 'insert', 'extract', 'cancel', 'truncate', 'undelete', 'set-iam-policy', 'add-iam-policy-binding',
+           'remove-iam-policy-binding'}
 CLOUD_READ = re.compile(r'(?:list|describe|show|get|read|tail)(?:-|$)')
 VERCEL_LOCAL = {'dev', 'ls', 'list', 'logs', 'inspect', 'whoami', 'login', 'logout', 'link', 'pull', 'env', 'help',
                 'build', 'init', 'switch', 'teams', 'projects', 'project', 'domains', 'dns', 'certs', 'secrets', 'git',
@@ -161,7 +168,7 @@ PUBLISH.update(DEPLOYERS)
 BARE_PUBLISHERS = {'gh-pages', 'semantic-release', 'np'}   # they publish with no verb
 # A word that says something ships. Only the word is matched: no script or file is read.
 SHIPS = re.compile(r'deploy|publish|release', re.I)
-SHIP_FILE = re.compile(r'(?:.*/)?(?:deploy|publish|release)\.\w+$', re.I | re.S)   # a script file with exactly that name
+SHIP_FILE = re.compile(r'(?:.*/)?(?:deploy|publish|release)(?:\.\w+)?$', re.I | re.S)   # a script with exactly that name
 TEST_FILE = re.compile(r'\.(?:test|spec)\.\w+(?::\d+)*$', re.I)   # deploy.test.ts, deploy.spec.ts:12
 DATA_OPTIONS = {'--name', '--mode', '--env', '--grep', '--testNamePattern'}   # the word after one names no script or tool
 MAKES = {'make', 'gmake', 'just', 'rake'}
@@ -169,7 +176,8 @@ DROPS = re.compile(r'\bdrop\s+(?:database|schema)\b', re.I)
 # Forced database and push commands: the tool and the words that together are guarded, wherever they sit.
 FORCED = [('prisma', 'migrate', 'deploy'), ('prisma', 'migrate', 'reset'), ('prisma', '--force-reset'),
           ('prisma', '--accept-data-loss'), ('drizzle-kit', 'push', '--force'), ('supabase', 'db', 'push'),
-          ('amplify', 'push'), ('surge',), ('wrangler', 'd1', 'execute', '--remote')]
+          ('amplify', 'push'), ('surge',), ('wrangler', 'd1', 'execute', '--remote'),
+          ('rails', 'db:drop'), ('rake', 'db:drop')]
 INSTALL_VERBS = {'install', 'i', 'add', 'ci', 'remove', 'uninstall'}   # these only name packages
 # Outward verbs, aliases included (gh 2.73 `<group> <verb> --help` ALIASES: pr/issue/release/repo/gist new, secret and
 # variable remove; group aliases cs and rs).
@@ -824,8 +832,8 @@ INLINE = {'python': ('c', 'WX', set(), set()), 'pypy': ('c', 'WX', set(), set())
 
 
 def interpreter_mode(name, args):
-    """What an interpreter runs: ('inline', the code), ('module', name), ('script', path), or ('stdin', '') when no
-    operand is there or it is '-', a /dev path, a digit, or not a script path."""
+    """What an interpreter runs: ('inline', the code), ('module', name), ('script', path), or ('stdin', the operand or
+    '') when no operand is there or it is '-', a /dev path, a digit, or not a script path."""
     base = re.sub(r'[\d.]+$', '', name)
     base = 'node' if base == 'nodejs' else base
     inline, valued, inline_long, valued_long = INLINE.get(base, ('ce', '', set(), set()))
@@ -855,7 +863,7 @@ def interpreter_mode(name, args):
         break
     op = args[j] if j < len(args) else None
     if op is None or op == '-' or op.startswith('/dev/') or op.isdigit() or not ('.' in op or '/' in op):
-        return 'stdin', ''
+        return 'stdin', op or ''
     return 'script', op
 
 
@@ -881,6 +889,12 @@ def read_code(code, name, ctx):
     if STARTS_PROGRAM.search(code) and GUARDED_CODE.search(code):
         opaque(ctx, f'{name} running inline code that may start a guarded step')
     names_adr(ADR_WORD.findall(code), ctx)
+
+
+def manage(args, ctx):
+    """A Django manage.py command named exactly deploy, publish or release."""
+    if args and SHIP_FILE.match(args[0]) and not {'--dry-run', '--help'} & set(args):
+        real(ctx, f'manage.py {args[0]}')
 
 
 def in_place(args):
@@ -1046,8 +1060,14 @@ def simple(words, redirects, bodies, ctx, depth, piped=None, fed=False):
         return
     if INTERPRETERS.match(name):
         mode, code = interpreter_mode(name, args)
-        if mode == 'script' and SHIP_FILE.match(unmark(code)) and not {'--dry-run', '--help'} & set(args):
-            real(ctx, f'{name} {os.path.basename(unmark(code))}')
+        path = unmark(code).replace('.', '/') if mode == 'module' else unmark(code)   # -m scripts.deploy is scripts/deploy.py
+        if mode != 'inline' and SHIP_FILE.match(path) and not {'--dry-run', '--help'} & set(args):
+            real(ctx, f'{name} {os.path.basename(path)}')
+        if mode == 'module' and code in PUBLISH:   # python -m twine upload is twine upload
+            at = next(j for j, a in enumerate(args) if a == code or (short(a) and a.endswith('m' + code)))
+            return simple([code, *args[at + 1:]], [], bodies, ctx, depth + 1)
+        if mode == 'script' and os.path.basename(path) == 'manage.py':
+            manage(args[args.index(code) + 1:], ctx)
         if mode == 'inline':
             read_code(code, name, ctx)
         elif mode == 'stdin' and fed:
@@ -1058,6 +1078,8 @@ def simple(words, redirects, bodies, ctx, depth, piped=None, fed=False):
                 opaque(ctx, f'text fed into {name}')
         if name not in ('perl',):
             return
+    if name == 'manage.py':
+        manage(args, ctx)
     if name == 'eval':
         built = re.fullmatch('\\$\x06(\\d+)\x06', args[0]) if len(args) == 1 else None
         if not (built and SHELL_SETUP.fullmatch(ctx.subs[int(built.group(1))].strip())):
@@ -1133,7 +1155,8 @@ def simple(words, redirects, bodies, ctx, depth, piped=None, fed=False):
                        not a.startswith('-') and before not in ('-C', '-f', '-I', '--directory', '--file')), None)
         if target:
             real(ctx, f'{name} {unmark(target)[:40]}')
-    if name == 'dropdb' or (name == 'psql' and any(DROPS.search(unmark(a)) for a in args)):
+    sql = [*args, *(re.sub(r'(?m)^\s*--.*', '', b) for b, _ in here)] if name == 'psql' else []   # less comment lines
+    if name == 'dropdb' or any(DROPS.search(unmark(s)) for s in sql):
         real(ctx, 'dropping a database or schema')
     if any(name == entry[0] for entry in FORCED):
         forced([name, *args], ctx)
@@ -1142,6 +1165,7 @@ def simple(words, redirects, bodies, ctx, depth, piped=None, fed=False):
     elif name.startswith('git-') and len(name) > 4:   # git-push and the other dashed binaries are git
         git([name[4:], *args], ctx, depth)
     elif name in PUBLISH:
+        args = own_words(name, args)
         verb = next((a for a in verb_words(args, 2) if a in PUBLISH[name]), None)
         if verb is None and name == 'npm' and any(len(a) >= 2 and 'publish'.startswith(a) for a in verb_words(args, 1)):
             verb = 'publish'   # npm takes an abbreviated verb
@@ -1151,13 +1175,15 @@ def simple(words, redirects, bodies, ctx, depth, piped=None, fed=False):
         if not {'--dry-run', '--help', '--version'} & set(args):
             real(ctx, name)
     elif name == 'yarn':
-        if 'publish' in args and '--dry-run' not in args:
+        if 'publish' in own_words(name, args) and '--dry-run' not in args:
             real(ctx, 'yarn publish')
     elif name in ('docker', 'podman'):
         if 'push' in verb_words(args, 2) or ({'buildx', 'build'} & set(verb_words(args, 1)) and '--push' in args):
             real(ctx, f'{name} push')
     elif name in CLOUD:
         cloud(name, args, ctx)
+    elif name in ('gsutil', 'bq'):
+        bucket_tool(name, args, ctx)
     elif name == 'gh':
         gh(args, ctx)
     if name == 'dd':
@@ -1582,6 +1608,40 @@ def verb_words(args, levels, marked=False):
     return out if marked else [w for w, _ in out]
 
 
+def own_words(name, args):
+    """A package manager's words less those it hands to a script: npm test -- --grep publish. ship_words reads those."""
+    end = args.index('--') if '--' in args and name in ('npm', 'pnpm', 'yarn', 'bun') else len(args)
+    return args[:end] if any(sure for _, sure in verb_words(args[:end], 1, marked=True)) else args
+
+
+def to_bucket(args):
+    """Whether the words of a copy write to a bucket. Only a local path right after the last bucket reads from one."""
+    last = max((j for j, a in enumerate(args) if re.match(r'(?:gs|s3)://', a)), default=None)
+    if last is None:
+        return any('$' in a for a in args)
+    after = args[last + 1:last + 2]
+    return not after or (after[0].startswith('-') and after != ['-'])
+
+
+def bucket_tool(name, args, ctx):
+    """gsutil and bq, by their verb."""
+    if name == 'bq':
+        verb = next((w for w in verb_words(args, 1) if w in MUTATING | BQ_MORE), None)
+    else:
+        while args and args[0].startswith('-'):
+            args = args[2 if args[0] in ('-o', '-h', '-i', '-u') else 1:]
+        verb = args[0] if args else ''
+        if verb in ('cp', 'rsync'):
+            dry = verb == 'rsync' and any(short(a) and 'n' in a for a in args)
+            verb = verb if to_bucket(args[1:]) and not dry else None
+        elif verb in GSUTIL_GROUPS:   # gsutil iam ch, gsutil label get
+            verb = ' '.join(args[:2]) if args[1:2] and args[1] in ('set', 'ch', 'create', 'delete') else None
+        elif verb not in MUTATING | GSUTIL_MORE:
+            verb = None
+    if verb:
+        real(ctx, f'{name} {verb}')
+
+
 def cloud(name, args, ctx):
     words = [a for a in args if not a.startswith('-')][:4]
     if name == 'vercel':
@@ -1607,6 +1667,10 @@ def cloud(name, args, ctx):
                             for part in w.lower().split(':'))
     if name == 'firebase' and words[:1] and words[0].startswith('emulators:'):
         return
+    if name == 'gcloud' and ('storage', 'rsync') in zip(words, words[1:]):
+        if to_bucket(args[args.index('rsync') + 1:]) and '--dry-run' not in args:
+            real(ctx, 'gcloud storage rsync')
+        return
     first = next((k for k, (w, sure) in enumerate(marked) if sure), None)
     if first is not None and (words[first].lower() in CLOUD_LOCAL or (name == 'helm' and words[first] == 'repo')) \
             and not any(outward(w) for w in words[:first]):
@@ -1615,7 +1679,8 @@ def cloud(name, args, ctx):
         more = sure and name in ('gcloud', 'az')
         if more and CLOUD_READ.match(w):
             return   # what follows is a resource's name
-        if outward(w) or (more and w.split('-')[0] in MUTATING | CLOUD_MORE):
+        if outward(w) or (more and {w, w.split('-')[0]} & (MUTATING | CLOUD_MORE)) or \
+                (name == 'az' and tuple(words[max(k - 1, 0):k + 1]) in AZ_RUNS):
             real(ctx, f'{name} {" ".join(words[:k + 1])}')
             return
 

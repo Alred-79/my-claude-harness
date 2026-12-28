@@ -1812,6 +1812,69 @@ class SmallFixes(unittest.TestCase):
 
 
 @unittest.skipUnless(os.path.isdir(os.path.join(ROOT, 'skills', 'third-party')), 'needs the repo, not an installed copy')
+class HandsOffReview(unittest.TestCase):
+    """What a review found running unattended, each beside its harmless look-alikes."""
+
+    def check_each(self, refused, passing):
+        for command in refused:
+            with self.subTest(command):
+                surfaces(self, command, '')
+        for command in passing:
+            with self.subTest(command):
+                allows(self, command)
+
+    def test_f1_a_drop_in_a_psql_here_document_surfaces(self):
+        self.check_each(
+            ('psql app <<EOF\ndrop database app;\nEOF', "psql -d app <<'SQL'\nDROP SCHEMA public CASCADE;\nSQL",
+             "PGPASSWORD=x psql app <<-SQL > out.txt\n\tselect 1;\n\tdrop schema\n\ta;\n\tSQL",
+             "psql app <<'SQL'\n-- tidy up\ndrop database b; -- done\nSQL"),
+            ("psql app <<'SQL'\nselect 1;\nSQL", "psql app <<'SQL'\n-- never drop schema public\nselect 1;\nSQL",
+             "psql app <<'SQL'\ndrop table x;\nSQL", "cat > notes.md <<'EOF'\npsql: drop database app;\nEOF",
+             "cat > notes.md <<'EOF'\ndrop schema public\nEOF\npsql app <<'SQL'\nselect 1;\nSQL"))
+
+    def test_f2_python_and_node_publish_and_deploy_forms_surface(self):
+        self.check_each(
+            ('python -m twine upload dist/*', 'python3 -um twine upload dist/*', 'python3 -mtwine upload dist/*',
+             'python3 -m poetry publish --build', 'node scripts/deploy', 'python3 ./deploy', 'node deploy',
+             'python -m deploy', 'python -m scripts.deploy --prod', 'python manage.py deploy', 'python3 web/manage.py deploy',
+             './manage.py deploy'),
+            ('python -m twine check dist/*', 'python -m pytest tests/test_deploy.py', 'python -m http.server',
+             'python -m build', 'python -m pytest deploy', 'python -m deploy_tools.check', 'python -m deploy --help',
+             'python3 ./deploy --dry-run', 'node scripts/build.js', 'node scripts/build', 'node scripts/deploy-notes',
+             'python manage.py migrate', 'python manage.py test deploy', 'python manage.py deploy --dry-run',
+             './manage.py test'))
+
+    def test_f3_common_cloud_writes_surface(self):
+        self.check_each(
+            ('gcloud storage rsync dist gs://b --delete-unmatched-destination-objects',
+             'gcloud storage rsync --recursive dist gs://b', 'gcloud storage rsync gs://a gs://b', 'gcloud storage rsync dist "$B"',
+             'az webapp deployment source config-zip -n a -g g --src x.zip', 'az acr build -r reg -t img .',
+             'az pipelines run --name prod', 'gsutil rm -r gs://b', 'gsutil -m rm -r gs://b', 'gsutil -o GSUtil:x=1 -m rm gs://b/x',
+             'gsutil cp a.txt gs://b/', 'gsutil -m cp -r dist/* gs://b', 'gsutil rsync -d dist gs://b', 'gsutil mb gs://b',
+             'gsutil iam ch allUsers:objectViewer gs://b', 'gsutil mv gs://b/x .', 'bq rm -f d.t', 'bq --project_id p rm -f d.t',
+             'bq mk d', 'bq load d.t x.csv', 'cat x | xargs gsutil rm', 'cd web && bq rm -f d.t'),
+            ('gcloud storage ls gs://b', 'gcloud storage buckets list', 'gcloud storage buckets describe gs://b',
+             'gcloud storage rsync gs://b ./b --recursive', 'gcloud storage rsync dist gs://b --dry-run',
+             'gcloud run services describe s', 'az acr list', 'az acr repository show -n r --image i', 'az pipelines list',
+             'az pipelines runs list', 'az pipelines show --name prod', 'az webapp deployment source show -n a -g g',
+             'az vm run-command list -l x', 'az bicep build -f x.bicep', 'gsutil ls', 'gsutil ls -r gs://b/rm', 'gsutil cat gs://b/x',
+             'gsutil cp gs://b/x .', 'gsutil -m cp -r gs://b/x "$D"', 'gsutil -m cp gs://b/a gs://b/c ./x', 'gsutil cp gs://b/x -',
+             'gsutil rsync -n dist gs://b', 'gsutil du -s gs://b', 'gsutil iam get gs://b', 'gsutil label get gs://b', 'gsutil version', 'bq ls', 'bq ls d',
+             'bq show d.t', 'bq --format json show d.t', "bq query --use_legacy_sql=false 'select * from d.rm'", 'bq head -n 5 d.t'))
+
+    def test_f4_the_value_of_a_test_filter_is_no_publish_verb(self):
+        self.check_each(
+            ('npm publish', 'npm publish --tag next', 'npm --silent publish', 'npm --env publish', 'npm -- publish',
+             'npm --loglevel silent -- publ', 'npm test && npm publish', 'npm run -- publish', 'npm exec -- npm publish',
+             'npm publish -- --grep x', 'pnpm publish', 'yarn publish'),
+            ('npm test -- --testNamePattern publish', 'npm test -- --grep publish', 'npm run test -- --grep publish',
+             'npm test -- --grep=publish', 'pnpm test -- --grep publish', 'yarn test -- --testNamePattern publish'))
+
+    def test_a_rails_or_rake_database_drop_surfaces(self):
+        self.check_each(('rails db:drop', 'bin/rails db:drop', 'rake db:drop', 'RAILS_ENV=production rake db:drop'),
+                        ('rails db:migrate', 'rake test', 'rails server'))
+
+
 class Install(unittest.TestCase):
     def test_install_adds_and_uninstall_removes_the_hook(self):
         base = tempfile.mkdtemp(dir=TMP)

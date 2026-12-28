@@ -107,9 +107,9 @@ A hands level the hook cannot read counts as hands on.
 - A form the hook cannot read, such as `$x push`, is asked about or refused like a guarded step. A call that makes the hook itself fail is refused.
 - The commit message is scanned for secrets too. A commit is refused when the same command writes to a path that still holds a `$`.
 
-A deploy also counts when any word of an `npm`, `npx`, `pnpm`, `pnpx`, `yarn`, `bun` or `bunx` command holds deploy, publish or release, wherever the word sits. Two things are dropped from that search. One is the value after `--name`, `--mode`, `--env`, `--grep` or `--testNamePattern`. The other is a test file (`*.test.*` or `*.spec.*`). So `npm test -- deploy.test.ts` passes while `npm view release-it` is still stopped. A command whose first word after `npm`, `pnpm`, `yarn` or `bun` is an install verb (`install`, `i`, `add`, `ci`, `remove`, `uninstall`) is not stopped for these words, and neither is a plain `npm publish --dry-run`. A shell script run by its path counts when its name holds one of these words, such as `bash deploy.sh`. A Python or Node script counts only when it is named exactly deploy, publish or release. A `make`, `just` or `rake` target counts when it holds one of the words. `dropdb` and a `psql` command that drops a database or schema count too. No file is ever read. Aliases set elsewhere do pass. The hook does not see every way to delete data or every other irreversible step.
+A deploy also counts when any word of an `npm`, `npx`, `pnpm`, `pnpx`, `yarn`, `bun` or `bunx` command holds deploy, publish or release, wherever the word sits. Two things are dropped from that search. One is the value after `--name`, `--mode`, `--env`, `--grep` or `--testNamePattern`. The other is a test file (`*.test.*` or `*.spec.*`). So `npm test -- deploy.test.ts` passes while `npm view release-it` is still stopped. A command whose first word after `npm`, `pnpm`, `yarn` or `bun` is an install verb (`install`, `i`, `add`, `ci`, `remove`, `uninstall`) is not stopped for these words, and neither is a plain `npm publish --dry-run`. A shell script run by its path counts when its name holds one of these words, such as `bash deploy.sh`. A Python or Node script counts only when it is named exactly deploy, publish or release, with or without a file extension. So does a module run with `python -m` and a `manage.py` command. `python -m twine upload` is read as `twine upload`. A `make`, `just` or `rake` target counts when it holds one of the words. `dropdb` and a `psql` command or here-document that drops a database or schema count too. No file is ever read. Aliases set elsewhere do pass. The hook does not see every way to delete data or every other irreversible step.
 
-Cloud commands are judged by their verb. An `aws` verb passes only when it reads or sets up this machine. `gcloud` and `az` also count a list of changing verbs, such as `add-iam-policy-binding`. An MCP tool is judged by the words of its name. One that starts with a read verb passes, and browser tools pass.
+Cloud commands are judged by their verb. An `aws` verb passes only when it reads or sets up this machine. `gcloud` and `az` also count a list of changing verbs, such as `add-iam-policy-binding`. `gsutil` and `bq` count when their verb changes something. A `gsutil cp`, `gsutil rsync` or `gcloud storage rsync` from a bucket to a local folder passes. An MCP tool is judged by the words of its name. One that starts with a read verb passes, and browser tools pass.
 
 Forced database and push commands count too, through a package runner or run directly. All the words of one row must be there, wherever they sit.
 
@@ -121,6 +121,7 @@ Forced database and push commands count too, through a package runner or run dir
 | `amplify` | `push` |
 | `surge` | any command |
 | `wrangler` | `d1 execute --remote` |
+| `rails`, `rake` | `db:drop` |
 
 Other options are not read, so `supabase db push --dry-run` and `npm view surge` are stopped as well. The value after `--name` is dropped, so `npx prisma migrate dev --name reset` passes. The install verbs above are exempt here too. `prisma migrate dev` and a plain `prisma db push` or `drizzle-kit push` pass.
 
@@ -302,7 +303,8 @@ It has no setting to turn it off. It is a safety net, not a sandbox. A push hidd
 - A deploy script run by its path through `tmux`, `flock` or `script` and `bash` option clusters that turn the no-run flag on then off are not seen.
 - A deploy name split by quotes inside a command the hook can't read passes, such as `npm run dep"loy`.
 - Deploy tools not on its list pass. So do database migration and push commands outside the table above, and curl or wget posts.
-- SQL from a file, a pipe or a here-string into `psql` is not read.
+- SQL from a file, a pipe or a here-string into `psql` is not read. Neither is the SQL of `bq query`.
+- `bundle exec` is not read, so `bundle exec rake deploy` and `bundle exec rake db:drop` pass. So do `rails db:reset` and `rake db:reset`.
 - A guarded command run inside a container passes, such as `docker compose exec web npx prisma migrate reset`.
 - `git config help.autocorrect` or an alias set in an earlier call, then a misspelled verb, passes.
 - `gh` aliases set with `gh alias set` are not read.
@@ -329,6 +331,10 @@ It has no setting to turn it off. It is a safety net, not a sandbox. A push hidd
 - An MCP tool that starts with a read verb but changes something passes.
 - Browser clicks are not judged, even on a live site.
 - Unlisted `gcloud` and `az` verbs pass, such as `gcloud scheduler jobs run` and `az rest --method post`.
+- Some reads and other harmless `aws` verbs are refused, such as `aws dynamodb transact-get-items`, `aws kms decrypt`, `aws cloudformation detect-stack-drift` and `aws iam generate-credential-report`. So are `aws s3 cp` and `gcloud storage cp` from a bucket to a local folder.
+- A `make` target that only holds the word is refused, such as `make deploy-dry-run`.
+- An MCP tool that changes nothing outside is refused when its name starts with no read verb, such as `convert_article_ids` or `generate_typescript_types`.
+- `npm test --grep publish` and `yarn test --grep publish` are refused. With `--` before the option they pass.
 - Some harmless commands are still refused, such as `npx eslint src/deploy.ts` and `npm view release-it`.
 - The lock hook does not match Monitor or PowerShell. The push hook matches only Bash, so a push through Monitor skips the email check.
 
