@@ -280,6 +280,7 @@ It has no setting to turn it off. It is a safety net, not a sandbox. A push hidd
 - Text given to a shell through `bash -c`, `env -S`, `watch`, `trap` or a here-string is read less strictly than `eval`. `bash -c "$CMD"` passes, while `eval "$CMD"` is asked about or refused.
 - A command name built from braces or a glob inside a compound command isn't read.
 - Script files aren't read. Only the names of package scripts, shell scripts and files run by path are matched, so a deploy inside a script with an ordinary name isn't seen. `make deploy`, `python3 deploy.py` and `node deploy.js` pass.
+- A deploy script run by its path through `tmux`, `flock` or `script`, a yarn workspace named like the script (`yarn workspace deploy deploy`) and `bash` option clusters that turn the no-run flag on then off are not seen.
 - Deploy tools not on its list pass. So do database migration and push commands other than `prisma migrate deploy`, and curl or wget posts.
 - `git config help.autocorrect` or an alias set in an earlier call, then a misspelled verb, passes.
 - `gh` aliases set with `gh alias set` are not read.
