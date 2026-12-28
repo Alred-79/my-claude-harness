@@ -1491,6 +1491,28 @@ class Record(ProjectCase):
                 self.assertRegex(shown, rf'\n\d+\. {where}: an assumed choice becomes a recorded decision: {re.escape(new)} \(assumed in {re.escape(old)}')
                 self.assertEqual(shown.count(new), 1)
 
+    def test_an_assumed_line_outside_decisions_moved_under_it_with_no_tag_is_held(self):
+        start = self.assumptions()
+        old = 'Keep the cache in memory. Why: fast.'
+        for heading in ('Later', 'How we work'):
+            self.fresh(start)
+            text = self.read(self.MAIN).replace(self.CACHE + '\n', '')
+            line = f'- {old} (assumed, 2026-12-02)\n'
+            self.put(self.MAIN, text.replace('## Later\n', f'## Later\n{line}') if heading == 'Later' else f'{text}\n## {heading}\n{line}')
+            self.commit('outside')
+            outside = self.git('rev-parse', 'HEAD').strip()
+            for case, new, held, listed in (
+                    ('reworded', 'Cache in memory. Why: fast.', 'an assumed choice becomes a recorded decision: {} (assumed in {}: {}',
+                     'an assumed choice becomes a recorded decision: {} (assumed in {}: {}'),
+                    ('word for word', old, 'a line that was no recorded decision is tagged as one: {}', 'tag assumed to recorded: {2}')):
+                with self.subTest(heading=heading, case=case):
+                    self.fresh(outside)
+                    at = self.draft(self.MAIN)
+                    self.edit(at, self.MAIN, lambda t: self.add(new)(t.replace(line, '')))
+                    self.refused(f'- {self.MAIN}: ' + held.format(new, self.MAIN, old))
+                    shown = self.ready(f'1. {new}').partition(project.RECORDED)[2]
+                    self.assertIn(f'{self.MAIN}: ' + listed.format(new, self.MAIN, old), shown)
+
     def test_an_assumed_item_under_a_decision_given_a_bare_date_is_shown_once_and_whole(self):
         self.put(self.NOTE, '# Storage\n\n- Use WAL. (2026-12-01)\n  - Checkpoint hourly. (assumed, 2026-12-02)\n')
         self.commit('note')
