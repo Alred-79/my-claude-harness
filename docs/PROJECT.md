@@ -31,6 +31,7 @@ Always ask me about:
 - Not doing Rattle: Linux only, so it cannot host the hooks or speed agents up. (assumed, 2026-12-24)
 - Not doing a changelog or README published from decisions: a separate feature, not memory. (2026-12-24)
 - No graph memory: Graphiti, Cognee, Mem0 and an ontology skill rejected. Why: thin evidence; they would be a second source of truth. Obsidian is an optional viewer. Report: research/knowledge-graph-harness-2026-12-21/REPORT.md. (agreed, 2026-12-21)
+- Save conflicts, hands off and safety hook build: [notes](notes/holistic-build-decisions.md)
 
 ## Features
 - Cross-chat edit lock: built; specs/cross-chat-lock.md. One chat edits a repo or `~/.claude` at a time; worktrees not used by default.
