@@ -107,7 +107,20 @@ A hands level the hook cannot read counts as hands on.
 - A form the hook cannot read, such as `$x push`, is asked about or refused like a guarded step. A call that makes the hook itself fail is refused.
 - The commit message is scanned for secrets too. A commit is refused when the same command writes to a path that still holds a `$`.
 
-A deploy also counts when any word of an `npm`, `npx`, `pnpm`, `pnpx`, `yarn`, `bun` or `bunx` command holds deploy, publish or release, wherever the word sits. So a harmless command is sometimes stopped, such as `npm test -- deploy.test.ts` or `npx semantic-release --dry-run`. A command whose first word after `npm`, `pnpm`, `yarn` or `bun` is an install verb (`install`, `i`, `add`, `ci`, `remove`, `uninstall`) is not stopped for these words, and neither is a plain `npm publish --dry-run`. A shell script or a file run by its path also counts when its name holds one of these words, such as `bash deploy.sh`. So does `prisma migrate deploy`. No file is ever read. Aliases set elsewhere do pass. The hook does not see deleted data or every other irreversible step.
+A deploy also counts when any word of an `npm`, `npx`, `pnpm`, `pnpx`, `yarn`, `bun` or `bunx` command holds deploy, publish or release, wherever the word sits. So a harmless command is sometimes stopped, such as `npm test -- deploy.test.ts` or `npx semantic-release --dry-run`. A command whose first word after `npm`, `pnpm`, `yarn` or `bun` is an install verb (`install`, `i`, `add`, `ci`, `remove`, `uninstall`) is not stopped for these words, and neither is a plain `npm publish --dry-run`. A shell script or a file run by its path also counts when its name holds one of these words, such as `bash deploy.sh`. No file is ever read. Aliases set elsewhere do pass. The hook does not see every way to delete data or every other irreversible step.
+
+Forced database and push commands count too, through a package runner or run directly. All the words of one row must be there, wherever they sit.
+
+| Tool | Words |
+|---|---|
+| `prisma` | `migrate deploy`, `migrate reset`, `--force-reset` or `--accept-data-loss` |
+| `drizzle-kit` | `push --force` |
+| `supabase` | `db push` |
+| `amplify` | `push` |
+| `surge` | any command |
+| `wrangler` | `d1 execute --remote` |
+
+Options are not read, so `supabase db push --dry-run`, `npx prisma migrate dev --name reset` and `npm view surge` are stopped as well. The install verbs above are exempt here too. `prisma migrate dev` and a plain `prisma db push` or `drizzle-kit push` pass.
 
 ### /quick and /think
 
@@ -282,7 +295,9 @@ It has no setting to turn it off. It is a safety net, not a sandbox. A push hidd
 - Script files aren't read. Only the words of package runner commands and the names of shell scripts and files run by path are matched, so a deploy inside a script with an ordinary name isn't seen. `make deploy`, `python3 deploy.py` and `node deploy.js` pass.
 - A deploy script run by its path through `tmux`, `flock` or `script` and `bash` option clusters that turn the no-run flag on then off are not seen.
 - A deploy name split by quotes inside a command the hook can't read passes, such as `npm run dep"loy`.
-- Deploy tools not on its list pass. So do database migration and push commands other than `prisma migrate deploy`, and curl or wget posts.
+- Deploy tools not on its list pass. So do database migration and push commands outside the table above, and curl or wget posts.
+- Dropping a database directly passes, such as `dropdb shop` or `psql -c "DROP DATABASE shop"`.
+- A guarded command run inside a container passes, such as `docker compose exec web npx prisma migrate reset`.
 - `git config help.autocorrect` or an alias set in an earlier call, then a misspelled verb, passes.
 - `gh` aliases set with `gh alias set` are not read.
 - `git notes push` and other unlisted git verbs that reach a remote pass.
@@ -307,7 +322,7 @@ It has no setting to turn it off. It is a safety net, not a sandbox. A push hidd
 
 - A new line that contradicts a decision can be saved without a hold.
 - An untagged paragraph or a separate fence can change without a hold.
-- An assumed line taken out in one background save and added as the user's in a later one isn't seen, since each save is checked on its own.
+- An assumed line taken out in one background save and added as the user's or as a recorded decision in a later one isn't seen, since each save is checked on its own.
 - `Superseded ...` put under an ADR's title, or a changed `Status:` in an ADR with no tag and no `Invariant: yes`, isn't held or listed.
 - A wrapped line that starts with a number and a dot reads as a new item, so a tag added there can go unseen.
 - Renderer add-ons (`:::`, `$$`) aren't judged.
