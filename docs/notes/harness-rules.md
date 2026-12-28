@@ -35,3 +35,4 @@ Decision lines moved out of PROJECT.md.
 - At most 4 orchestrators run at once, and tasks whose files overlap run one after another. `/agentview` shows Tasks and Overlaps. (you, 2026-12-25)
 - An edit lock held by another chat is reported at once, not waited on. Text edits and small fixes outside guard code go to Sonnet or Haiku. A HANDOFF names no model. (you, 2026-12-25)
 - The 4 orchestrator cap counts orchestrators across all chats, not just one. (assumed, 2026-12-25)
+- The harness should cause as few permission prompts as possible. Not built yet. (you, 2026-12-28)
