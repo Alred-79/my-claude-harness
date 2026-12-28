@@ -19,10 +19,12 @@ Commands for the save worker. ROOT is any folder in the project, or the draft fo
   --ready ... --closes ID,... also closes these items of the save queue once the list is applied
   --record ROOT HEADLINE      a save with no list and no yes: runs the --ready checks with no list.md, then applies at
                               once and prints `Recorded: HEADLINE (<commit>)`. It refuses (exit 1, `Needs the user: ...`,
-                              nothing written, the draft kept) if a recorded decision is taken out (moved under Later or
-                              Open too), reworded or retagged, a spec is taken out, an Agreed spec goes back to Draft or its
-                              requirements change, an invariant ADR changes, or the draft has a list.md or was this chat's
-                              /save list. It never tidies docs/work/removed/
+                              nothing written, the draft kept) if a recorded decision is taken out, moved out of its
+                              decision section or changed in any character but spaces, its tag too; if a changed file with
+                              decisions has, before or after, a line that may set or hide a heading in a way a plain line
+                              reader is not sure of (see scan()); if a spec is taken out, an Agreed spec goes back to Draft
+                              or its requirements change, an invariant ADR changes, or the draft has a list.md or was this
+                              chat's /save list. It never tidies docs/work/removed/
   --ask ROOT KIND TEXT [--rec TEXT]  queues what needs the user for /save: KIND is clash, reversal, assumed or shrink.
                               Paraphrase only: a quote is refused. Prints `Queued <id>: <Kind>: <text>`
   --asks ROOT [--drop ID,...] the queue, one numbered line per item; --drop closes items the user turned down
@@ -37,7 +39,7 @@ A save is a record in the guard's state, outside every repo, so a cloned one can
 docs/work/save-<id>/, which git ignores. Sealing puts their text in the record, and only that text is ever applied, only
 onto the notes it was made from: when they changed since, nothing is written and the list is made again.
 """
-import contextlib, datetime, difflib, glob, hashlib, html, json, os, re, secrets, shlex, shutil, stat, subprocess, sys, tempfile, time, unicodedata
+import collections, contextlib, datetime, difflib, glob, hashlib, html, json, os, re, secrets, shlex, shutil, stat, subprocess, sys, tempfile, time, unicodedata
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
@@ -859,17 +861,9 @@ def untagged(line):
     return f'{line[:m.start()]} {line[m.end():]}' if m else line
 
 
-SIGN = re.compile(r'[^\W_]+|[<>=\u2264\u2265\u2260\u00b1%$]+|[+\-\u2212](?=\d)')  # a word, or a symbol that turns a meaning
-
-
 def bare(line):
-    """A line's words without the date or the word on who confirmed it, which may change while the choice stands. Markup
-    and punctuation are no words, so **, _, ~~ and a period after the tag change nothing. The symbols that carry meaning
-    stay: < > = <= >= and their signs, the not equal and plus or minus signs, % and $, and + or - before a digit, so that
-    <= to >= or -5 to 5 is a reword. HTML tags and a leading quote mark are markup and go."""
-    text = unicodedata.normalize('NFC', html.unescape(untagged(line))).casefold()
-    text = re.sub(r'</?[a-z][^<>]*>', ' ', re.sub(r'^(?:[ \t]*>)+', '', text))
-    return ' '.join(SIGN.findall(text))
+    """A line's text without its tag, ** and a final period, which may change while the choice stands. Spaces collapse."""
+    return ' '.join(untagged(line).replace('**', '').split()).rstrip(' .')
 
 
 def choice(line):
@@ -900,168 +894,79 @@ def tag(line):
 
 
 HEADING = re.compile(r'(#{1,6})(?:[ \t]+(.*?))?(?:[ \t]+#+)?[ \t]*$')
+MARKS = re.compile(r'(?:[ \t\ufeff>]|(?:[-*+]|\d+[.)])(?=[ \t]))*')  # what may stand before a block in a list item or quote
+FENCE = re.compile(r'`{3,}(?=[^`]*$)|~{3,}')
+CODE = '```'  # ends the path of a line in a code fence
 
 
-def heading_text(text):
-    """A heading as compared: casefolded, spaces collapsed."""
-    return ' '.join((text or '').split()).casefold()
-
-
-ATX = re.compile(r'([ \t]*)(#{1,6})(?:[ \t]+(.*?))?(?:[ \t]+#+)?[ \t]*$')
-SETEXT = re.compile(r' {0,3}(=+|-+)[ \t]*$')
-FENCE = re.compile(r'[ \t]*(`{3,}(?!.*`)|~{3,})')
-HTML_HEADING = re.compile(r'<h([1-6])(?=[\s/>])[^>]*>(.*)', re.I)
-RAW_HTML = ((re.compile(r'<!--'), '-->'), (re.compile(r'<(?:script|pre|style|textarea)(?=[\s>]|$)', re.I),
-            r'(?i)</(?:script|pre|style|textarea)>'), (re.compile(r'<\?'), r'\?>'), (re.compile(r'<!\[CDATA\['), r'\]\]>'),
-            (re.compile(r'<![A-Za-z]'), '>'))  # an HTML block to its end mark, even over blank lines
-# Any other HTML block, to a blank line, as CommonMark opens one: type 6, a block tag name, even inside a paragraph;
-# type 7, one whole open or closing tag of any other name alone on its line, only where no paragraph goes on.
-HTML_BLOCK = re.compile(r'</?(?:address|article|aside|base|basefont|blockquote|body|caption|center|col|colgroup|dd|details|'
-                        r'dialog|dir|div|dl|dt|fieldset|figcaption|figure|footer|form|frame|frameset|h[1-6]|head|header|hr|'
-                        r'html|iframe|legend|li|link|main|menu|menuitem|nav|noframes|ol|optgroup|option|p|param|search|'
-                        r'section|summary|table|tbody|td|tfoot|th|thead|title|tr|track|ul)(?=[ \t>]|/>|$)', re.I)
-_ATTR = r'''[ \t]+[A-Za-z_:][A-Za-z0-9_.:-]*(?:[ \t]*=[ \t]*(?:[^\s"'=<>`]+|'[^']*'|"[^"]*"))?'''
-HTML_TAG_ALONE = re.compile(rf'(?:<(?!(?:script|style|pre|textarea)(?=[\s/>]|$))[A-Za-z][A-Za-z0-9-]*(?:{_ATTR})*[ \t]*/?>'
-                            r'|</(?!(?:script|style|pre|textarea)[\s>])[A-Za-z][A-Za-z0-9-]*[ \t]*>)[ \t]*', re.I)
-UNSURE = '? '  # starts the text of a heading the gate cannot place, so it is no decision heading
-
-
-def heading_like(line):
-    """(level, text, sure, alone) if the line is or holds a # or <h1> to <h6> heading, else None. Sure only for a #
-    heading indented up to three spaces, or an <hN> that starts the line and closes on it. Alone: nothing else is on it."""
-    m = ATX.match(line)
-    if m:
-        return len(m[2]), m[3] or '', len(m[1].expandtabs(4)) <= 3, True
-    m = HTML_HEADING.search(line)
-    if m:
-        closed = re.fullmatch(rf'(.*?)</h{m[1]}\s*>\s*', m[2], re.I | re.S)
-        alone = bool(re.match(r'[ \t]*<h', line, re.I))
-        return int(m[1]), re.sub(r'<[^>]*>', '', closed[1] if closed else m[2]), bool(
-            closed and alone and re.match(r' {0,3}<h', line, re.I)), alone
-    return None
-
-
-def blocks(text):
-    """[(level, heading_text()) for a heading, or (None, line)] for each line of text, a wrapped line put on the one
-    before as JOIN does. Headings are # headings up to six, setext headings (a line under a paragraph of = or -), and
-    <h1> to <h6>. A heading inside a code fence or an HTML comment that starts at the line's start is no heading. One
-    the gate cannot place for sure is a heading whose text starts with UNSURE, which is the safe side: in a quote (>),
-    indented four or more, an <hN> not alone and closed on its line, a setext line under a paragraph that may belong to
-    a list item or table, a heading line inside any other HTML block, and every heading after a fence, comment or HTML
-    block that is indented, as it may sit inside a list item and end with it."""
-    out, raw, doubt, para, before = [], None, False, None, 'blank'  # raw: (end, whole line, sure); para: (first, sure)
-    wrap = re.compile(r'[ \t]+(?!\s|[-*+] |\d+[.)] )')  # as JOIN: a line that goes on the one before
-
-    def heading(level, text, sure):
-        out.append((level, heading_text(text) if sure and not doubt else UNSURE + heading_text(text)))
-
-    def joined(line):
-        if not out or not wrap.match(line):
-            return False
-        level, last = out[-1]
-        rest = line.lstrip(' \t')
-        out[-1] = (level, f'{last} {rest}' if level is None else f'{last} {heading_text(rest)}')
-        return True
-
-    for line in newlines(text or '').split('\n'):
-        indent = len(line.expandtabs(4)) - len(line.expandtabs(4).lstrip(' '))
-        blank, stripped = not line.strip(), line.lstrip(' \t')
-        quote = re.match(r' {0,3}>', line)
-        h = None if blank else heading_like(re.sub(r'^(?:[ \t]*>[ \t]?)+', '', line) if quote else line)
-        if raw and raw[0] is None and blank:
-            raw = None
-        elif raw:
-            end, whole, sure = raw
-            if h and not sure:
-                heading(h[0], h[1], False)
-            elif not joined(line):
-                out.append((None, line))
-            if end is not None and (end.fullmatch(line) if whole else end.search(line)):
-                raw = None
-            para, before = None, 'raw'
-            continue
-        opened = None  # the block this line opens
-        fence = None if quote else FENCE.match(line)
-        if fence:
-            opened = (re.compile(rf' {{0,3}}{re.escape(fence[1][0])}{{{len(fence[1])},}}[ \t]*'), True, indent == 0)
-        elif not quote:
-            for start, end in RAW_HTML:
-                m = start.match(stripped)
-                if m:
-                    # As CommonMark: the end is looked for in the whole line from the start mark, so <!--> and <?> end
-                    # where they start. A start that runs into its end (<!--> or <!--->) leaves the next heading unsure.
-                    if not re.search(end, stripped):
-                        opened = (re.compile(end), False, indent == 0)
-                    elif re.match(r'->?>|>', stripped[m.end():]) or re.match(r'<\?>', stripped):
-                        doubt = True
-                    break
-            else:
-                if HTML_BLOCK.match(stripped) or HTML_TAG_ALONE.fullmatch(stripped) and before in ('blank', 'heading', 'raw'):
-                    opened = (None, False, False)  # raw text to a blank line: a heading line in it is not sure
-        if opened is not None and indent > 0:
-            doubt = True  # it may sit inside a list item, which a line less indented ends, and the block with it
-        u = None if quote or blank or para is None else SETEXT.match(line)
-        if u:
-            text_ = ' '.join(t for _, t in out[para[0]:]).strip()
-            del out[para[0]:]
-            heading(1 if u[1][0] == '=' else 2, text_, para[1] and '|' not in text_)
-            para, before = None, 'heading'
-            continue
-        if h and (opened is None or HTML_HEADING.search(line)):
-            if not h[3]:
-                out.append((None, line))
-            heading(h[0], h[1], h[2] and not quote)
-            raw, para, before = opened, None, 'heading'
-            continue
-        if opened is not None:
-            raw = opened
-            out.append((None, line))
-            para, before = None, 'raw'
-            continue
-        if not blank and joined(line):
-            continue
-        out.append((None, line))
-        item = ITEM.match(line)
-        if blank or item or quote:
-            para = None
-        elif para is None:
-            para = (len(out) - 1, before in ('blank', 'heading', 'raw'))
-        before = 'blank' if blank else 'item' if item else 'text'
+def scan(text):
+    """[(kind, line)] for each line: 'head' (# to ###### at the line's start), 'code' (in a plain fence, or its marks),
+    'text', or 'unsure': a line that may set or hide a heading for a markdown reader and that this reader does not judge.
+    That is, once quote and list marks are off, a line that starts with <, a fence that does not start its line or never
+    closes, a # heading not at the line's start or with no space after ##, and a line of only = or - under a line that is
+    not blank. The first line that ends in a lone CR is unsure too."""
+    lines, out, close = newlines(text or '').split('\n'), [], None
+    lone = re.search(r'\r(?!\n)', text or '')
+    lone = newlines(text[:lone.start()]).count('\n') if lone else -1
+    for n, line in enumerate(lines):
+        rest, plain = line[MARKS.match(line).end():], FENCE.match(line)
+        if close:
+            kind = 'code'
+            if close.fullmatch(line):
+                kind, close = 'code' if line[0] in '`~' else 'unsure', None
+        elif plain and any(re.fullmatch(end := rf'[ \t]*{plain[0][0]}{{{len(plain[0])},}}[ \t]*', x) for x in lines[n + 1:]):
+            kind, close = 'code', re.compile(end)
+        elif HEADING.match(line):
+            kind = 'head'
+        elif (re.match(r'<|`{3}|~{3}|##|#(?:[ \t]|$)', rest)
+              or n and lines[n - 1].strip(' \t') and re.fullmatch(r'(?:=+|-+)[ \t]*', rest)):
+            kind = 'unsure'
+        else:
+            kind = 'text'
+        out.append(('unsure' if n == lone else kind, line))
     return out
 
 
-def lines_in(text, name='', paths=False):
-    """[(the ## heading it is under, casefolded, the line, whether it is a list item or requirement)] for every line that
-    is not blank, a heading, a check result or progress: items, paragraphs and table rows. A check result is only a
-    `- R3: ...` line under a Check heading of a spec, and progress only a line of the --progress form in docs/STATE.md;
-    any other line counts, whatever its heading. A wrapped line, indented or not, goes on the one before; a list marker
-    is dropped. Headings are as blocks() finds them, so one inside a code fence or comment is none. With paths, each
-    tuple ends with its heading path: every ## to ###### heading it is under, outermost first, as heading_text(); a #
-    heading starts the path again."""
-    found, section, open_, path = [], '', False, []
-    for level, line in blocks(text):
-        if level:
-            if level == 2:
-                section = line
-            path = [p for p in path if p[0] < level] + ([(level, line)] if level > 1 else [])
-            open_ = False
+def lines_in(text, name=''):
+    """[(path, line, whether it is a list item or requirement)] for every line that is not blank, a heading, a check
+    result or progress: items, paragraphs and table rows. The path is each ## to ###### heading it is under, outermost
+    first, casefolded, then a # heading that is not the title, then CODE in a fence. A line goes with its wrapped lines, up
+    to a blank one, and with the indented paragraphs after it; spaces collapse and a list marker is dropped. A check
+    result is only a `- R3: ...` line under a Check heading of a spec, and progress only a line of the --progress form in
+    docs/STATE.md; any other line counts, whatever its heading."""
+    found, heads, top, seen = [], [], [], False
+    last, skip, blank = None, False, False  # last: the entry a wrapped line goes on; skip: it is no entry of found
+    for kind, line in scan(text):
+        item = ITEM.match(line)
+        s = ' '.join(line[item.end() if item else 0:].split())
+        if kind == 'head':
+            m = HEADING.match(line)
+            level, head, last = len(m[1]), ' '.join((m[2] or '').split()).casefold(), None
+            top = top if level > 1 else [head] if seen else []
+            heads = [h for h in heads if h[0] < level] + [(level, head)] if level > 1 else []
+            seen = True
             continue
-        s = line.strip()
-        if not s or line.startswith('#'):
-            open_ = False
+        if not s:
+            blank = True
             continue
-        if (name.startswith('docs/specs/') and re.match(r'checks?\b', section) and CHECK_RESULT.match(s)
-                or name == 'docs/STATE.md' and section == 'progress' and PROGRESS.fullmatch(s) and tag(s) not in ('you', 'agreed')):
-            open_ = False
+        gap, blank, row = blank, False, line.startswith('|')
+        if last and kind == 'text' and not item and (line[0] in ' \t' and not (skip and gap) or not (
+                skip or gap or row or name.startswith('docs/specs/') and REQUIREMENT.match(line))):
+            last[1] += ' ' + s
             continue
-        item = bool(ITEM.match(line))
-        if open_ and not item and not s.startswith('|') and not line[0].isspace() and not REQUIREMENT.match(s):
-            found[-1][1] += ' ' + s
-            continue
-        s = ITEM.sub('', line, count=1).strip() if item else s
-        found.append([section, s, item or bool(REQ.match(s))] + ([tuple(p[1] for p in path)] if paths else []))
-        open_ = not s.startswith('|')
+        path = (*(h for _, h in heads), *top, *([CODE] if kind == 'code' else []))
+        section, own = section_of(path), line.strip()
+        skip = bool(name.startswith('docs/specs/') and re.match(r'checks?\b', section) and CHECK_RESULT.match(own)
+                    or name == 'docs/STATE.md' and section == 'progress' and PROGRESS.fullmatch(own)
+                    and tag(own) not in ('you', 'agreed'))
+        entry = [path, s, bool(item or REQ.match(s))]
+        found += [] if skip else [entry]
+        last = None if kind == 'code' or row else entry
     return [tuple(f) for f in found]
+
+
+def section_of(path):
+    return path[0] if path else ''
 
 
 def recorded(line, section, agreed_spec, name='', item=True):
@@ -1087,38 +992,25 @@ def recorded(line, section, agreed_spec, name='', item=True):
     return bool(agreed_spec and REQ.match(line))
 
 
-def parked(name, section, path=None):
-    """Whether a line here is set aside, not agreed work: under ## Later of PROJECT.md or a note, in docs/notes/later.md
-    outside ## Decisions, or under ## Open of STATE.md. A recorded line moved here is taken out. With path (as
-    lines_in(paths=True) gives it), also under any heading of those names at any level or in any form, and in later.md
-    anywhere but under headings that are each exactly Decision or Decisions, so that a # Later or a setext Later after
-    ## Decisions parks what is under it. An old line is judged by its ## heading alone, so it is not parked, and so
-    held, by a heading that only a new line is judged by; recorded_changes() keeps such a line when a new one with its
-    text and tag stands in the same place, so a line left as it is under ### Later never counts as taken out, while a
-    line moved there, or moved on from there to a place that is not a decision place, still does."""
-    if path is not None and (
-            name == 'docs/notes/later.md' and not (path and all(h in ('decision', 'decisions') for h in path))
-            or name == 'docs/STATE.md' and any(re.match(r'open\b', h) for h in path)
-            or (name == 'docs/PROJECT.md' or name.startswith('docs/notes/')) and any(re.match(r'later\b', h) for h in path)):
-        return True
-    if name == 'docs/STATE.md':
-        return bool(re.match(r'open\b', section))
+def only_decisions(path):
+    return all(h in ('decision', 'decisions') for h in path)
+
+
+def parked(name, path):
+    """Whether a line here is set aside, not agreed work: under any Later heading of PROJECT.md or a note, under any Open
+    heading of STATE.md, or in docs/notes/later.md but under headings that are each exactly Decision or Decisions."""
     if name == 'docs/notes/later.md':
-        return heading_text(section) not in ('decision', 'decisions')
-    return bool(re.match(r'later\b', section)) and (name == 'docs/PROJECT.md' or name.startswith('docs/notes/'))
+        return not (path and only_decisions(path))
+    word = 'open' if name == 'docs/STATE.md' else 'later' if name == 'docs/PROJECT.md' or name.startswith('docs/notes/') else None
+    return bool(word) and any(re.match(rf'{word}\b', h) for h in path)
 
 
 def decision_place(name, path):
-    """Whether a recorded line moved here stays a decision: under headings that are each exactly Decision or Decisions
-    (path as lines_in(paths=True) gives it, such as ## Decisions, or ### Decisions under it), or anywhere in docs/notes/
-    or docs/decisions/, but never in docs/HISTORY.md or docs/ideas/, the old layout that holds nothing current. A line
-    moved under any other heading, such as ## Reversed, ## Decisions reversed, ### Storage under ## Decisions, or
-    ### Decisions under ## Reversed, is taken out."""
-    if name == 'docs/HISTORY.md' or name.startswith('docs/ideas/'):
-        return False
-    if name.startswith(('docs/notes/', 'docs/decisions/')):
-        return True
-    return bool(path) and all(h in ('decision', 'decisions') for h in path)
+    """Whether a recorded line moved here stays a decision: under headings that are each exactly Decision or Decisions, or
+    directly under the title of a file in docs/notes/ or docs/decisions/. Never in docs/HISTORY.md or docs/ideas/, the old
+    layout that holds nothing current, nor where it is parked()."""
+    return not (name == 'docs/HISTORY.md' or name.startswith('docs/ideas/') or parked(name, path)) and only_decisions(path) and (
+        bool(path) or name.startswith(('docs/notes/', 'docs/decisions/')))
 
 
 def other_notes(root, rec):
@@ -1169,7 +1061,7 @@ def cut(line, at=CUT):
 
 
 def opening(line, n=8):
-    """The words a list item must give to name a line: the first 8 of its bare() text, less links that end it, such as
+    """The words a list item must give to name a line: the first 8 of its words(), its tag left out, less links that end it, such as
     "[more](decisions/x.md)", and less the target of any other link. A line that is only links opens with their text.
     n=None gives all its words, the text of every link kept and only link targets dropped, and its tag left out only if
     CANON (a tag with other words in it keeps them)."""
@@ -1260,24 +1152,81 @@ def stated(own, line):
     return 'whole' if any(said(s) for s in held) else 'opening' if any(s.startswith(f'{key} ') for s in held) else ''
 
 
-def recorded_changes(files, was, own='', record=False):
-    """(shown, problems). shown: (kind, text) for each line under RECORDED, unnumbered; kind 'new' is a line new in this
-    save, which --record lets through. Each recorded() line of the old text (on disk at the
-    draft, or last saved) whose bare() text lands recorded in no file of the save, as when it is taken out, reworded, or put
-    under a heading or in a file where it is not recorded; each line whose tag() changes, recorded or not; a spec that
-    goes from Agreed to Draft; and, for a spec that becomes Agreed, each requirement new since the last save. A file taken
-    out whole is one line. problems: each of those taken out that no list.md item names with Replaces: (D3: only a line
-    the user changed may go), each recorded line new to the save that no item states, and a spec made Agreed that no
-    item names."""
-    old, new, agreed, live = {}, {}, {}, set()  # live: (file, line) of a recorded line not parked, in the old text or new
-    # With record (--record), each place of an old live line, (file, heading path, bare() text), is compared on its own:
-    # it is kept only by a new line with its bare() text and tag() that is recorded and not parked, in the same place or
-    # in a decision_place(). So a copy outside the decision places, made now or by an earlier save, never hides a
-    # removal, a demotion to prose or a retag of the original. A /save list keeps the old rule, so a renamed Decisions
-    # heading passes there.
-    # here: (place, tag) of every new recorded line, parked or not. An old line with a new one in its very place is left
-    # as it is, so it stays even where only a new line is parked, as under ### Later of ## Notes (r5 F2).
-    seen, here = [], set()
+def record_holds(files, was):
+    """What --record leaves to the user, a line each. Every recorded() line of the old text (on disk at the draft, and last
+    saved) must stand in the new text, letter for letter but for spaces, its tag too: in the same file under the same
+    headings, or one more time in a decision_place(), or, if it was parked(), parked again. Also held: a changed file with
+    recorded decisions, or the word decision by the line, that is or was unsure to scan(); an Agreed spec made Draft; and
+    a line that was no decision, tagged as one. A new line is not held."""
+    found, olds, new, texts, unsure, tags = [], ([], []), [], set(), set(), {}  # olds, new: (file, path, line)
+    for name, f in files.items():
+        versions = (f['base'], was[name], f['new'])
+        agreed = [under(name, 'docs/specs/') and spec_status(t) == 'Agreed' for t in versions]
+        if any(agreed[:2]) and not agreed[2] and f['new'] is not None:
+            found.append(f'{name}: Agreed to Draft')
+        rows, doubts, near = ([], [], []), [], any(agreed)
+        for n, text in enumerate(versions):
+            for path, line, item in lines_in(text, name):
+                if recorded(line, section_of(path), any(agreed) if n == 2 else agreed[n], name, item):
+                    rows[n].append((name, path, line))
+                if n == 2:
+                    texts.add(line)
+                else:
+                    tags.setdefault(bare(line), set()).add(tag(line))
+            lines = scan(text)
+            for at, (kind, line) in enumerate(lines):
+                if kind == 'unsure':
+                    doubts.append(f'line {at + 1}{"" if n == 2 else " before the edit"}, "{cut(line.strip(), 60)}"')
+                    near = near or 'decision' in ' '.join(x for _, x in lines[max(at - 1, 0):at + 2]).casefold()
+        if doubts:
+            unsure.add(name)
+        if doubts and any((t or '').strip() != (f['new'] or '').strip() for t in versions) and (near or any(rows)):
+            lines = list(dict.fromkeys(line for _, _, line in rows[0] + rows[1] + rows[2]))
+            found.append(f'{name}: {doubts[-1]}, may set or hide a heading, so what this does to its decisions is not sure'
+                         + (f': {"; ".join(cut(line, 80) for line in lines[:3])}' if lines else ''))
+        else:
+            olds[0].extend(rows[0])
+            olds[1].extend(rows[1])
+        new += rows[2]
+    lost = {}  # each old row with no new one that keeps it
+    for old in map(collections.Counter, olds):
+        spare = collections.Counter()  # new rows beyond the old ones of that place: (line, whether it is parked)
+        for (name, path, line), n in (collections.Counter(new) - old).items():
+            if name not in unsure and (parked(name, path) or decision_place(name, path)):
+                spare[line, parked(name, path)] += n
+        for row in (old - collections.Counter(new)).elements():
+            name, path, line = row
+            to = next((k for k in ((line, True), (line, False)) if spare[k] and (parked(name, path) or not k[1])), None)
+            if to:
+                spare[to] -= 1
+            else:
+                lost[row] = None
+    for name in dict.fromkeys(name for name, _, _ in lost):
+        gone = list(dict.fromkeys(line for at, _, line in lost if at == name))
+        found += [whole(name, gone)] if files[name]['new'] is None else [
+            f'{name}: a recorded decision is {"moved out of its decision section" if line in texts else "taken out or reworded"}: '
+            f'{cut(line)}' for line in gone]
+    kept = {bare(line) for _, _, line in lost}
+    return found + [f'{name}: a line that was no recorded decision is tagged as one: {cut(line)}' for name, _, line in dict.fromkeys(new)
+                    if bare(line) not in kept and tag(line) not in tags.get(bare(line), {tag(line)})]
+
+
+def whole(name, lines):
+    """The one line for a file taken out with these recorded lines."""
+    k = len(lines)
+    return (f'{name}: removed whole, with {k} recorded decision{"" if k == 1 else "s"}: '
+            + '; '.join(cut(line, 80) for line in lines[:3]) + (f'; and {k - 3} more' if k > 3 else ''))
+
+
+def recorded_changes(files, was, own=''):
+    """(shown, problems) for a /save list. shown: (kind, text) for each line under RECORDED, unnumbered. Each recorded()
+    line of the old text (on disk at the draft, or last saved) whose bare() text lands recorded in no file of the save, as
+    when it is taken out, reworded, or put under a heading or in a file where it is not recorded; each line whose tag()
+    changes, recorded or not; a spec that goes from Agreed to Draft; and, for a spec that becomes Agreed, each requirement
+    new since the last save. A file taken out whole is one line. problems: each of those taken out that no list.md item
+    names with Replaces: (D3: only a line the user changed may go), each recorded line new to the save that no item
+    states, and a spec made Agreed that no item names."""
+    old, new, agreed, live = {}, {}, {}, set()  # live: (new, file, line) of a recorded line not parked
     for name, f in files.items():
         spec = under(name, 'docs/specs/')
         agreed[name] = (spec and 'Agreed' in (spec_status(f['base']), spec_status(was[name])),
@@ -1285,24 +1234,11 @@ def recorded_changes(files, was, own='', record=False):
         for into, texts, status in ((old, (f['base'], was[name]), agreed[name][0]), (new, (f['new'],), agreed[name][1])):
             lines = into[name] = {}
             for text in texts:
-                for section, line, item, path in lines_in(text, name, paths=True):
-                    rec = recorded(line, section, status, name, item)
+                for path, line, item in lines_in(text, name):
+                    rec = recorded(line, section_of(path), status, name, item)
                     lines[line] = lines.get(line, False) or rec
-                    if rec and into is new:
-                        here.add(((name, path, bare(line)), tag(line)))
-                    if rec and not parked(name, section, path if into is new else None):
-                        seen.append((into is new, name, line, (name, path, bare(line))))
-    kept = {(key, tag(line)) for is_new, _, line, key in seen if is_new}
-    kept |= {(key[2], t) for key, t in kept if decision_place(key[0], key[1])}
-    places = {}  # (file, line) of each old live line: the places it has
-    for is_new, name, line, key in seen:
-        if not is_new:
-            places.setdefault((name, line), []).append((key, tag(line)))
-    stay = {old for old, at in places.items() if all(p in here for p in at)}  # left as it is in every place it had
-    lost = {(name, line) for is_new, name, line, key in seen  # old live lines with a place no new line keeps
-            if not is_new and (key, tag(line)) not in kept | here and (key[2], tag(line)) not in kept}
-    for is_new, name, line, key in seen:
-        live.add((is_new, name, line))
+                    if rec and not parked(name, path):
+                        live.add((into is new, name, line))
     landed = {}  # bare() text: [recorded anywhere, its tags in each file, recorded somewhere not parked]
     for name, lines in new.items():
         for line, rec in lines.items():
@@ -1327,8 +1263,7 @@ def recorded_changes(files, was, own='', record=False):
         out = []
         for line, rec in old[name].items():
             at = landed.get(bare(line))
-            if at and (False, name, line) in live and (name, line) not in stay and (not at[2] or record and (name, line) in lost):
-                # moved into Later or Open, or with record a place of it kept by no live line: taken out, not kept
+            if at and (False, name, line) in live and not at[2]:  # moved into Later or Open: taken out, not kept
                 at = [False, at[1], False]
             tags = at[1].get(name, set()) if at else set()
             if rec and not (at and at[0]) and tags and tag(line) not in tags:  # retagged down: a loss, as a removal is
@@ -1358,8 +1293,7 @@ def recorded_changes(files, was, own='', record=False):
                     found.append(('tag', f'{name}: tag {tag(line)} to {to}: {cut(line)}'))
         if f['new'] is None and out:
             k, s = len(out), '' if len(out) == 1 else 's'
-            found.append(('whole', f'{name}: removed whole, with {k} recorded decision{s}: '
-                          + '; '.join(cut(line, 80) for line in out[:3]) + (f'; and {k - 3} more' if k > 3 else '')))
+            found.append(('whole', whole(name, out)))
             if not replaced(own, name=name) and not all(replaced(own, line) for line in out):
                 problems.append(f'{name}: this save takes out the whole file with {k} recorded decision{s}, such as '
                                 f'"{cut(out[0], 200)}" and no list item says Replaces: {name}. Keep it in the copies, or, if '
@@ -1598,7 +1532,7 @@ def note_check(root, files, removed):
 
 def requirements(text, name):
     """The lines of a spec's requirement sections, whatever their form, and every R<n> line."""
-    return [line for section, line, _ in lines_in(text, name) if re.match(r'requirements?\b', section) or REQ.match(line)]
+    return [line for path, line, _ in lines_in(text, name) if re.match(r'requirements?\b', section_of(path)) or REQ.match(line)]
 
 
 def spec_changes(files, was):
@@ -1681,17 +1615,18 @@ def ready(start, headline, closes=(), record=False):
         old = {name: raw(root, name) for name in files}
         moved = aside(root, old, {name: f['new'] for name, f in files.items()}, committable(root, list(files))[0])
         # Shown: list.md, then the recorded decisions this save takes out, rewords or retags. The rest is in the log.
-        (found, owed), top = recorded_changes(files, was, own, record), max(map(int, numbers), default=0)
         # An invariant ADR changed or removed is one more line, which the user's yes or keep answers
-        inv = invariant_changes(files, was)
-        found = [('invariant', line) for line in inv] + found  # on top of its own lines, which stay shown and owed
-        if record:  # with no list, owed asks only for list items; a new line or a spec made Agreed goes through
-            held = [line for kind, line in found if kind != 'new'] + spec_changes(files, was)
+        inv, top = invariant_changes(files, was), max(map(int, numbers), default=0)
+        if record:  # no list, so nothing is owed one; a new line or a spec made Agreed goes through
+            held = inv + record_holds(files, was) + spec_changes(files, was)
             if held or problems:
                 return 1, ['Needs the user: nothing was recorded. Each of these needs a list the user sees (/save), or the '
                            'copies fixed:'] + [f'- {p}' for p in dict.fromkeys(held + problems)]
-            found, owed = [], []
-        problems += owed
+            found = []
+        else:
+            found, owed = recorded_changes(files, was, own)
+            found = [('invariant', line) for line in inv] + found  # on top of its own lines, which stay shown and owed
+            problems += owed
         final = own + (f'\n\n{RECORDED}' + ''.join(f'\n{top + n}. {line}' for n, (_, line) in enumerate(found, 1)) if found else '')
         if len(final) > SHOWN_MAX:
             problems.append(f'{len(found)} recorded decisions taken out, reworded or retagged, too many to show: do it in two saves')

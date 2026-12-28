@@ -267,18 +267,19 @@ class Record(ProjectCase):
                 self.edit(at, 'docs/PROJECT.md', change)
                 self.refused('docs/PROJECT.md', 'Use SQLite for storage')
                 self.cli('--discard', self.root)
-        for case, change in (  # code with # lines and real headings in these forms still record
-                ('a fenced # comment', lambda t: t.replace(line, f'{line}\n\n```sh\n# install\n## two\n```\n')),
+        at = self.draft('docs/PROJECT.md')  # code with # lines in a plain fence still records
+        self.edit(at, 'docs/PROJECT.md', lambda t: t.replace(line, f'{line}\n\n```sh\n# install\n## two\n```\n'))
+        self.recorded_ok()
+        for case, change in (  # harmless, but a plain line reader is not sure of these forms
                 ('a comment holding a heading', lambda t: t.replace(line, f'{line}\n\n<!--\n## Old\n-->\n')),
                 ('a setext Decisions', lambda t: t.replace('## Decisions', 'Decisions\n---------')),
                 ('an indented Decisions', lambda t: t.replace('## Decisions', '  ## Decisions')),
                 ('an html Decisions', lambda t: t.replace('## Decisions', '<h2>Decisions</h2>'))):
             with self.subTest(case):
-                at = self.draft('docs/PROJECT.md', 'docs/STATE.md')
+                at = self.draft('docs/PROJECT.md')
                 self.edit(at, 'docs/PROJECT.md', change)
-                self.edit(at, 'docs/STATE.md', lambda t: t + f'- step {len(case)}\n')
-                self.recorded_ok()
-                self.git('reset', '-q', '--hard', 'HEAD~1')
+                self.refused('docs/PROJECT.md: line ', 'Use SQLite for storage')
+                self.cli('--discard', self.root)
 
     def test_an_exact_decision_heading_in_any_case_or_spacing_still_records(self):  # r3 F1
         line = '- Use SQLite for storage. Why: one user. (2026-12-01)'
@@ -837,16 +838,20 @@ class Record(ProjectCase):
                 self.edit(at, 'docs/PROJECT.md', change)
                 self.refused('docs/PROJECT.md', 'Use SQLite for storage')
         for case, end in (('CR only', '\r'), ('CRLF', '\r\n')):
-            with self.subTest(case):  # a file kept with these line ends records a prose edit and refuses a move
+            with self.subTest(case):  # a CRLF file records a prose edit, a CR one is unsure; both refuse a move
                 fresh()
                 text = self.read('docs/PROJECT.md').replace('Dark mode.', 'Dark mode, later.')
                 self.put('docs/PROJECT.md', text.replace('Dark mode, later.', 'Dark mode.').replace('\n', end))
                 self.commit(case)
                 at = self.draft('docs/PROJECT.md')
                 self.edit(at, 'docs/PROJECT.md', text.replace('\n', end))
-                self.recorded_ok()
-                with open(os.path.join(self.root, 'docs/PROJECT.md'), newline='') as f:
-                    self.assertEqual(f.read(), text.replace('\n', end))  # the file keeps its line ends
+                if end == '\r':
+                    self.refused('docs/PROJECT.md: line 1,', 'Use SQLite for storage')
+                    self.cli('--discard', self.root)
+                else:
+                    self.recorded_ok()
+                    with open(os.path.join(self.root, 'docs/PROJECT.md'), newline='') as f:
+                        self.assertEqual(f.read(), text.replace('\n', end))  # the file keeps its line ends
                 at = self.draft('docs/PROJECT.md')
                 self.edit(at, 'docs/PROJECT.md', text.replace(line + '\n', '').replace(
                     '\n\n## Later', f'\n\n## Reversed\n{line}\n\n## Later').replace('\n', end))
@@ -923,12 +928,11 @@ class Record(ProjectCase):
                 self.refused('docs/PROJECT.md', 'Use SQLite for storage')
                 self.cli('--discard', self.root)
         for case, html in (('a div block', '<div>'), ('a whole span alone', '<span class="a">')):
-            with self.subTest(case):  # these open a block to a blank line, as a markdown reader does: the fence is in it
-                at = self.draft('docs/PROJECT.md', 'docs/STATE.md')
+            with self.subTest(case):  # harmless to a markdown reader, but any line that starts with < is unsure
+                at = self.draft('docs/PROJECT.md')
                 self.edit(at, 'docs/PROJECT.md', lambda t: t.replace('## Decisions', f'{html}\n```\n\n## Decisions'))
-                self.edit(at, 'docs/STATE.md', lambda t: t + '- step\n')
-                self.recorded_ok()
-                self.git('reset', '-q', '--hard', 'HEAD~1')
+                self.refused('docs/PROJECT.md: line ', 'Use SQLite for storage')
+                self.cli('--discard', self.root)
 
     def test_a_sign_or_comparison_flip_is_a_reword(self):  # r5 F3
         lines = ('- Keep p95 latency <= 100ms. (you, 2026-12-20)', '- Budget ≤ $100. (you, 2026-12-20)',
@@ -947,9 +951,110 @@ class Record(ProjectCase):
         self.git('reset', '-q', '--hard', start)
         for rec in project.waiting(self.root):
             self.cli('--discard', self.root)
-        at = self.draft('docs/PROJECT.md')  # spacing and markup around the symbols are no change
-        self.edit(at, 'docs/PROJECT.md', lambda t: t.replace('<= 100ms', '**<=100ms**').replace('≤ $100', '≤ **$100**'))
+        at = self.draft('docs/PROJECT.md')  # markup around the symbols is a change of the raw text too
+        self.edit(at, 'docs/PROJECT.md', lambda t: t.replace('≤ $100', '≤ **$100**'))
+        self.refused('docs/PROJECT.md: a recorded decision is taken out or reworded', '≤ $100')
+
+    # ---- the strict rule: raw text, and a structure a plain line reader is sure of
+    def fresh(self, start):
+        self.git('reset', '-q', '--hard', start)
+        for _ in project.waiting(self.root):
+            self.cli('--discard', self.root)
+
+    def decisions(self, *lines):
+        """These items under ## Decisions, committed. Returns the commit."""
+        self.put('docs/PROJECT.md', self.read('docs/PROJECT.md').replace('\n\n## Later', '\n' + '\n'.join(lines) + '\n\n## Later'))
+        self.commit('decisions')
+        return self.git('rev-parse', 'HEAD').strip()
+
+    def test_any_change_to_the_raw_text_of_a_decision_is_a_reword(self):
+        start = self.decisions(
+            '- Follow [the policy](https://a.example/v1). (you, 2026-12-20)', '- Send to <https://a.example/x>. (you, 2026-12-20)',
+            '- Keep the <b>old</b> name. (you, 2026-12-20)', '- Retry while status != 200. (you, 2026-12-20)',
+            '- Credit is -$5 a month. (you, 2026-12-20)', '- Keep logs for a year,\n  then purge them (you, 2026-12-20)',
+            '- Back up nightly (you, 2026-12-20)\nto the second disk.', '- Use Go (you, 2026-12-20)\n\n  Only for the server.')
+        for old, new in (('a.example/v1', 'a.example/v2'), ('<https://a.example/x>', '<https://b.example/x>'), ('<b>old</b>', '<i>old</i>'),
+                         ('!= 200', '= 200'), ('-$5', '$5'), ('then purge', 'never purge'), ('second disk', 'same disk'),
+                         ('Only for the server', 'For everything'), ('Use Go', 'use Go'), ('(you, 2026-12-20)', '(you, 2026-12-21)')):
+            with self.subTest(old):
+                self.fresh(start)
+                at = self.draft('docs/PROJECT.md')
+                self.edit(at, 'docs/PROJECT.md', lambda t: t.replace(old, new, 1))
+                self.refused('docs/PROJECT.md: a recorded decision is taken out or reworded')
+        self.fresh(start)  # only the spaces and the wrapping change
+        at = self.draft('docs/PROJECT.md')
+        self.edit(at, 'docs/PROJECT.md', lambda t: t.replace('a year,\n  then', 'a  year, then').replace('nightly (you', 'nightly\n  (you'))
         self.recorded_ok()
+
+    def test_a_url_or_sign_change_shows_in_a_save_list_too(self):
+        self.decisions('- Follow [the policy](https://a.example/v1). (you, 2026-12-20)', '- Retry while status != 200. (you, 2026-12-20)')
+        at = self.draft('docs/PROJECT.md')
+        self.edit(at, 'docs/PROJECT.md', lambda t: t.replace('/v1', '/v2').replace('!=', '='))
+        code, out = self.listed('1. Tidied.', 'Save', 'S1')
+        self.assertEqual(code, 1, out)
+        self.assertIn('Follow [the policy](https://a.example/v1)', out)
+        self.assertIn('Retry while status != 200', out)
+
+    def test_an_html_line_or_unplain_fence_holds_a_file_with_decisions(self):
+        line = '- Use SQLite for storage. Why: one user. (2026-12-01)'
+        for case, text in (
+                ('a type 7 block after ***', '***\n<x-y>\n## Reversed\n</x-y>\n'), ('after ---', '\n---\n<x-y>\n## Reversed\n'),
+                ('after an empty item', '-\n<x-y>\n## Reversed\n'), ('in a list item', '- <x-y>\n'), ('in a quote', '> - <x-y>\n'),
+                ('a fence never closed', '```\nx\n'), ('an indented fence', '  ```\n  x\n  ```\n'), ('an indented closer', '```\nx\n  ```\n'),
+                ('a fence in a list item', '- ```\n  x\n  ```\n'), ('no space after ##', '##Reversed\n'),
+                ('no-break space after ##', '##\u00a0Reversed\n'), ('a heading in a list item', '- ## Reversed\n')):
+            with self.subTest(case):
+                at = self.draft('docs/PROJECT.md')
+                self.edit(at, 'docs/PROJECT.md', lambda t: t.replace(line, f'{text}\n{line}'))
+                self.refused('docs/PROJECT.md: line ', 'Use SQLite for storage')
+                self.cli('--discard', self.root)
+        self.put('docs/PROJECT.md', self.read('docs/PROJECT.md').replace('## Later', '<x-y>\n\n## Later'))
+        self.commit('it was there before')
+        at = self.draft('docs/PROJECT.md')
+        self.edit(at, 'docs/PROJECT.md', lambda t: t.replace('<x-y>\n\n', ''))
+        self.refused('docs/PROJECT.md: line ')  # before the edit counts as after it does
+
+    def test_an_unsure_file_without_decisions_records_and_one_unchanged_holds_nothing(self):
+        line = '- Use SQLite for storage. Why: one user. (2026-12-01)'
+        self.put('docs/plans/x.md', '# X\n\n<details>\nsteps\n</details>\n')
+        self.put('docs/notes/db.md', f'# Db\n\n<details>\n\n{line}\n')
+        self.commit('unsure files')
+        at = self.draft('docs/plans/x.md', 'docs/notes/db.md')
+        self.edit(at, 'docs/plans/x.md', lambda t: t.replace('steps', 'more steps'))
+        self.recorded_ok()
+        at = self.draft('docs/PROJECT.md', 'docs/notes/db.md')  # the copy in the unsure file keeps no decision
+        self.edit(at, 'docs/PROJECT.md', lambda t: t.replace(line + '\n', ''))
+        self.refused('docs/PROJECT.md', 'Use SQLite for storage')
+
+    def test_an_unsure_line_beside_the_word_decision_holds_a_file(self):
+        self.put('docs/plans/x.md', '# X\n\nDecisions\n---\n- Use Go.\n')
+        self.commit('plan')
+        at = self.draft('docs/plans/x.md')
+        self.edit(at, 'docs/plans/x.md', lambda t: t.replace('Use Go', 'Use C'))
+        self.refused('docs/plans/x.md: line 4')
+
+    def test_one_of_two_same_decisions_taken_out_is_held(self):
+        line = '- Use SQLite for storage. Why: one user. (2026-12-01)'
+        self.put('docs/notes/db.md', f'# Db\n\n## Decisions\n{line}\n')
+        self.commit('two copies')
+        out = lambda t: t.replace(line + '\n', '')
+        at = self.draft('docs/PROJECT.md', 'docs/notes/db.md')
+        self.edit(at, 'docs/PROJECT.md', out)
+        self.refused('docs/PROJECT.md: a recorded decision is moved out', 'Use SQLite for storage')
+
+    def test_a_decision_moved_into_a_fence_or_under_a_note_heading_is_refused(self):
+        line = '- Use SQLite for storage. Why: one user. (2026-12-01)'
+        out = lambda t: t.replace(line + '\n', '')
+        for case, edits in (
+                ('a fence', {'docs/PROJECT.md': lambda t: t.replace(line, f'```\n{line}\n```')}),
+                ('a note heading', {'docs/PROJECT.md': out, 'docs/notes/db.md': f'# Db\n\n## Rejected\n{line}\n'}),
+                ('a second title', {'docs/PROJECT.md': out, 'docs/notes/db.md': f'# Db\n\nx\n\n# Rejected\n{line}\n'})):
+            with self.subTest(case):
+                at = self.draft(*edits)
+                for name, change in edits.items():
+                    self.edit(at, name, change)
+                self.refused('docs/PROJECT.md: a recorded decision is moved out of its decision section', 'Use SQLite for storage')
+                self.cli('--discard', self.root)
 
     # ---- a session start
     def test_load_shows_invariant_titles_and_the_queue_count(self):
