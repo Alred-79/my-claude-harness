@@ -1207,254 +1207,46 @@ class Spawns(unittest.TestCase):
         with unittest.mock.patch('time.time', return_value=time.time() + route.RUN_TTL + 1):
             self.assertFalse(self.denied(self.orchestrator(sid=self.sid + 'c')))
 
-class Successors(unittest.TestCase):
-    """An orchestrator whose own brief says `successors: N` may start up to N foreground successor orchestrators."""
+class OrchestratorHandoff(unittest.TestCase):
+    """Only the main chat starts an orchestrator. One near its limit ends on a HANDOFF and main starts the next."""
     setUp, spawn, event, denied, reason = Spawns.setUp, Spawns.spawn, Spawns.event, Spawns.denied, Spawns.reason
-    HEAD = 'Goal: build the thing.\nsuccessors: {}\nDone-check: the suite passes.'
-    NEXT = 'Continue from this HANDOFF.\nsuccessors: 0\nGoal: build the thing.'
+    OLD = 'Goal: build the thing.\nsuccessors: 8\nDone-check: the suite passes.'  # a brief from before the change
 
-    def head(self, budget=2, parent='o1', via='transcript', brief=None):
-        """An orchestrator `parent` whose own brief has `successors: budget` (None: no such line)."""
-        brief = brief or ('Goal: build the thing.' if budget is None else self.HEAD.format(budget))
-        if via == 'transcript':
-            folder = os.path.join(TMP, self.sid, 'subagents')
-            os.makedirs(folder, exist_ok=True)
-            with open(os.path.join(folder, f'agent-{parent}.jsonl'), 'w') as f:
-                f.write(json.dumps({'type': 'attachment', 'attachment': {'type': 'queued_command', 'prompt': 'x'}}) + '\n')
-                f.write(json.dumps({'type': 'user', 'isSidechain': True, 'message': {'role': 'user', 'content': brief}}) + '\n')
-        else:  # only the router's own log knows it: main started it with this brief
-            self.assertFalse(self.denied(self.spawn('orchestrator', prompt=brief)))
-            self.event('SubagentStart', parent, 'orchestrator')
-
-    OMIT = object()
-
-    def next(self, prompt=None, parent='o1', parent_type='orchestrator', **args):
-        """A successor call as an orchestrator's Agent tool sends it: no `run_in_background` key, which it lacks."""
-        args = dict({'subagent_type': 'orchestrator', 'prompt': prompt or self.NEXT, 'model': 'opus'}, **args)
-        args = {k: v for k, v in args.items() if v is not self.OMIT}
-        return route.decide(pre('Agent', self.sid, tool_input=args, agent_id=parent, agent_type=parent_type,
-                                transcript_path=os.path.join(TMP, self.sid + '.jsonl')))
-
-    def finish(self, child='o2'):
-        """The running successor starts and ends."""
-        self.event('SubagentStart', child, 'orchestrator')
-        self.event('SubagentStop', child, 'orchestrator')
-
-    def test_a_head_with_budget_starts_a_foreground_successor(self):
-        self.head(2)
-        self.assertFalse(self.denied(self.next()))
-        self.finish()
-        self.assertFalse(self.denied(self.next('Continue from the second HANDOFF.\nsuccessors: 0')))
-        own_state(self)
-        self.head(1, via='log')
-        self.assertFalse(self.denied(self.next()))
-
-    def test_a_worker_under_an_orchestrator_cannot_start_an_orchestrator(self):
-        """r1 P2-1: main -> head -> successor -> worker -> orchestrator with `successors: 3` was allowed."""
-        self.head(2)
-        self.assertFalse(self.denied(self.next()))  # the head's successor S
-        self.event('SubagentStart', 'o2', 'orchestrator')
-        self.assertFalse(self.denied(self.spawn(parent='o2', parent_type='orchestrator')))  # S starts a worker
-        self.event('SubagentStart', 'w1', 'worker-sonnet')
-        for parent_type in ('worker-opus', 'worker-sonnet', 'general-purpose'):
-            out = self.spawn('orchestrator', prompt=self.HEAD.format(3), parent='w1', parent_type=parent_type)
-            self.assertTrue(self.denied(out), parent_type)
-            self.assertIn('main chat', self.reason(out), parent_type)
-        out = self.spawn('Orchestrator', prompt=self.HEAD.format(3), parent='w1')  # no agent_type in the payload
-        self.assertTrue(self.denied(out))
-        self.assertFalse(self.denied(self.spawn('orchestrator', prompt=self.HEAD.format(1))))  # main still may
-
-    def test_the_first_successor_may_run_on_sonnet_and_every_later_one_on_opus(self):
-        self.head(3)
-        self.assertFalse(self.denied(self.next(model='sonnet')))  # the first: the parent's own choice
-        self.finish()
-        for model in ('sonnet', 'haiku', 'claude-sonnet-5-5'):
-            out = self.next('Continue from the second HANDOFF.\nsuccessors: 0', model=model)
-            self.assertTrue(self.denied(out), model)
-            self.assertIn('`model: "opus"`', self.reason(out), model)
-            self.assertIn('second successor', self.reason(out), model)
-        self.assertFalse(self.denied(self.next('Continue from the second HANDOFF.\nsuccessors: 0', model='opus')))
-        self.finish('o3')
-        # the refused calls were not counted: the third successor still fits the budget of 3
-        self.assertFalse(self.denied(self.next('Continue from the third HANDOFF.\nsuccessors: 0', model='claude-opus-5-5')))
-        self.finish('o4')
-        self.assertIn('all 3', self.reason(self.next('Continue from the fourth HANDOFF.\nsuccessors: 0')))
-
-    def test_a_successor_without_a_model_is_refused_and_not_counted(self):
-        self.head(1)
-        out = self.next(model=self.OMIT)
-        self.assertTrue(self.denied(out))
-        self.assertIn('`model`', self.reason(out))
-        self.assertFalse(self.denied(self.next(model='sonnet')))  # the budget of 1 is still there
-
-    def test_a_budget_line_may_end_in_punctuation_or_sit_in_backticks(self):
-        for line in ('successors: 2.', 'successors: 2,', 'successors: 2;', '(successors: 2)', '`successors: 2`.', 'successors: 2\r'):
-            self.assertEqual(route.successor_budget(f'Goal: x.\n{line}\nMore.'), 2, line)
-            self.assertTrue(route.no_chain(f'Continue.\n{line.replace("2", "0")}\nMore.'), line)
-        self.assertFalse(route.no_chain('Continue.\nsuccessors: 0.\nsuccessors: 1.'))
-        self.assertIsNone(route.successor_budget('Goal.\nsuccessors: 2, then 3\n'))
-        self.head(brief='Goal: x.\nsuccessors: 2,\nMore.')
-        self.assertFalse(self.denied(self.next('Continue.\nsuccessors: 0.')))
-
-    def test_an_orchestrator_whose_agent_tool_has_no_background_flag_starts_its_successor(self):
-        # The orchestrator's Agent tool has no run_in_background parameter, so its call never carries the key.
-        self.head(1)
-        args = {'description': 'Successor: finish the build', 'subagent_type': 'orchestrator', 'model': 'opus',
-                'prompt': 'Continue from this HANDOFF.\nsuccessors: 0\nDone-check: the suite passes.'}
-        out = route.decide(pre('Agent', self.sid, tool_input=args, agent_id='o1', agent_type='orchestrator',
-                               transcript_path=os.path.join(TMP, self.sid + '.jsonl')))
-        self.assertFalse(self.denied(out), out)
-
-    def test_refused_only_when_run_in_background_is_true(self):
-        # Was test_refused_unless_run_in_background_is_false: an absent key or a false value now passes.
-        for i, flag in enumerate((True, 'true', 'True', 1)):
-            own_state(self)
-            self.head(2)
-            out = self.next(run_in_background=flag)
-            self.assertTrue(self.denied(out), flag)
-            self.assertIn('`run_in_background: true`', self.reason(out))
-            self.assertIn('`run_in_background: false`', self.reason(out))
-            self.assertFalse(self.denied(self.next(run_in_background=self.OMIT)), flag)  # the refused one was not counted
-        for flag in (self.OMIT, None, False, 0, 'false'):
-            own_state(self)
-            self.head(1)
-            self.assertFalse(self.denied(self.next(run_in_background=flag)), flag)
-
-    def test_every_successors_line_in_the_new_brief_must_be_0(self):
-        self.head(2, brief='Goal: x.\nsuccessors: 2\nNotes.\nsuccessors: 0')  # the budget is the first line
-        out = self.next('Continue.\nsuccessors: 0\nMore.\nsuccessors: 1')
-        self.assertTrue(self.denied(out))
-        self.assertIn('every `successors:` line in the new brief must be 0', self.reason(out))
-        self.assertFalse(self.denied(self.next('Continue.\nsuccessors: 0\nMore.\nsuccessors: 0')))
-
-    def test_refused_while_another_successor_of_the_parent_runs(self):
-        self.head(2)
-        self.assertFalse(self.denied(self.next()))
-        out = self.next('Continue the other half.\nsuccessors: 0')
-        self.assertTrue(self.denied(out))
-        self.assertIn('still running', self.reason(out))
-        self.finish()
-        self.assertFalse(self.denied(self.next('Continue the other half.\nsuccessors: 0')))
-
-    def test_the_parent_type_is_matched_in_any_case(self):
-        self.head(None)
-        out = self.next(parent_type='Orchestrator')
-        self.assertTrue(self.denied(out))
-        self.assertIn('`successors: N`', self.reason(out))
-
-    def test_the_requested_type_is_matched_in_any_case(self):
-        for kind in ('Orchestrator', ' orchestrator ', 'ORCHESTRATOR'):
-            own_state(self)
-            self.head(None)
-            out = self.next(subagent_type=kind)
-            self.assertTrue(self.denied(out), kind)  # no budget: refused, whatever the case
-            self.assertIn('`successors: N`', self.reason(out))
-            own_state(self)
-            self.head(1)
-            self.assertFalse(self.denied(self.next(subagent_type=kind)), kind)
-            self.finish()
-            out = self.next('Continue from the second HANDOFF.\nsuccessors: 0', subagent_type='orchestrator')
-            self.assertTrue(self.denied(out), kind)  # the mixed-case one was counted
-            self.assertIn('all 1', self.reason(out))
-
-    def test_a_budget_cannot_be_passed_by_mixing_cases(self):
-        self.head(2)
-        for i, kind in enumerate(('orchestrator', 'Orchestrator')):
-            self.assertFalse(self.denied(self.next(f'Continue {i}.\nsuccessors: 0', subagent_type=kind)), kind)
-            self.finish(f'o{i + 2}')
-        for kind in (' orchestrator ', 'ORCHESTRATOR', 'orchestrator'):
-            out = self.next('Continue again.\nsuccessors: 0', subagent_type=kind)
-            self.assertTrue(self.denied(out), kind)
-            self.assertIn('all 2', self.reason(out))
-
-    def test_main_mixed_case_orchestrator_carries_its_budget(self):
-        # main starts ' Orchestrator ' with a budget; its transcript cannot be read, so the log's record is used
-        self.assertFalse(self.denied(self.spawn(' Orchestrator ', prompt=self.HEAD.format(1))))
+    def test_no_subagent_starts_an_orchestrator_and_the_refusal_names_the_handoff(self):
+        self.assertFalse(self.denied(self.spawn('orchestrator', prompt=self.OLD)))
         self.event('SubagentStart', 'o1', 'orchestrator')
-        self.assertFalse(self.denied(self.next()))
+        for parent_type in ('orchestrator', 'Orchestrator', 'worker-opus', None):
+            for kind in ('orchestrator', ' Orchestrator '):
+                for prompt in (self.OLD, 'Continue.\nsuccessors: 0', 'Retry: continue.'):
+                    out = self.spawn(kind, prompt=prompt, parent='o1', parent_type=parent_type)
+                    self.assertTrue(self.denied(out), (parent_type, kind, prompt))
+                    self.assertIn('`HANDOFF: <plan path>`', self.reason(out))  # the line main looks for
 
-    def test_refused_without_a_budget(self):
-        for budget in (None, 0):
-            own_state(self)
-            self.head(budget)
-            out = self.next()
-            self.assertTrue(self.denied(out), budget)
-            self.assertIn('`successors: N`', self.reason(out))
-            self.assertIn('yourself', self.reason(out))
-        own_state(self)  # no brief found at all: refused the same way
-        self.assertIn('`successors: N`', self.reason(self.next()))
-
-    def test_refused_when_the_successor_brief_lacks_successors_0(self):
-        self.head(2)
-        for prompt in ('Continue from this HANDOFF.', 'Continue.\nsuccessors: 1', 'Say successors: 0 inline. Continue.'):
-            out = self.next(prompt)
-            self.assertTrue(self.denied(out), prompt)
-            self.assertIn('`successors: 0`', self.reason(out))
-
-    def test_refused_when_the_budget_is_used_up(self):
-        self.head(1)
-        self.assertFalse(self.denied(self.next()))
-        out = self.next('Continue from the second HANDOFF.\nsuccessors: 0')
-        self.assertTrue(self.denied(out))
-        self.assertIn('all 1', self.reason(out))
-
-    def workers(self, parent='o1'):
-        """How many workers `parent` may start one after another, and the reason the next was refused."""
-        for i in range(route.ORCHESTRATOR_SPAWNS + 1):
-            out = self.next(f'Do part {i}.', parent=parent, subagent_type='worker-sonnet', model='sonnet')
-            if self.denied(out):
-                return i, self.reason(out)
-            self.event('SubagentStart', f'{parent}-w{i}')
-            self.event('SubagentStop', f'{parent}-w{i}')
-
-    def test_a_heads_workers_leave_a_spawn_for_every_successor_it_may_still_start(self):
-        """With main's `successors: 8`, 15 workers used up the task's spawns and the chain ended before its first successor."""
-        self.head(8)
-        count, reason = self.workers()
-        self.assertEqual(count, route.ORCHESTRATOR_SPAWNS - 8)
-        self.assertIn('kept for the 8 successors', reason)
-        for i in range(8):
-            self.assertFalse(self.denied(self.next(f'Continue from HANDOFF {i}.\nsuccessors: 0')), i)
-            self.finish(f's{i}')
-        self.assertIn('HANDOFF block', self.reason(self.next('Continue again.\nsuccessors: 0')))
-
-    def test_successors_count_toward_the_15_spawns(self):
-        self.head(3)
-        self.assertFalse(self.denied(self.next()))
-        self.finish()
-        self.assertEqual(self.workers()[0], route.ORCHESTRATOR_SPAWNS - 3)   # one used, two kept
-        self.assertEqual(self.workers('o2')[0], route.ORCHESTRATOR_SPAWNS)   # a successor has its own 15
-        own_state(self)
-        self.head(route.ORCHESTRATOR_SPAWNS + 5)   # a budget past the 15 does not lift them
+    def test_an_old_successors_line_keeps_no_spawns_back(self):
+        self.assertFalse(self.denied(self.spawn('orchestrator', prompt=self.OLD)))
+        self.event('SubagentStart', 'o1', 'orchestrator')
+        self.assertTrue(self.denied(self.spawn('orchestrator', parent='o1', parent_type='orchestrator')))  # not counted
         for i in range(route.ORCHESTRATOR_SPAWNS):
-            self.assertFalse(self.denied(self.next(f'Continue {i}.\nsuccessors: 0')), i)
-            self.finish(f's{i}')
-        self.assertIn('HANDOFF', self.reason(self.next('Continue once more.\nsuccessors: 0')))
-
-    def test_a_successor_out_of_spawns_is_told_to_end_on_a_handoff(self):
-        """Its head starts the next one only from a HANDOFF; the refusal asked for a plain return to main."""
-        self.head(brief=self.NEXT, parent='o2')
-        count, reason = self.workers('o2')
-        self.assertEqual(count, route.ORCHESTRATOR_SPAWNS)
+            self.assertFalse(self.denied(self.spawn(prompt=f'Part {i}.', parent='o1', parent_type='orchestrator')), i)
+            self.event('SubagentStart', f'w{i}')
+            self.event('SubagentStop', f'w{i}')
+        reason = self.reason(self.spawn(prompt='More.', parent='o1', parent_type='orchestrator'))
         self.assertIn('HANDOFF block', reason)
-        self.assertNotIn('main', reason)
+        self.assertIn('`HANDOFF: <plan path>`', reason)
 
-    def test_main_is_unaffected_and_a_worker_gets_no_successor_rules(self):
-        self.head(2, parent='w1')
-        args = {'subagent_type': 'orchestrator', 'prompt': 'Do it.', 'run_in_background': True, 'model': 'sonnet'}
-        out = route.decide(pre('Agent', self.sid, tool_input=args, agent_id='w1', agent_type='engineering-worker'))
-        self.assertEqual(self.reason(out), route.NESTED_ORCHESTRATOR)  # r1 P2-1: never a chain under a worker
-        self.assertFalse(self.denied(route.decide(pre('Agent', self.sid, tool_input=args))))
+    def test_main_starts_one_orchestrator_after_another(self):
+        for i in range(route.ORCHESTRATORS_AT_ONCE + 2):  # each ended one gives its slot back
+            self.assertFalse(self.denied(self.spawn('orchestrator', prompt=f'HANDOFF: docs/plans/x.md\nRun {i}.')), i)
+            self.event('SubagentStart', f'o{i}', 'orchestrator')
+            self.event('SubagentStop', f'o{i}', 'orchestrator')
 
-    def test_a_successor_starts_while_four_orchestrators_run(self):
-        for i in range(route.ORCHESTRATORS_AT_ONCE - 1):
-            self.assertFalse(self.denied(self.spawn('orchestrator', sid=self.sid + 'b')))
-        self.head(2, via='log')  # the fourth, in this chat, may start one successor
-        self.assertTrue(self.denied(self.spawn('orchestrator', sid=self.sid + 'c')))
-        self.assertFalse(self.denied(self.next()))
-        self.assertTrue(self.denied(self.spawn('orchestrator', sid=self.sid + 'c')))  # a successor takes no slot either
-        self.finish()
-        self.assertTrue(self.denied(self.spawn('orchestrator', sid=self.sid + 'c')))  # its head still runs
+    def test_the_rules_and_the_agent_file_name_the_same_first_line(self):
+        root = os.path.dirname(os.path.dirname(HERE))
+        for name in ('agents/orchestrator.md', 'harness/rules/main.md'):
+            with open(os.path.join(root, name)) as f:
+                text = f.read()
+            self.assertIn('`HANDOFF:', text, name)
+            self.assertNotIn('successors:', text, name)
 
 
 class OrchestratorWeb(unittest.TestCase):

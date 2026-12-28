@@ -12,15 +12,10 @@
 4. Agent calls are capped: subagents running at once per parent (RUNNING), spawns per orchestrator task
    (ORCHESTRATOR_SPAWNS), no orchestrator inside an orchestrator, and no second copy of a brief whose agent is running.
    At most ORCHESTRATORS_AT_ONCE (4) `orchestrator` subagents run at once across all chats, "Retry:" included. A
-   successor and a save take no slot. A started one keeps its slot past RUN_TTL while its transcript or a child's
+   save takes no slot. A started one keeps its slot past RUN_TTL while its transcript or a child's
    still changes within RUN_TTL.
-   The one exception is a successor chain: an orchestrator whose own brief has a line `successors: N` (N of 1 or more)
-   may start up to N `orchestrator` successors, one at a time and each in the foreground: a call that sets
-   `run_in_background` to true is refused. An absent key passes, since an orchestrator's own Agent tool has no such
-   parameter; where it has one, the orchestrator passes `false` and waits for the report either way. Every `successors:` line in the
-   successor's brief must be 0, so the depth stays two below main. They count toward its ORCHESTRATOR_SPAWNS, and
-   its workers may not take the spawns kept for them (SPAWNS_KEPT). Its brief is read from its own transcript,
-   else from the spawn the router bound to it at SubagentStart.
+   Only the main chat starts an orchestrator. One near its limit ends on a block that opens `HANDOFF: <plan path>`, and
+   the main chat starts the next one from it, so a chain is one running agent and one slot.
    burst.py's limits across all chats are applied here too, so that only a call that may start is recorded.
 5. The main conversation discusses and commissions: it may use only MAIN_TOOLS, plus reading a skill's files
    and reading and writing plan-mode plans. Any other tool is refused with the worker to send it to. At the usage guard's soft limit,
@@ -43,8 +38,7 @@
 12. Every Agent or Task call that starts a harness agent passes `model`, picked by the parent for the task (MODEL_PICK).
    A missing, empty or non-string model is sent back. Harness agents are HARNESS_AGENTS: the files in agents/ and the
    two kept in skill folders. Claude Code's own agents (claude-code-guide, statusline-setup, web-fetch, Plan) need none.
-   The frontmatter pin stays only as a fallback. In a successor chain the first successor runs on the model its head
-   picks, and from the second on the call must pass an opus model (SUCCESSOR_OPUS), since a chain that long is hard.
+   The frontmatter pin stays only as a fallback.
 
 Running children are tracked per session. An allowed Agent call is recorded; SubagentStart binds it to the
 child's agent_id (the oldest unbound call of that type, since no hook field names a child's parent) and
@@ -56,7 +50,7 @@ below the main conversation by default (CLAUDE_CODE_MAX_SUBAGENT_SPAWN_DEPTH cha
 import json, os, re, sys, time
 
 RUNNING = {'main': 4, 'orchestrator': 4, 'other': 2}  # subagents running at once per parent (Anthropic: 3-5 in parallel)
-ORCHESTRATORS_AT_ONCE = 4  # orchestrators running at once across all chats; successors and saves take no slot
+ORCHESTRATORS_AT_ONCE = 4  # orchestrators running at once across all chats; a save takes no slot
 ORCHESTRATOR_SPAWNS = 15  # spawns per orchestrator task: helpers, builders, up to 4 review rounds and their fixes
 DUPLICATE_WINDOW = 600  # seconds a running identical spawn counts as a duplicate (bounds a missed SubagentStop)
 START_GRACE = 300  # seconds an allowed spawn counts as running before its SubagentStart arrives
@@ -226,64 +220,9 @@ def busy_on(s, spawns, now):
     return False
 
 
-SUCCESSORS = re.compile(r'(?mi)^[ \t>*_`(-]*successors:[ \t]*(\d+)[ \t*_`.,;:)\r]*$')  # a line of its own in a brief
-SUCCESSORS_ANY = re.compile(r'(?mi)^[ \t>*_`(-]*successors:(.*)$')  # every such line, whatever it says
-
-
-def no_chain(text):
-    """Whether a successor's brief has a `successors:` line and every one of them says 0."""
-    lines = SUCCESSORS_ANY.findall(str(text or ''))
-    return bool(lines) and all(re.fullmatch(r'[ \t]*0[ \t*_`.,;:)\r]*', v) for v in lines)
-
-
-def successor_budget(text):
-    """N from the first line `successors: N` of a brief, or None."""
-    found = SUCCESSORS.search(str(text or ''))
-    return int(found.group(1)) if found else None
-
-
-def own_brief(hook):
-    """The brief this subagent was started with: the first prompt in its own transcript, or None."""
-    try:
-        import handoff
-        path = handoff.own_transcript(hook)
-        with open(path, errors='replace') as f:
-            for _, line in zip(range(50), f):
-                entry = json.loads(line)
-                content = (entry.get('message') or {}).get('content') if entry.get('type') == 'user' else None
-                if isinstance(content, list):
-                    content = '\n'.join(b.get('text', '') for b in content if isinstance(b, dict) and b.get('type') == 'text')
-                if content:
-                    return content
-    except Exception:
-        pass
-    return None
-
-
-NO_SUCCESSORS = ('You are the orchestrator, and an orchestrator never spawns another one: your own brief has no line '
-                 '`successors: N` with N of 1 or more ({found}). Do the split or the loop yourself: spawn the workers '
-                 'directly, or end on your HANDOFF block for main.')
-SUCCESSOR_BACKGROUND = ('Not started: a successor orchestrator runs in the foreground, so you wait for its report, and '
-                        'this call sets `run_in_background: true`. Send the same call again with `run_in_background: false`, '
-                        'or with no `run_in_background` if your Agent tool has no such parameter.')
-SUCCESSOR_LINE = ('Not started: a successor\'s brief must carry the line `successors: 0` on a line of its own, and every '
-                  '`successors:` line in the new brief must be 0, so it starts no chain of its own. Fix the brief and '
-                  'send it again.')
-SUCCESSOR_RUNNING = ('Not started: another successor of yours is still running. Successors run one at a time: wait for its '
-                     'report, then start the next one.')
-SUCCESSOR_OPUS = ('Not started: from the second successor on, a successor runs on Opus, since the task has outlasted two '
-                  'orchestrators. Send the same call again with `model: "opus"`.')
-NESTED_ORCHESTRATOR = ('Not started: only the main chat starts an orchestrator, and only a chain head starts its '
-                       'successor. Do the work with workers yourself, or end on your HANDOFF block so main can start one.')
-SUCCESSORS_USED = ('Not started: you have started all {n} successors your brief allows. Return the last successor\'s '
-                   'report to main as your own, with its HANDOFF block if it ended on one.')
-SPAWNS_KEPT = ('Not started: your last {n} spawns are kept for the {n} successors your brief still allows. If work is left, '
-               'start `orchestrator` now with your HANDOFF block and the line `successors: 0`.')
-
-
-def background_on(flag):
-    """Whether an Agent call's `run_in_background` asks for the background: anything set but a false value."""
-    return flag is not None and flag is not False and flag != 0 and str(flag).strip().lower() not in ('false', '0', '')
+NESTED_ORCHESTRATOR = ('Not started: only the main chat starts an orchestrator. Do the work with workers yourself. If you are '
+                       'near your limit, end your turn on a block whose first line is `HANDOFF: <plan path>` and the '
+                       'main chat starts the next one from it.')
 
 
 def agent_type(name):
@@ -297,9 +236,9 @@ IDLE_LOG = 86400  # seconds after which another chat's unwritten spawn log is sk
 
 
 def is_head(s, now, spawns=()):
-    """Whether a spawn record is a running orchestrator that takes a slot (not a successor, not a save). A started one
+    """Whether a spawn record is a running orchestrator that takes a slot (not a save). A started one
     keeps it past RUN_TTL while it or a child under it (in `spawns`, its chat's log) still writes its transcript."""
-    return (isinstance(s, dict) and s.get('type') == 'orchestrator' and not s.get('successor') and not s.get('save')
+    return (isinstance(s, dict) and s.get('type') == 'orchestrator' and not s.get('save')
             and isinstance(s.get('t'), (int, float)) and (running(s, now) or busy_on(s, spawns, now)))
 
 
@@ -329,51 +268,27 @@ def orchestrators_running(log, now):
     return count
 
 
-def check_spawn(hook, kind, prompt, description='', full=None, background=None, model=None):
+def check_spawn(hook, kind, prompt, description='', full=None):
     """The reason to deny this Agent call, or None after recording it as running. `full` is burst.py's reason, given when
-    nothing about this call itself rules it out. `model` is the call's own, checked for a successor past the first."""
+    nothing about this call itself rules it out."""
     session = hook.get('session_id')
     if not session:
         return full
     parent, parent_type = hook.get('agent_id') or 'main', agent_type(hook.get('agent_type'))
     kind = agent_type(kind) or 'general-purpose'
     tier = 'main' if parent == 'main' else 'orchestrator' if parent_type == 'orchestrator' else 'other'
-    successor = parent_type == 'orchestrator' and kind == 'orchestrator'
     now, text = time.time(), ' '.join(str(prompt or '').split())
     save = tier == 'main' and str(description).startswith('Save:')  # the `save` skill's worker, beyond main's cap
-    if kind == 'orchestrator' and tier == 'other':  # a worker's orchestrator would start a chain of its own
+    if kind == 'orchestrator' and tier != 'main':
         return NESTED_ORCHESTRATOR
     with SpawnLog(session) as log:
         mine = [s for s in log.data['spawns'] if s['parent'] == parent and running(s, now)]
-        chains = log.data.setdefault('successors', {})
-        if tier == 'orchestrator':
-            brief = own_brief(hook)
-            budget = successor_budget(brief) if brief is not None else next(
-                (s.get('successors') for s in log.data['spawns'] if s.get('child') == parent), None)
-        if successor:
-            if not budget:
-                found = (f'it says `successors: {budget}`' if budget is not None
-                         else 'none was found' if brief is not None or any(s.get('child') == parent for s in log.data['spawns'])
-                         else 'your brief could not be read')
-                return NO_SUCCESSORS.format(found=found)
-            if background_on(background):
-                return SUCCESSOR_BACKGROUND
-            if not no_chain(prompt):
-                return SUCCESSOR_LINE
         if tier == 'orchestrator':
             left = ORCHESTRATOR_SPAWNS - log.data['counts'].get(parent, 0)
-            if left <= 0:   # a chain head starts the next successor only from a HANDOFF
+            if left <= 0:
                 return (f'This orchestrator has used its {ORCHESTRATOR_SPAWNS} spawns for this task. Stop dispatching. If '
-                        'work is left, end on a HANDOFF block with what is done, what is left and your recommendation.')
-            kept = (budget or 0) - chains.get(parent, 0)
-            if not successor and left <= kept:
-                return SPAWNS_KEPT.format(n=left)
-        if successor and chains.get(parent, 0) >= budget:
-            return SUCCESSORS_USED.format(n=budget)
-        if successor and any(s.get('successor') for s in mine):
-            return SUCCESSOR_RUNNING
-        if successor and chains.get(parent, 0) >= 1 and 'opus' not in str(model or '').lower():
-            return SUCCESSOR_OPUS
+                        'work is left, end your turn on a HANDOFF block: its first line is `HANDOFF: <plan path>`, then '
+                        'what is done, what is left and your recommendation.')
         if not text.lower().startswith(RETRY):
             for s in mine:
                 if s.get('child') and s['type'] == kind and now - s['t'] < DUPLICATE_WINDOW and s['prompt'] == text:
@@ -387,21 +302,14 @@ def check_spawn(hook, kind, prompt, description='', full=None, background=None, 
         if busy >= RUNNING[tier] and not save:
             return (f'You already have {busy} subagents running, the most a {tier} parent may run at once. Wait until one reports back, then spawn this one, or add it to the brief '
                     'of a later worker.')
-        if kind == 'orchestrator' and not successor and not save:
+        if kind == 'orchestrator' and not save:
             heads = orchestrators_running(log, now)
             if heads >= ORCHESTRATORS_AT_ONCE:
                 return ORCHESTRATORS_FULL.format(n=heads)
         if full:
             return full
-        record = {'parent': parent, 'type': kind, 'prompt': text, 't': now, 'save': save}
-        if successor:
-            record['successor'] = True
-        if kind == 'orchestrator' and successor_budget(prompt) is not None:
-            record['successors'] = successor_budget(prompt)  # read back if its own transcript cannot be
-        log.data['spawns'].append(record)
+        log.data['spawns'].append({'parent': parent, 'type': kind, 'prompt': text, 't': now, 'save': save})
         log.data['counts'][parent] = log.data['counts'].get(parent, 0) + 1
-        if successor:
-            chains[parent] = chains.get(parent, 0) + 1
     return None
 
 
@@ -426,9 +334,7 @@ def start_spawn(hook, kind, args):
         except Exception as e:
             print(f'burst guard: {e}', file=sys.stderr)
             full = None
-        return check_spawn(hook, kind, args.get('prompt'), args.get('description'), full,
-                           args.get('run_in_background'),  # absent is None: only a true value is refused
-                           args.get('model'))
+        return check_spawn(hook, kind, args.get('prompt'), args.get('description'), full)
 
 
 def send_back(kind, args):
