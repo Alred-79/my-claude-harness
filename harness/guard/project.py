@@ -158,8 +158,11 @@ def identity(root):
         return os.path.realpath(root)
     top, common = out.split('\n')
     top, common = os.path.realpath(top), os.path.realpath(os.path.join(root, common))
-    dot = os.path.join(top, '.git')  # a symlink to another repository's .git borrows it, as a gitdir file does
-    if os.path.isdir(dot) and not os.path.islink(dot) and os.path.realpath(dot) == common:
+    # A symlink to another repository's .git borrows it, as a gitdir file does. A symlink to a git folder kept outside
+    # every checkout, a name other than .git, is this folder's own: git names no other checkout of it as its main one.
+    dot = os.path.join(top, '.git')
+    if os.path.isdir(dot) and os.path.realpath(dot) == common and (
+            not os.path.islink(dot) or os.path.basename(common).casefold() != '.git'):
         return common
     listed = git(common, 'worktree', 'list', '--porcelain')[1]
     trees = {os.path.realpath(line[len('worktree '):]) for line in listed.split('\n') if line.startswith('worktree ')}
@@ -813,18 +816,31 @@ def tag(line):
     return m[1] if m and m[1] else 'none'
 
 
-def lines_in(text, name=''):
+HEADING = re.compile(r'(#{1,6})(?:[ \t]+(.*?))?(?:[ \t]+#+)?[ \t]*$')
+
+
+def heading_text(text):
+    """A heading as compared: casefolded, spaces collapsed."""
+    return ' '.join((text or '').split()).casefold()
+
+
+def lines_in(text, name='', paths=False):
     """[(the ## heading it is under, casefolded, the line, whether it is a list item or requirement)] for every line that
     is not blank, a heading, a check result or progress: items, paragraphs and table rows. A check result is only a
     `- R3: ...` line under a Check heading of a spec, and progress only a line of the --progress form in docs/STATE.md;
     any other line counts, whatever its heading. A wrapped line, indented or not, goes on the one before; a list marker
-    is dropped."""
-    found, section, open_ = [], '', False
+    is dropped. With paths, each tuple ends with its heading path: every ## to ###### heading it is under, outermost
+    first, as heading_text(); a # heading starts the path again."""
+    found, section, open_, path = [], '', False, []
     for line in JOIN.sub(' ', text or '').split('\n'):
         s = line.strip()
         if not s or line.startswith('#'):
             if line.startswith('## '):
                 section = line[3:].strip().casefold()
+            h = HEADING.match(line)
+            if h:
+                level = len(h[1])
+                path = [p for p in path if p[0] < level] + ([(level, heading_text(h[2]))] if level > 1 else [])
             open_ = False
             continue
         if (name.startswith('docs/specs/') and re.match(r'checks?\b', section) and CHECK_RESULT.match(s)
@@ -836,7 +852,7 @@ def lines_in(text, name=''):
             found[-1][1] += ' ' + s
             continue
         s = ITEM.sub('', line, count=1).strip() if item else s
-        found.append([section, s, item or bool(REQ.match(s))])
+        found.append([section, s, item or bool(REQ.match(s))] + ([tuple(p[1] for p in path)] if paths else []))
         open_ = not s.startswith('|')
     return [tuple(f) for f in found]
 
@@ -870,17 +886,21 @@ def parked(name, section):
     if name == 'docs/STATE.md':
         return bool(re.match(r'open\b', section))
     if name == 'docs/notes/later.md':
-        return not re.match(r'decisions?\b', section)
+        return heading_text(section) not in ('decision', 'decisions')
     return bool(re.match(r'later\b', section)) and (name == 'docs/PROJECT.md' or name.startswith('docs/notes/'))
 
 
-def decision_place(name, section):
-    """Whether a recorded line moved here stays a decision: under a ## Decision(s) heading, or anywhere in docs/notes/ or
-    docs/decisions/, but never in docs/HISTORY.md or docs/ideas/, the old layout that holds nothing current. A line moved
-    under any other heading, such as ## Reversed, is taken out."""
+def decision_place(name, path):
+    """Whether a recorded line moved here stays a decision: under headings that are each exactly Decision or Decisions
+    (path as lines_in(paths=True) gives it, such as ## Decisions, or ### Decisions under it), or anywhere in docs/notes/
+    or docs/decisions/, but never in docs/HISTORY.md or docs/ideas/, the old layout that holds nothing current. A line
+    moved under any other heading, such as ## Reversed, ## Decisions reversed, ### Storage under ## Decisions, or
+    ### Decisions under ## Reversed, is taken out."""
     if name == 'docs/HISTORY.md' or name.startswith('docs/ideas/'):
         return False
-    return bool(re.match(r'decisions?\b', section)) or name.startswith(('docs/notes/', 'docs/decisions/'))
+    if name.startswith(('docs/notes/', 'docs/decisions/')):
+        return True
+    return bool(path) and all(h in ('decision', 'decisions') for h in path)
 
 
 def other_notes(root, rec):
@@ -1032,9 +1052,11 @@ def recorded_changes(files, was, own='', record=False):
     the user changed may go), each recorded line new to the save that no item states, and a spec made Agreed that no
     item names."""
     old, new, agreed, live = {}, {}, {}, set()  # live: (file, line) of a recorded line not parked, in the old text or new
-    # With record (--record), a recorded line stays live only in a decision_place() or where it was: (file, heading,
-    # bare() text) of each old line in places. A /save list keeps the old rule, so a renamed Decisions heading passes there.
-    places = set()
+    # With record (--record), a recorded line stays live only in a decision_place() or where it was: (file, heading path,
+    # bare() text) of each old line in places, and then only while no old live copy of it left its place. So a copy
+    # outside the decision places, made now or by an earlier save, never carries a decision whose original was taken
+    # out. A /save list keeps the old rule, so a renamed Decisions heading passes there.
+    places, now_at, seen = set(), set(), []
     for name, f in files.items():
         spec = under(name, 'docs/specs/')
         agreed[name] = (spec and 'Agreed' in (spec_status(f['base']), spec_status(was[name])),
@@ -1042,14 +1064,17 @@ def recorded_changes(files, was, own='', record=False):
         for into, texts, status in ((old, (f['base'], was[name]), agreed[name][0]), (new, (f['new'],), agreed[name][1])):
             lines = into[name] = {}
             for text in texts:
-                for section, line, item in lines_in(text, name):
+                for section, line, item, path in lines_in(text, name, paths=True):
                     rec = recorded(line, section, status, name, item)
                     lines[line] = lines.get(line, False) or rec
-                    if into is old:
-                        places.add((name, section, bare(line)))
-                    if rec and not parked(name, section) and (
-                            into is old or not record or decision_place(name, section) or (name, section, bare(line)) in places):
-                        live.add((into is new, name, line))
+                    key = (name, path, bare(line))
+                    (places if into is old else now_at).add(key)
+                    if rec and not parked(name, section):
+                        seen.append((into is new, name, line, key))
+    left = {key[2] for is_new, _, _, key in seen if not is_new and key not in now_at}  # old live copies that moved
+    for is_new, name, line, key in seen:
+        if not is_new or not record or decision_place(name, key[1]) or key in places and key[2] not in left:
+            live.add((is_new, name, line))
     landed = {}  # bare() text: [recorded anywhere, its tags in each file, recorded somewhere not parked]
     for name, lines in new.items():
         for line, rec in lines.items():
@@ -1547,16 +1572,27 @@ def apply(rec, session=None, tidy=True):
             put(root, name, text)
         raise No(failed)
     where = f' ({git(root, "log", "-n1", "--format=%h", "--", *names)[1]})' if names else ''
-    close(rec, True, session)
-    stale = close_items(root, rec.get('closes'))
-    log_end(root, rec, f'Applied {time.strftime("%Y-%m-%d %H:%M")}{where}')
-    if tidy:  # a --record deletes nothing: the tidy is a /save's, on the user's yes
-        tidy_removed(root)
+    # Committed: from here a failure is named in the line, never raised, so nothing says the save was not done
+    after, stale = [], []
+    try:
+        close(rec, True, session)
+    except OSError as e:
+        after.append(f'the save record could not be closed: {e}')
+        with contextlib.suppress(OSError):  # marked done, so no later yes applies it again
+            keep({'id': rec['id'], 'made': rec['made'], 'session': session or rec['session'], 'sealed': rec['sealed'],
+                  'done': time.time()})
+    for step in (lambda: stale.extend(close_items(root, rec.get('closes')) or []),
+                 lambda: log_end(root, rec, f'Applied {time.strftime("%Y-%m-%d %H:%M")}{where}'),
+                 lambda: tidy and tidy_removed(root)):  # a --record deletes nothing: the tidy is a /save's, on the user's yes
+        try:
+            step()
+        except OSError as e:
+            after.append(str(e))
     shown = [n for n, _ in moved]
     return f'Saved: {rec["headline"]}{where}' + (f'. Moved aside: {", ".join(shown[:5])}' + (f' and {len(shown) - 5} more' if len(shown) > 5 else '')
                                                  if shown else '') + (f'. Not committed: {why}' if why else '') + \
         (f'. Queue item{"s" if len(stale) > 1 else ""} {", ".join(map(str, stale))} not closed: changed or gone since the '
-         'list was made' if stale else '')
+         'list was made' if stale else '') + (f'. After the commit this failed: {"; ".join(after)}' if after else '')
 
 
 def discard(start):

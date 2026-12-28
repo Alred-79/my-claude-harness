@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Save as conflict management: --record, the queue of what needs the user (--ask, --asks), invariant ADRs."""
 import json, os, subprocess, sys, unittest
+from unittest import mock
 
 from tests import ProjectCase, project, autosave, wrapup, TMP, HERE
 
@@ -196,6 +197,100 @@ class Record(ProjectCase):
         self.edit(at, 'docs/specs/db.md', f'# Db\n\nStatus: Draft\n\nWhy.\n\n## Decisions\n{line}\n')
         self.recorded_ok()
 
+    def test_a_decision_moved_under_a_heading_that_only_starts_with_decision_is_refused(self):  # r3 F1, (h)
+        line = '- Use SQLite for storage. Why: one user. (2026-12-01)'
+        out = lambda t: t.replace(line + '\n', '')
+        under = lambda h: lambda t: out(t) + f'\n{h}\n{line}\n'
+        for case, change in (
+                ('## Decisions reversed', under('## Decisions reversed')),
+                ('## Decision reversed', under('## Decision reversed')),
+                ('## Decisions dropped', under('## Decisions dropped')),
+                ('## Decisions (old)', under('## Decisions (old)')),
+                ('renamed ## Decisions superseded', lambda t: t.replace('## Decisions', '## Decisions superseded')),
+                ('### Reversed under ## Decisions', lambda t: t.replace(line + '\n', '').replace(
+                    '\n\n## Later', f'\n\n### Reversed\n{line}\n\n## Later')),
+                ('### Decisions under ## Reversed', lambda t: out(t) + f'\n## Reversed\n\n### Decisions\n{line}\n'),
+                ('# Archive between', lambda t: t.replace(line + '\n', '').replace(
+                    '\n\n## Later', f'\n\n# Archive\n{line}\n\n## Later'))):
+            with self.subTest(case):
+                at = self.draft('docs/PROJECT.md')
+                self.edit(at, 'docs/PROJECT.md', change)
+                self.refused('docs/PROJECT.md', 'Use SQLite for storage')
+                self.cli('--discard', self.root)
+        at = self.draft('docs/PROJECT.md', 'docs/notes/later.md')  # later.md holds decisions only under an exact heading
+        self.edit(at, 'docs/PROJECT.md', out)
+        self.edit(at, 'docs/notes/later.md', f'# Later\n\n## Decisions reversed\n{line}\n')
+        self.refused('docs/PROJECT.md', 'Use SQLite for storage')
+        self.cli('--discard', self.root)
+        at = self.draft('docs/PROJECT.md', 'docs/notes/later.md')
+        self.edit(at, 'docs/PROJECT.md', out)
+        self.edit(at, 'docs/notes/later.md', f'# Later\n\n## Decisions\n{line}\n')
+        self.recorded_ok()
+
+    def test_an_exact_decision_heading_in_any_case_or_spacing_still_records(self):  # r3 F1
+        line = '- Use SQLite for storage. Why: one user. (2026-12-01)'
+        for case, change in (
+                ('##   DECISIONS   ', lambda t: t.replace('## Decisions', '##   DECISIONS   ')),
+                ('## Decision', lambda t: t.replace(line + '\n', '') + f'\n## Decision\n{line}\n'),
+                ('## Decisions ##', lambda t: t.replace('## Decisions', '## Decisions ##')),
+                ('a tab after ##', lambda t: t.replace('## Decisions', '## \tDecisions')),
+                ('### Decisions under ## Decisions', lambda t: t.replace(line + '\n', '').replace(
+                    '\n\n## Later', f'\n\n### Decisions\n{line}\n\n## Later'))):
+            with self.subTest(case):
+                at = self.draft('docs/PROJECT.md', 'docs/STATE.md')
+                self.edit(at, 'docs/PROJECT.md', change)
+                self.edit(at, 'docs/STATE.md', lambda t: t + f'- step {len(case)}\n')
+                self.recorded_ok()
+                self.assertIn(line, self.read('docs/PROJECT.md'))
+                self.git('reset', '-q', '--hard', 'HEAD~1')
+
+    def test_a_decision_copied_out_then_removed_in_two_records_is_refused(self):  # r3 F2, (g)
+        line = '- Use SQLite for storage. Why: one user. (2026-12-01)'
+        self.put('docs/HISTORY.md', f'# History\n\n{project.MARKERS["docs/HISTORY.md"]}\n\n## 2026\n- old.\n')
+        self.commit('history')
+        start = self.git('rev-parse', 'HEAD').strip()
+        for case, copy in (
+                ('under ## Reversed', {'docs/PROJECT.md': lambda t: t + f'\n## Reversed\n{line}\n'}),
+                ('under ## Decisions reversed', {'docs/PROJECT.md': lambda t: t + f'\n## Decisions reversed\n{line}\n'}),
+                ('into STATE.md ## Now', {'docs/STATE.md': lambda t: t + f'{line}\n'}),
+                ('into a plan', {'docs/plans/x.md': f'# X\n\n## Dropped\n{line}\n'}),
+                ('into HISTORY.md', {'docs/HISTORY.md': lambda t: t + f'{line}\n'})):
+            with self.subTest(case):
+                self.git('reset', '-q', '--hard', start)
+                for rec in project.waiting(self.root):
+                    self.cli('--discard', self.root)
+                at = self.draft(*copy)
+                for name, change in copy.items():
+                    self.edit(at, name, change)
+                self.recorded_ok()  # the original stays in its place, so the copy is only a new line
+                at = self.draft('docs/PROJECT.md')
+                self.edit(at, 'docs/PROJECT.md', lambda t: t.replace(f'## Decisions\n{line}\n', '## Decisions\n'))
+                self.refused('docs/PROJECT.md', 'Use SQLite for storage')
+                self.cli('--discard', self.root)
+
+    def test_a_decision_with_an_old_copy_elsewhere_is_still_held(self):  # r3 F2, one save
+        line = '- Use SQLite for storage. Why: one user. (2026-12-01)'
+        self.put('docs/PROJECT.md', self.read('docs/PROJECT.md') + f'\n## Reversed\n{line}\n')
+        self.commit('a copy under Reversed')
+        at = self.draft('docs/PROJECT.md')
+        self.edit(at, 'docs/PROJECT.md', lambda t: t.replace(f'## Decisions\n{line}\n', '## Decisions\n'))
+        self.refused('docs/PROJECT.md', 'Use SQLite for storage')
+
+    def test_a_kept_decision_with_a_history_copy_and_a_kept_tagged_line_still_record(self):  # r3 F2
+        line = '- Use SQLite for storage. Why: one user. (2026-12-01)'
+        vision = '- For one user. (you, 2026-12-01)'
+        self.put('docs/HISTORY.md', f'# History\n\n{project.MARKERS["docs/HISTORY.md"]}\n\n## 2026\n- old.\n')
+        self.put('docs/PROJECT.md', self.read('docs/PROJECT.md').replace('## Decisions', f'## Vision\n{vision}\n\n## Decisions'))
+        self.commit('vision')
+        at = self.draft('docs/HISTORY.md', 'docs/STATE.md')
+        self.edit(at, 'docs/HISTORY.md', lambda t: t + f'{line}\n')
+        self.edit(at, 'docs/STATE.md', lambda t: t + '- task\n')
+        self.recorded_ok()
+        at = self.draft('docs/PROJECT.md')  # a line kept where it was, under a heading that is no decision place
+        self.edit(at, 'docs/PROJECT.md', lambda t: t.replace('## Vision\n', '## Vision\nPlain words.\n\n'))
+        self.recorded_ok()
+        self.assertIn(vision, self.read('docs/PROJECT.md'))
+
     def test_a_record_that_cannot_write_leaves_no_sealed_list(self):  # r2, the OSError path
         os.makedirs(os.path.join(self.root, 'docs/work'), exist_ok=True)
         at = self.draft('docs/STATE.md')
@@ -209,6 +304,35 @@ class Record(ProjectCase):
         self.assertEqual(code, 1, out)
         self.assertNotIn('- task', self.read('docs/STATE.md'))
         self.assertEqual(self.git('rev-parse', 'HEAD'), head)
+        rec, = project.waiting(self.root)
+        self.assertIsNone(rec['sealed'])
+
+    def test_a_failure_after_the_commit_says_recorded_and_names_it(self):  # r3 F4
+        def boom(*a, **k):
+            raise OSError('disk full')
+        for step in ('close', 'close_items', 'log_end'):
+            with self.subTest(step):
+                at = self.draft('docs/STATE.md')
+                self.edit(at, 'docs/STATE.md', lambda t: t + f'- task {step}\n')
+                head = self.git('rev-parse', 'HEAD')
+                with mock.patch.object(project, step, boom):
+                    code, lines = project.command(['--record', self.root, 'Record it'])
+                sha = self.git('log', '-n1', '--format=%h').strip()
+                self.assertNotEqual(self.git('rev-parse', 'HEAD'), head)
+                self.assertEqual(code, 0, lines)
+                self.assertTrue(lines[0].startswith(f'Recorded: Record it ({sha})'), lines)
+                self.assertIn('disk full', lines[0])
+                self.assertNotIn('Not done', '\n'.join(lines))
+                self.assertEqual(project.waiting(self.root), [])  # marked done, so nothing can apply it again
+        at = self.draft('docs/STATE.md')  # a failure before the commit is still Not done, with nothing written
+        self.edit(at, 'docs/STATE.md', lambda t: t + '- later task\n')
+        head = self.git('rev-parse', 'HEAD')
+        with mock.patch.object(project, 'commit', boom):
+            code, lines = project.command(['--record', self.root, 'Record it'])
+        self.assertEqual((code, lines), (1, ['Not done: disk full']))
+        self.assertEqual(self.git('rev-parse', 'HEAD'), head)
+        self.assertNotIn('- later task', self.read('docs/STATE.md'))
+        self.assertEqual(self.git('status', '--porcelain', 'docs'), '')
         rec, = project.waiting(self.root)
         self.assertIsNone(rec['sealed'])
 
@@ -447,6 +571,33 @@ class Record(ProjectCase):
         linked = os.path.abspath(os.path.join(TMP, f'rootlink-{os.getpid()}-{id(self)}'))
         os.symlink(self.root, linked)  # a link to the repository itself is the same project
         self.assertEqual(project.identity(linked), project.identity(self.root))
+
+    def test_a_repo_whose_own_git_is_a_symlink_is_one_project_with_its_worktrees(self):  # r3 F3
+        store = os.path.realpath(os.path.join(TMP, f'store-{os.getpid()}-{id(self)}.git'))
+        os.rename(os.path.join(self.root, '.git'), store)
+        os.symlink(store, os.path.join(self.root, '.git'))
+        tree = os.path.realpath(os.path.join(TMP, f'wt-{os.getpid()}-{id(self)}'))
+        self.git('worktree', 'add', '-q', tree)
+        self.assertEqual(project.identity(self.root), project.identity(tree))
+        for one, other in ((self.root, tree), (tree, self.root)):
+            with self.subTest(trusted=one):
+                os.remove(project.record_file())
+                project.trust(one)
+                self.assertTrue(project.trusted(other))
+        self.assertEqual(self.cli('--ask', tree, 'clash', 'Postgres against SQLite')[0], 0)
+        self.assertEqual(self.cli('--asks', self.root), self.cli('--asks', tree))
+        self.assertIn('Postgres against SQLite', self.cli('--asks', self.root)[1])
+        plain = os.path.realpath(os.path.join(TMP, f'plain-{os.getpid()}-{id(self)}'))
+        os.makedirs(plain)
+        self.git('init', '-q', cwd=plain)
+        project.trust(plain)
+        for n, name in enumerate(('.GIT', '.git')):  # a borrowed .git in any case is no project of its own repository
+            with self.subTest(name=name):
+                b = os.path.realpath(os.path.join(TMP, f'up{n}-{os.getpid()}-{id(self)}'))
+                os.makedirs(b)
+                os.symlink(os.path.join(plain, name), os.path.join(b, '.git'))
+                self.assertEqual(project.identity(b), b)  # the folder, a project of its own
+                self.assertFalse(project.trusted(b))
 
     def test_a_stale_close_id_closes_nothing_after_a_queue_reset(self):  # P2-6
         self.ask('clash', 'old one')
