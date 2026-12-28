@@ -7,14 +7,13 @@ Where the work stands; finished work is taken out.
 - specs/save-cleanup.md: R1-R5 checked (2026-12-21); R3 changing in the save shrink (2026-12-24 18:56)
 
 ## Now
-- Holistic build: built and reviewed 2026-12-28; push and live install are its last step.
+- Holistic build: built and reviewed 2026-12-28. The follow-up (record on chat end, hands off save lists, hook gaps) is committed locally and waits for the user's yes to push and install.
 - Trial week: real work from 2026-12-20, then cut what went unused.
 
 ## Next
 1. Holistic build: use it for a week and note any everyday command the safety hook stops.
 2. Count parallel launches after a week of real use.
 3. Trial week: restart open chats to load new hooks. See a SessionEnd release, a self-wake after reset and real Stop and SubagentStop payloads.
-4. Record on chat end: a SessionEnd hook starts one cheap worker that records clear decisions from that chat and queues unclear ones.
 
 ## Open
 - User: may PROJECT.md reverse its save line?
@@ -31,4 +30,3 @@ Where the work stands; finished work is taken out.
 - A usage hold's 5% reserve is gone after /unpause; fix only if it bites.
 - Small route.py and project.py fixes and the hook limits: [Known limits](HARNESS.md#known-limits).
 - Twelve older specs have an old Status: form, so a save that edits one is refused, as before this build; leaning give each a valid line when it is next touched.
-- /adr typed while a /save list waits fails and unseals the list; leaning draft it with --record.

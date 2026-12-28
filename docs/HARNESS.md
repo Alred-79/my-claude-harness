@@ -18,7 +18,7 @@ Everything is recorded in `<config>/harness/manifest.json`. On the first run, `s
 | `agents/` | 14 workers, the orchestrator. A file of yours with the same name is moved to the backup and put back on uninstall. |
 | `skills/` | The 20 skills in this repo (10 with eval cases in `evals/` folders, which are left out and have run once with no gain claimed, and `save`, `quick`, `think`, `heavy`, `agentview`, `pause`, `unpause`, `handsoff`, `handson` and `adr`), plus the 9 in `skills/third-party/`. |
 | `harness/` | Usage guard, routing and rules hooks (router, rules, project files), `rules/`, the `cq` job queue, `menus.py`, `bin/cheap-agent` (low-cost chat, about 3k tokens) with its `cheap-agent-prompt.md`, and a launchd plist for the queue (written, never loaded). |
-| `settings.json` | PreToolUse and PostToolUse hooks for the guard and router (the router sees every tool call, to limit the main chat's tools), a PreToolUse hook on Bash, Edit, Write, MultiEdit, NotebookEdit and MCP tools that runs the safety hook `guard/invariants.py` with `onFailure: block` (see Safety hook), SessionStart hooks that add the rules, the project files and a save list still waiting for your yes (`project.py --waiting`), PreCompact hooks that save and compact on `/compact yes`, and otherwise tell the summary that an unanswered list is not agreed, a SubagentStart hook that adds the worker rules, a SessionStart hook with `matcher: compact` that runs `route.py` so a subagent hears the level again after it compacts, a PreToolUse hook on every tool with a 90,000 s timeout that holds subagents while `/pause` is on (`guard/pause.py`), SubagentStart and SubagentStop hooks that let the router count running subagents, a Stop hook that asks for one wrap-up of what changed when a round of work ends with nothing still running (a relay while work runs, a lookup or a save on its own gets none, as does a helper that only returned a save list, and a save's turn ends on its own output) and gives the usage line for its State now, a status line showing model and usage (only if you have none), UserPromptSubmit, PostToolUse and Stop hooks that ask the main chat to save before a compaction, a UserPromptSubmit hook that answers `/agentview`, `/pause` and `/unpause`, records `/handsoff` and `/handson`, spots `/heavy`, `/quick` and the words "quick question", adds the quick skill's instructions when `/quick` does not start the prompt, and gives the main chat the usage line, PreToolUse (Edit, Write, MultiEdit, NotebookEdit, Bash), Stop, SubagentStop and SessionEnd hooks for the cross-chat edit lock, `autoCompactWindow: 433000`, `idleCompaction: false`, and `skillOverrides` that list every skill by name only except `brainstorming`, `save` and `grilling` (a setting you already made wins). Your other keys and hooks are kept. |
+| `settings.json` | PreToolUse and PostToolUse hooks for the guard and router (the router sees every tool call, to limit the main chat's tools), a PreToolUse hook on Bash, Monitor, PowerShell, Edit, Write, MultiEdit, NotebookEdit and MCP tools that runs the safety hook `guard/invariants.py` with `onFailure: block` (see Safety hook), SessionStart hooks that add the rules, the project files and a save list still waiting for your yes (`project.py --waiting`), SessionStart and SessionEnd hooks for `guard/chatend.py` (see Record on chat end), PreCompact hooks that save and compact on `/compact yes`, and otherwise tell the summary that an unanswered list is not agreed, a SubagentStart hook that adds the worker rules, a SessionStart hook with `matcher: compact` that runs `route.py` so a subagent hears the level again after it compacts, a PreToolUse hook on every tool with a 90,000 s timeout that holds subagents while `/pause` is on (`guard/pause.py`), SubagentStart and SubagentStop hooks that let the router count running subagents, a Stop hook that asks for one wrap-up of what changed when a round of work ends with nothing still running (a relay while work runs, a lookup or a save on its own gets none, as does a helper that only returned a save list, and a save's turn ends on its own output) and gives the usage line for its State now, a status line showing model and usage (only if you have none), UserPromptSubmit, PostToolUse and Stop hooks that ask the main chat to save before a compaction, a UserPromptSubmit hook that answers `/agentview`, `/pause` and `/unpause`, records `/handsoff` and `/handson`, spots `/heavy`, `/quick` and the words "quick question", adds the quick skill's instructions when `/quick` does not start the prompt, and gives the main chat the usage line, PreToolUse (Edit, Write, MultiEdit, NotebookEdit, Bash), Stop, SubagentStop and SessionEnd hooks for the cross-chat edit lock, `autoCompactWindow: 433000`, `idleCompaction: false`, and `skillOverrides` that list every skill by name only except `brainstorming`, `save` and `grilling` (a setting you already made wins). Your other keys and hooks are kept. |
 | `CLAUDE.md` | One marked block holding `harness/rules/shared.md`, the working style that sessions and workers both need, including the hands on and hands off levels. Text outside the block is untouched. |
 | Plugins | The plugins in `harness/plugins.json`, installed from their own marketplaces with `claude plugin install`. Failures are reported and skipped. A plugin an earlier run of this installer added that the list no longer names (such as superpowers) is uninstalled; one you installed yourself is left alone. A plugin marked `library` in `plugins.json` (frontend-design, differential-review, static-analysis) is installed switched off. `menus.py --library` copies its skills into `harness/skill-library/`, which Claude Code does not load, so its descriptions stay out of the main chat and a worker reads the copy by path. The same folder holds copies of the author's other local plugins (gsap-skills, taste-skill, the rest of Trail of Bits) and the claude.ai document skills (pdf, docx, xlsx, pptx, docs), when those exist on the machine. A pointer to a file that is missing is skipped. Turn the superpowers plugin off if it is on: its skills write specs to `docs/superpowers/`, where `save` does not look. The author's own install also keeps superpowers, mattpocock-skills, fp-check, understand-anything, sharp-edges and six claude-design-skillstack packs turned off (`enabledPlugins` false in `settings.json`), not uninstalled; the installer does not do that. |
 
@@ -107,7 +107,9 @@ A hands level the hook cannot read counts as hands on.
 - A form the hook cannot read, such as `$x push`, is asked about or refused like a guarded step. A call that makes the hook itself fail is refused.
 - The commit message is scanned for secrets too. A commit is refused when the same command writes to a path that still holds a `$`.
 
-A deploy also counts when any word of an `npm`, `npx`, `pnpm`, `pnpx`, `yarn`, `bun` or `bunx` command holds deploy, publish or release, wherever the word sits. So a harmless command is sometimes stopped, such as `npm test -- deploy.test.ts` or `npx semantic-release --dry-run`. A command whose first word after `npm`, `pnpm`, `yarn` or `bun` is an install verb (`install`, `i`, `add`, `ci`, `remove`, `uninstall`) is not stopped for these words, and neither is a plain `npm publish --dry-run`. A shell script or a file run by its path also counts when its name holds one of these words, such as `bash deploy.sh`. No file is ever read. Aliases set elsewhere do pass. The hook does not see every way to delete data or every other irreversible step.
+A deploy also counts when any word of an `npm`, `npx`, `pnpm`, `pnpx`, `yarn`, `bun` or `bunx` command holds deploy, publish or release, wherever the word sits. Two things are dropped from that search. One is the value after `--name`, `--mode`, `--env`, `--grep` or `--testNamePattern`. The other is a test file (`*.test.*` or `*.spec.*`). So `npm test -- deploy.test.ts` passes while `npm view release-it` is still stopped. A command whose first word after `npm`, `pnpm`, `yarn` or `bun` is an install verb (`install`, `i`, `add`, `ci`, `remove`, `uninstall`) is not stopped for these words, and neither is a plain `npm publish --dry-run`. A shell script run by its path counts when its name holds one of these words, such as `bash deploy.sh`. A Python or Node script counts only when it is named exactly deploy, publish or release. A `make`, `just` or `rake` target counts when it holds one of the words. `dropdb` and a `psql` command that drops a database or schema count too. No file is ever read. Aliases set elsewhere do pass. The hook does not see every way to delete data or every other irreversible step.
+
+Cloud commands are judged by their verb. An `aws` verb passes only when it reads or sets up this machine. `gcloud` and `az` also count a list of changing verbs, such as `add-iam-policy-binding`. An MCP tool is judged by the words of its name. One that starts with a read verb passes, and browser tools pass.
 
 Forced database and push commands count too, through a package runner or run directly. All the words of one row must be there, wherever they sit.
 
@@ -120,7 +122,7 @@ Forced database and push commands count too, through a package runner or run dir
 | `surge` | any command |
 | `wrangler` | `d1 execute --remote` |
 
-Options are not read, so `supabase db push --dry-run`, `npx prisma migrate dev --name reset` and `npm view surge` are stopped as well. The install verbs above are exempt here too. `prisma migrate dev` and a plain `prisma db push` or `drizzle-kit push` pass.
+Other options are not read, so `supabase db push --dry-run` and `npm view surge` are stopped as well. The value after `--name` is dropped, so `npx prisma migrate dev --name reset` passes. The install verbs above are exempt here too. `prisma migrate dev` and a plain `prisma db push` or `drizzle-kit push` pass.
 
 ### /quick and /think
 
@@ -220,7 +222,11 @@ A new chat is told how many items wait. A running chat is told in one line at 5 
 
 **Invariants.** You create one by typing `/adr`, which no model can call. It writes `docs/decisions/NNNN-<slug>.md` with `Invariant: yes`. Changing or removing it needs you at every level. `--record` refuses, the list shows it and the safety hook asks or refuses an edit of the file.
 
-**Compacting.** `/compact yes` runs no model: the PreCompact hook applies and commits the list you were just shown, then lets the compaction go ahead. It blocks the compaction and says why when no list is waiting, you typed anything after the list, the save fails, or anything but a plain "yes" follows. Plain `/compact`, and automatic compaction at about 400,000 tokens, leave the list waiting and unconfirmed, and you are asked again afterwards. Automatic compaction is never blocked. From 350,000 tokens `guard/autosave.py` adds a save reminder to every message you type until the chat compacts. Reports from workers get none. A turn that passes that size on its own is reminded once, at a tool call or at its end. The reminder asks the chat for a background record. Once a chat is compacted the reminders stop until it passes 350,000 again.
+**Compacting.** `/compact yes` runs no model: the PreCompact hook applies and commits the list you were just shown, then lets the compaction go ahead. It blocks the compaction and says why when no list is waiting, you typed anything after the list, the save fails, or anything but a plain "yes" follows. Plain `/compact`, and automatic compaction at about 400,000 tokens, leave the list waiting and unconfirmed, and you are asked again afterwards. Under hands off a waiting list or queue item is only named as waiting and work goes on. Automatic compaction is never blocked. From 350,000 tokens `guard/autosave.py` adds a save reminder to every message you type until the chat compacts. Reports from workers get none. A turn that passes that size on its own is reminded once, at a tool call or at its end. The reminder asks the chat for a background record. Once a chat is compacted the reminders stop until it passes 350,000 again. Under hands off a save reminder does not ask about a waiting list or queue item. It is only named as waiting and work goes on.
+
+**Record on chat end.** When a chat closes, `guard/chatend.py` makes one Haiku call that reads what is new. It records the clear decisions through `--record`, which commits them, and queues the rest for `/save`. It never runs for headless or subagent runs, or in a project that has no harness notes or is not trusted. It scans for secrets and drops matches. It records only when every significant word was in your message or in the offer you accepted. A message holding a paste or code fence is never recorded automatically. It skips the call when it cannot use the same provider as the chat.
+
+Tested live endings are `/exit`, Ctrl-D, Ctrl-C twice, `/clear`, a closed terminal and SIGKILL, which is picked up at the next chat start in any project. The VS Code panel is not tested. A closing chat measured about 1,070 to 2,000 tokens. Those were short chats. A long one makes up to 4 calls.
 
 **Several chats on one project.** Each chat has its own list, and a yes applies only that chat's. If the notes changed after a list was made, because another chat saved or you edited them, nothing is written: you are told, and the list is made again from the notes as they are now. Only progress lines may change meanwhile. A list nobody answered is shown when the next chat starts in the project, also from another worktree or after its own was removed. A new chat loads the latest notes, so there are no checkpoints to pick from; the `Saved:` line ends with the commit id.
 
@@ -292,11 +298,11 @@ It has no setting to turn it off. It is a safety net, not a sandbox. A push hidd
 - Variables aren't followed, so `$A $B` passes. A HOME or PWD reassigned in the same command is read as the real one.
 - Text given to a shell through `bash -c`, `env -S`, `watch`, `trap` or a here-string is read less strictly than `eval`. `bash -c "$CMD"` passes, while `eval "$CMD"` is asked about or refused.
 - A command name built from braces or a glob inside a compound command isn't read.
-- Script files aren't read. Only the words of package runner commands and the names of shell scripts and files run by path are matched, so a deploy inside a script with an ordinary name isn't seen. `make deploy`, `python3 deploy.py` and `node deploy.js` pass.
+- Script files aren't read. Only the words of package runner commands and the names of shell scripts and files run by path are matched, so a deploy inside a script with an ordinary name isn't seen. `uv run deploy.py`, `uv run python deploy.py` and `poetry run python deploy.py` pass.
 - A deploy script run by its path through `tmux`, `flock` or `script` and `bash` option clusters that turn the no-run flag on then off are not seen.
 - A deploy name split by quotes inside a command the hook can't read passes, such as `npm run dep"loy`.
 - Deploy tools not on its list pass. So do database migration and push commands outside the table above, and curl or wget posts.
-- Dropping a database directly passes, such as `dropdb shop` or `psql -c "DROP DATABASE shop"`.
+- SQL from a file, a pipe or a here-string into `psql` is not read.
 - A guarded command run inside a container passes, such as `docker compose exec web npx prisma migrate reset`.
 - `git config help.autocorrect` or an alias set in an earlier call, then a misspelled verb, passes.
 - `gh` aliases set with `gh alias set` are not read.
@@ -313,7 +319,33 @@ It has no setting to turn it off. It is a safety net, not a sandbox. A push hidd
 - A relative write after `cd` to a variable folder is placed in the wrong folder. A later `cd` and commit in the same command can miss it.
 - In-place `sed` or `perl` and `git --output` writes before a commit are missed by the secret scan.
 - A command name built from a variable has a shorter list of risky words, so `$X install`, `$X run` and `$X start` pass.
-- Other spellings of a forced flag or command pass, such as `prisma db push --accept-data-loss=true`, `drizzle-kit push:pg --force` and `npx @aws-amplify/cli push`.
+- Another spelling of a forced command passes, such as `drizzle-kit push:pg --force`.
+- A forced database tool under its longer package name passes, such as `npx @aws-amplify/cli push`.
+- A forced database tool run from a `python3 -c` or `node -e` line passes.
+- A forced database tool with bare words after a wrapper such as `tmux`, `screen`, `script` or `flock` passes. Quoted and `npx` forms are stopped.
+- A folder named like an install verb hides a deploy, as in `npm --prefix ci run deploy`.
+- `npm publish --dry-run false` passes.
+- PowerShell is read with Unix shell rules.
+- An MCP tool that starts with a read verb but changes something passes.
+- Browser clicks are not judged, even on a live site.
+- Unlisted `gcloud` and `az` verbs pass, such as `gcloud scheduler jobs run` and `az rest --method post`.
+- Some harmless commands are still refused, such as `npx eslint src/deploy.ts` and `npm view release-it`.
+- The lock hook does not match Monitor or PowerShell. The push hook matches only Bash, so a push through Monitor skips the email check.
+
+### chatend.py
+
+- A one line paste sent as the whole message looks like typing.
+- A clash or repeat worded very differently depends on the model noticing.
+- The check for an attended chat uses an undocumented Claude Code variable.
+- A chat opened before install and then killed is never picked up.
+- A job left waiting is retried only when some chat next starts or ends. It is dropped after 7 days.
+- Not tested live are a failed call, reboot, sleep, logout, `/resume`, chats with subagents and VS Code.
+
+### pause.py
+
+- `<<-`, `cat <<'EOF' > x.md`, `tee`, `mkdir ... &&` and two documents in one call are still refused.
+- A `.md` symlink to a flag file passes.
+- Documents naming `/heavy` are still refused.
 
 ### pushguard.py
 
