@@ -11,7 +11,7 @@ Saving settles conflicts. Clear decisions are recorded in the background, with n
 
 **The test: did the user choose it in this chat?** Silence, a question, a change of subject or "interesting" chooses nothing, and a yes covers only what it answered. Paraphrase, never quote. A save only records: a command still to run is no entry.
 
-- **Record** (job end, a save reminder, after a compaction): what the user settled, changed, dropped or parked, and why. `Draft to Agreed` only if they saw the requirements and no question is open. Pruning stale and non decision content, and finished work (its plan and `docs/work/<task>/` paths). Recording starts no build.
+- **Record** (job end, a save reminder, after a compaction): what the user settled, changed, dropped or parked, and why. `Draft to Agreed` only if they saw the requirements and each open question names what it blocks, how to check it and a default. Pruning stale and non decision content, and finished work (its plan and `docs/work/<task>/` paths). Recording starts no build.
 - **Ask** (kept by `project.py --ask` until `/save`): a clash across time or chats, a new choice reversing a recorded decision, every `assumed` choice from an orchestrator or hands off, a recorded decision about to be shrunk or removed. Each gets a recommendation.
 
 An orchestrator records its own work before it returns. If nothing is new and nothing waits, stop without a word.

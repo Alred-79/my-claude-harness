@@ -90,7 +90,7 @@ Where the work stands; finished work is taken out.
 - <question>; leaning <answer>.
 ```
 
-`docs/specs/<name>.md` says only what is true now. An Agreed spec has no open questions. A requirement keeps its number; a new one takes the next:
+`docs/specs/<name>.md` says only what is true now. An Agreed spec may keep open questions, each with the requirements it blocks, how to find out and what to do if no answer turns up. A requirement keeps its number; a new one takes the next:
 
 ```markdown
 # <feature>
@@ -106,10 +106,10 @@ Status: Draft
 - <a choice for this feature only>. Why: <why>. (<tag>, <date>)
 
 ## Open questions
-- <question>; leaning <answer>.
+- <question>. Blocks: R1. Check: <how the build finds out>. Default: <answer> (assumed, <date>)
 
 ## Check results
-- R1: passed <date>, <the test or review that showed it>
+- R1: passed <date>, <the test with R1 in its name, or the check where none can be automated>
 ```
 
 `Status: Agreed <date>` (YYYY-MM-DD) replaces Draft once the user has agreed. `<tag>` is `you`, `agreed` or `assumed`. On a line you add or change, write the tag exactly `(<tag>, YYYY-MM-DD)` or `(YYYY-MM-DD)`, lower case with nothing else in the brackets. Any other form is refused. `docs/notes/<area>.md` holds one area's decision lines.

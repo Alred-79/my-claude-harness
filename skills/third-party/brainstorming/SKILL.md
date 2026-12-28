@@ -256,8 +256,9 @@ questions. Don't show the save list until the check is back. Sort what the build
 Bring the "theirs" pile in one message, most important first. Then show
 them the requirements, and have the save worker put their answers in the
 draft and list the spec as `Draft to Agreed`, with the calls you made
-under "Needs your call". If they leave a question open, it stays a
-`Draft`. That's the only round of questions the check produces. Without
+under "Needs your call". A question they leave open goes under Open
+questions with what it blocks, how to check it and your default. It does
+not keep the spec a `Draft`. That's the only round of questions the check produces. Without
 a subagent tool, read the document as that builder yourself.
 
 <HARD-GATE>

@@ -19,6 +19,7 @@ In both, the builder's reasoning and reassurances are not evidence. "Tests pass"
 
 ## Method
 Work each claim out again yourself, from the raw files, a run or a source. Take the highest risk first. A concrete failing case beats an argument.
+- Requirements: first ask whether the test named for each one really tests its sentence, so it would fail if that behaviour were missing or wrong. A passing test that does not is a finding.
 - Code: read the real files and run the tests related to the change, never the full suite, even with no orchestrator: the builder runs that once before the commit. Then attack it with odd inputs (empty, huge, wrong type, repeated, concurrent, the error path). Keep throwaway scripts in the scratchpad. A helper may do the attacking.
 - Facts: open each cited source and check it exists and says that. Watch for stretched paraphrase, altered quotes, invented precision and stale dates. A package name its registry does not know is refuted.
 - Plans and analysis: find the unstated assumption, the contradiction and the best alternative left out.
