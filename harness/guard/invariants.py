@@ -27,12 +27,14 @@ writes to a path that still holds a $.
 Known limits. A command built only from variables passes. Text given to a shell through bash -c, env -S, watch, trap or a
 here-string is read less strictly than eval: a variable that starts it is not refused. A command name built from braces or
 a glob inside a compound command is not read. A HOME or PWD set again in the same command is read as the real one. Script
-files are not read: a package runner command is guarded when any word of it holds deploy, publish or release or when it
-holds all the words of a FORCED entry, and a shell script by its name alone, so a deploy inside a script with another
-name passes, as does make deploy. So do shell, git and gh aliases and git config set elsewhere, a deploy tool not listed
-here, database commands not in FORCED (dropdb, psql -c), a command run in a container (docker compose exec), curl and
-wget, git apply or an unpacked archive over an ADR, a commit message file (-F), a file a build writes before a commit in
-the same command, and a write to a path it cannot tell when nothing in the command looks like an ADR.
+files are not read: a package runner command is guarded when a word that can name what runs (naming_words) holds deploy,
+publish or release or when such words hold a whole FORCED entry, a make target by the same words, a shell script by its
+name and a Python or Node one only when it is named exactly deploy, publish or release. So a deploy inside a script with
+another name passes, and so does a verb right after a --flag that takes no value (npx nx run-many --target deploy too).
+MCP tools are judged by name: a server's tool that starts with a read verb and still changes something passes. So do
+shell, git and gh aliases and git config set elsewhere, a deploy tool not listed here, SQL from a file or a pipe, gcloud
+and az verbs not listed, a command run in a container (docker compose exec), curl and wget, git apply or
+an unpacked archive over an ADR, a commit message file (-F), a file a build writes before a commit in the same command, and a write to a path it cannot tell when nothing in the command looks like an ADR.
 
 Any error while reading a call exits 2 (unless the text holds no guarded word), and the hook is registered with onFailure
 block.
@@ -40,7 +42,8 @@ block.
 import fnmatch, glob, json, os, re, shlex, subprocess, sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-MATCHER = '^(Bash|Edit|Write|MultiEdit|NotebookEdit|mcp__.*)$'
+MATCHER = '^(Bash|Monitor|PowerShell|Edit|Write|MultiEdit|NotebookEdit|mcp__.*)$'
+COMMANDS = ('Bash', 'Monitor', 'PowerShell')   # tools whose command field a shell runs
 EDITS = ('Edit', 'Write', 'MultiEdit', 'NotebookEdit')
 GIT_TIMEOUT = 5
 MAX_DEPTH = 8
@@ -50,6 +53,7 @@ INTERPRETERS = re.compile(r'(?:python[\d.]*|pypy[\d.]*|node|nodejs|perl|ruby|php
 PIPE_INTO = re.compile(r'(?:^|[^|])\|&?\(*$|>\(+$')   # an operator that feeds the next command
 RUNNERS = {'npx', 'bunx', 'pnpx'}
 RUNNER_VERBS = {'dlx', 'exec', 'x'}
+RUN_WORDS = {*RUNNER_VERBS, 'run', 'run-script'}   # the script or tool is named after them
 RUNNER_VALUED = {'-p', '--package', '-w', '--workspace', '--prefix', '--cache', '--registry', '--userconfig', '-C', '--dir',
                  '--filter', '-F'}
 RUNNER_BIN = {'firebase-tools': 'firebase', 'netlify-cli': 'netlify', 'aws-cdk': 'cdk', '@railway/cli': 'railway',
@@ -132,8 +136,15 @@ CLOUD = {'vercel', 'netlify', 'fly', 'flyctl', 'firebase', 'wrangler', 'railway'
          'cdk', 'kubectl', 'helm', 'aws', 'gcloud', 'az', 'doctl', 'sam', 'serverless', 'sls', 'eb'}
 CLOUD_LOCAL = {'config', 'configure', 'auth', 'login', 'logout', 'help', 'version', 'components', 'completion',
                'extension', 'plugins', 'plugin', 'emulators', 'dev'}
-AWS_PREFIXES = ('create-', 'delete-', 'put-', 'run-', 'terminate-', 'update-', 'start-', 'stop-', 'modify-', 'attach-',
-                'detach-', 'register-', 'deregister-', 'deploy', 'publish')
+# An aws verb that only reads, or only sets up this machine. Any other surfaces.
+AWS_READ = re.compile(r'(?:batch-)?(?:get|describe|list|check)-|(?:head|lookup|search|query|scan|filter|tail|wait|validate|'
+                      r'estimate|simulate|preview|select|decode|download)(?:-|$)|(?:ls|presign|help|login|start-query|'
+                      r'stop-query|assume-role|update-kubeconfig)$')
+# Changing verbs of gcloud and az that MUTATING lacks, matched whole or before a hyphen (add-iam-policy-binding).
+CLOUD_MORE = {'submit', 'enable', 'disable', 'reset', 'resize', 'suspend', 'resume', 'restore', 'assign', 'deallocate',
+              'regenerate', 'renew', 'rotate', 'invoke', 'execute', 'call', 'failover', 'move', 'clone', 'cancel', 'grant',
+              'revoke', 'swap'}
+CLOUD_READ = re.compile(r'(?:list|describe|show|get|read|tail)(?:-|$)')
 VERCEL_LOCAL = {'dev', 'ls', 'list', 'logs', 'inspect', 'whoami', 'login', 'logout', 'link', 'pull', 'env', 'help',
                 'build', 'init', 'switch', 'teams', 'projects', 'project', 'domains', 'dns', 'certs', 'secrets', 'git',
                 'integration', 'bisect', 'telemetry'}
@@ -149,6 +160,10 @@ PUBLISH.update(DEPLOYERS)
 BARE_PUBLISHERS = {'gh-pages', 'semantic-release', 'np'}   # they publish with no verb
 # A word that says something ships. Only the word is matched: no script or file is read.
 SHIPS = re.compile(r'deploy|publish|release', re.I)
+SHIP_FILE = re.compile(r'(?:.*/)?(?:deploy|publish|release)\.\w+$', re.I | re.S)   # a script file with exactly that name
+FILE = re.compile(r'.*\.[a-z]\w{0,4}$', re.I | re.S)
+MAKES = {'make', 'gmake', 'just', 'rake'}
+DROPS = re.compile(r'\bdrop\s+(?:database|schema)\b', re.I)
 # Forced database and push commands: the tool and the words that together are guarded, wherever they sit.
 FORCED = [('prisma', 'migrate', 'deploy'), ('prisma', 'migrate', 'reset'), ('prisma', '--force-reset'),
           ('prisma', '--accept-data-loss'), ('drizzle-kit', 'push', '--force'), ('supabase', 'db', 'push'),
@@ -178,9 +193,17 @@ GIT_OUTWARD = {'push', 'send-email', 'send-pack', 'http-push', 'imap-send'}
 MCP_OUTWARD = {'send', 'post', 'publish', 'deploy', 'delete', 'remove', 'trash', 'share', 'unshare', 'comment', 'reply',
                'forward', 'merge', 'upload', 'invite', 'tweet', 'transfer', 'push', 'redeploy', 'rollback', 'promote',
                'destroy', 'purge', 'revoke', 'submit'}
-MCP_CREATE_OUTWARD = {'pull', 'issue', 'release', 'repository', 'repo', 'gist', 'deployment', 'webhook', 'message',
-                      'invite', 'event', 'events', 'page', 'pages'}
-MCP_SCHEDULED = {'message', 'messages', 'email', 'post', 'tweet', 'send'}   # with schedule: sent later
+# Servers that drive a local or throwaway browser: nothing they do is judged.
+MCP_BROWSERS = ('playwright', 'puppeteer', 'claude_preview', 'claude_browser', 'chrome_devtools')
+# Servers that act on this machine or on the user's private pages: only an MCP_OUTWARD word surfaces.
+MCP_PRIVATE = ('claude_docs', 'claude_in_chrome', 'computer_use', 'context7', 'codegraph', 'websearch', 'ccd_', 'claude_vscode',
+               'visualize', 'easel', 'mcp_registry', 'scheduled_tasks', 'filesystem', 'memory', 'thinking')
+# On any other server a tool surfaces unless its name says it reads.
+MCP_READ = {'get', 'list', 'search', 'read', 'query', 'view', 'describe', 'check', 'count', 'find', 'fetch', 'download',
+            'resolve', 'suggest', 'aggregate', 'filter', 'lookup', 'wait', 'guide', 'help', 'explain', 'explore', 'inspect',
+            'ask', 'screenshot', 'whoami', 'authenticate', 'authentication'}
+MCP_CHANGES = MCP_OUTWARD | MUTATING | {'write', 'mark', 'move', 'rename', 'save', 'insert', 'upsert', 'execute', 'enable',
+                                        'disable', 'cancel', 'archive', 'approve', 'respond', 'buy', 'purchase'}
 ARTIFACT_OUTWARD = {'delete', 'remove', 'trash', 'share', 'unshare', 'send', 'post', 'comment'}
 WRITERS_ALL = {'tee', 'rm', 'unlink', 'truncate', 'mv', 'shred'}
 WRITERS_LAST = {'cp', 'ln', 'install', 'rsync'}
@@ -646,16 +669,36 @@ def runner(rest, ctx, depth):
     return rest
 
 
+def naming_words(args):
+    """The words that can say what runs. The first plain word names the script or tool. After it, a value (--name x,
+    --name=x) and a file that is no deploy script (deploy.test.ts) are data."""
+    out, named, prev = [], False, ''
+    for a in args:
+        a = unmark(a)
+        if a == '--':
+            named = named or any(not w.startswith('-') and w not in RUN_WORDS for w in out)
+        elif a.startswith('-'):
+            out.append(a.split('=', 1)[0] if named else a)
+        elif not named:
+            out.append(a)
+            named = a not in RUN_WORDS and (prev == '--' or not prev.startswith('-'))
+        elif not (prev.startswith('--') and prev != '--' and '=' not in prev) and \
+                (SHIP_FILE.match(a) or not FILE.match(a)):
+            out.append(a)
+        prev = a
+    return out
+
+
 def ship_words(name, args, ctx):
-    """A package runner's command is guarded by any word that says it ships, wherever the word sits."""
-    word = next((a for a in args if SHIPS.search(a)), None)
+    """A package runner's command is guarded by any naming word that says it ships."""
+    word = next((a for a in naming_words(args) if SHIPS.search(a)), None)
     if word:
-        real(ctx, f'{name} {unmark(word)[:40]}')
+        real(ctx, f'{name} {word[:40]}')
     forced(args, ctx)
 
 
 def forced(words, ctx):
-    words = {re.sub(r'(?<=.)@[^/]*$', '', unmark(w)) for w in words}   # prisma@5 is prisma
+    words = {re.sub(r'(?<=.)@[^/]*$', '', w) for w in naming_words(words)}   # prisma@5 is prisma
     for entry in FORCED:
         if words.issuperset(entry):
             real(ctx, ' '.join(entry))
@@ -1002,6 +1045,8 @@ def simple(words, redirects, bodies, ctx, depth, piped=None, fed=False):
         return
     if INTERPRETERS.match(name):
         mode, code = interpreter_mode(name, args)
+        if mode == 'script' and SHIP_FILE.match(unmark(code)) and not {'--dry-run', '--help'} & set(args):
+            real(ctx, f'{name} {os.path.basename(unmark(code))}')
         if mode == 'inline':
             read_code(code, name, ctx)
         elif mode == 'stdin' and fed:
@@ -1057,7 +1102,7 @@ def simple(words, redirects, bodies, ctx, depth, piped=None, fed=False):
         return
     if is_parsed(name):   # what a verb slot holds must be plain to read
         slots = [w for w, sure in verb_words(gh_words(args) if name == 'gh' else args, 2, marked=True) if sure]
-        held = next((w for w in slots[:2 if name in ('gh', 'aws') else 1] if '$' in w), None)
+        held = next((w for w in slots[:2 if name in ('gh', 'aws') and slots[:1] != ['api'] else 1] if '$' in w), None)
         if held and name != 'git':
             opaque(ctx, f'{name} {held[:40]}, a verb built when it runs')
     if name in ('npm', 'pnpm', 'yarn', 'bun'):
@@ -1082,6 +1127,13 @@ def simple(words, redirects, bodies, ctx, depth, piped=None, fed=False):
         tool = plain[2 if plain[0] == 'workspace' else 0:][:1] if plain else []
         if tool and tool[0] in {*CLOUD, *RUNNER_BIN, *DEPLOYERS, *BARE_PUBLISHERS}:
             return simple(runner(args[args.index(tool[0]):], ctx, depth), [], bodies, ctx, depth + 1)
+    if name in MAKES and not {'-n', '--dry-run'} & set(args):
+        target = next((a for a, before in zip(args, ['', *args]) if SHIPS.search(a) and '=' not in a and
+                       not a.startswith('-') and before not in ('-C', '-f', '-I', '--directory', '--file')), None)
+        if target:
+            real(ctx, f'{name} {unmark(target)[:40]}')
+    if name == 'dropdb' or (name == 'psql' and any(DROPS.search(unmark(a)) for a in args)):
+        real(ctx, 'dropping a database or schema')
     if any(name == entry[0] for entry in FORCED):
         forced([name, *args], ctx)
     if name == 'git':
@@ -1539,18 +1591,30 @@ def cloud(name, args, ctx):
         elif words[0].lower() in VERCEL_GROUPS and len(words) > 1 and words[1].lower() not in VERCEL_READ:
             real(ctx, f'vercel {words[0]} {words[1]}')
         return
+    if name == 'aws':   # aws <service> <verb>
+        sure = [w.lower() for w, ok in verb_words([a for a in args if not a.startswith('--no-') and a != '--debug'], 2,
+                                                  marked=True) if ok]
+        if len(sure) > 1 and sure[0] not in {*CLOUD_LOCAL, 'sso'} and not AWS_READ.match(sure[1]) and \
+                not {'--dry-run', '--dryrun'} & set(args):
+            real(ctx, f'aws {sure[0]} {sure[1]}')
+        return
     marked = verb_words(args, 4, marked=True)
     words = [w for w, _ in marked]
-    outward = lambda w: any(part in MUTATING or (part == 'run' and name in ('kubectl', 'fly', 'flyctl')) or
-                            (name == 'aws' and part.startswith(AWS_PREFIXES)) for part in w.lower().split(':'))
+    if name == 'az' and words[:2] == ['account', 'set']:   # picks the subscription on this machine
+        return
+    outward = lambda w: any(part in MUTATING or (part == 'run' and name in ('kubectl', 'fly', 'flyctl'))
+                            for part in w.lower().split(':'))
     if name == 'firebase' and words[:1] and words[0].startswith('emulators:'):
         return
     first = next((k for k, (w, sure) in enumerate(marked) if sure), None)
     if first is not None and (words[first].lower() in CLOUD_LOCAL or (name == 'helm' and words[first] == 'repo')) \
             and not any(outward(w) for w in words[:first]):
         return   # a local group, with no outward verb among the option values before it
-    for k, w in enumerate(words):
-        if outward(w):
+    for k, (w, sure) in enumerate(marked):
+        more = sure and name in ('gcloud', 'az')
+        if more and CLOUD_READ.match(w):
+            return   # what follows is a resource's name
+        if outward(w) or (more and w.split('-')[0] in MUTATING | CLOUD_MORE):
             real(ctx, f'{name} {" ".join(words[:k + 1])}')
             return
 
@@ -1637,13 +1701,23 @@ def gh_api(args, ctx):
 
 
 def mcp(tool):
+    """Whether an MCP tool is outward, by the words of its server's and its own name."""
+    split = lambda text: re.findall(r'[a-z0-9]+', re.sub(r'([a-z0-9])([A-Z])', r'\1_\2', text).lower())
     parts = tool.split('__')
-    server, name = (parts[1], '__'.join(parts[2:])) if len(parts) > 2 else ('', tool)
-    words = set(re.split(r'[^a-z0-9]+', re.sub(r'([a-z0-9])([A-Z])', r'\1_\2', name).lower()))
-    if 'artifact' in server.lower():
-        return bool(words & ARTIFACT_OUTWARD)
-    return bool(words & MCP_OUTWARD) or ('create' in words and bool(words & MCP_CREATE_OUTWARD)) or \
-        ('schedule' in words and bool(words & MCP_SCHEDULED))
+    server, words = (parts[1], split('__'.join(parts[2:]))) if len(parts) > 2 else ('', split(tool))
+    place = '_'.join(split(server))
+    if 'artifact' in place:
+        return bool(ARTIFACT_OUTWARD & set(words))
+    if any(s in place for s in MCP_BROWSERS):
+        return False
+    if MCP_OUTWARD.isdisjoint(words) and ('draft' in words or any(s in place for s in MCP_PRIVATE)):
+        return False
+    if any(s in place for s in MCP_PRIVATE):
+        return True
+    while words and words[0] in split(server):   # notion-get-comments, slack_list_channels
+        words = words[1:]
+    # the verb comes first (get_deployment), or last with no changing word (feature-flag-get-all)
+    return not (words[:1] and words[0] in MCP_READ or (MCP_READ & set(words) and MCP_CHANGES.isdisjoint(words)))
 
 
 def invariant_adr(full):
@@ -1844,8 +1918,8 @@ def analyse(hook):
     cwd = hook.get('cwd') or os.getcwd()
     if not isinstance(cwd, str):
         raise Unreadable('cwd is not a string')
-    ctx = Ctx(cwd, str(args.get('command') if tool == 'Bash' else args))
-    if tool == 'Bash':
+    ctx = Ctx(cwd, str(args.get('command') if tool in COMMANDS else args))
+    if tool in COMMANDS:
         command = args.get('command')
         if command is None:
             return ctx

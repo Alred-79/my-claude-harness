@@ -36,7 +36,8 @@ OLD_WINDOW = 400000  # what versions set that did not record it in the manifest
 # /quick (or the words "quick question"), /think, /heavy, /agentview, /pause, /unpause, /handsoff and /handson are only ever typed by the user, so they need no card. grilling interviews the user (the
 # installed loop-me runs it), so no worker gets it either.
 MAIN_SKILLS = {'save', 'brainstorming', 'grilling'}
-GUARD_FILES = ['guard.py', 'burst.py', 'route.py', 'context.py', 'project.py', 'wrapup.py', 'autosave.py', 'usage.py', 'statusline.py', 'lock.py', 'pushguard.py', 'agentview.py', 'handoff.py', 'pause.py', 'handslevel.py', 'invariants.py', 'cq', 'tests.py']
+GUARD_FILES = ['guard.py', 'burst.py', 'route.py', 'context.py', 'project.py', 'wrapup.py', 'autosave.py', 'usage.py', 'statusline.py', 'lock.py', 'pushguard.py', 'agentview.py', 'handoff.py', 'pause.py', 'handslevel.py', 'invariants.py', 'cq',
+               'tests.py', 'test_invariants.py', 'test_record.py']  # tests.py loads the other two
 RULE_FILES = ['shared.md', 'main.md', 'routing.md', 'subagent.md']
 # Left by earlier versions: one rules file, the main rules' old name, the orchestrator launcher,
 # the skill cards as one file.
@@ -231,7 +232,7 @@ class Install:
                                {'matcher': 'Edit|Write|MultiEdit|NotebookEdit|Bash', 'hooks': [lock]},
                                {'matcher': 'Bash', 'hooks': [push]},
                                # sweeping git, secrets in a commit, always surface effects; fails closed
-                               {'matcher': '^(Bash|Edit|Write|MultiEdit|NotebookEdit|mcp__.*)$',
+                               {'matcher': '^(Bash|Monitor|PowerShell|Edit|Write|MultiEdit|NotebookEdit|mcp__.*)$',
                                 'hooks': [{'type': 'command', 'command': self.hook_cmd('invariants.py'), 'timeout': 15,
                                            'onFailure': 'block'}]},
                                {'matcher': '*', 'hooks': [hold]}],
