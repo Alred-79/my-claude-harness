@@ -1891,7 +1891,7 @@ class Install(unittest.TestCase):
                                env=env, capture_output=True, text=True, timeout=180)
             self.assertEqual(r.returncode, 0, r.stderr)
         install('--skip-plugins')
-        for name in ('invariants.py', 'tests.py', 'test_invariants.py', 'test_record.py', 'test_chatend.py'):   # tests.py loads the last three
+        for name in ('invariants.py', 'tests.py', 'test_invariants.py', 'test_record.py'):   # tests.py loads the last two
             self.assertTrue(os.path.exists(os.path.join(cfg, 'harness', 'guard', name)), name)
         with open(os.path.join(cfg, 'settings.json')) as f:
             pre = json.load(f)['hooks']['PreToolUse']

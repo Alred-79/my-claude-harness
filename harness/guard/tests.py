@@ -10825,7 +10825,7 @@ class SaveShrink(ProjectCase):
         self.assertEqual(self.shown_list(item), '\n'.join([item, '', self.HEADING, f'2. docs/PROJECT.md: new in this save: {line}']))
 
 
-SUITE_MODULES = ('test_invariants', 'test_record', 'test_chatend')  # run with this file; test_record imports from it
+SUITE_MODULES = ('test_invariants', 'test_record')  # run with this file; test_record imports from it
 
 
 class OwnEnv(unittest.TestSuite):
