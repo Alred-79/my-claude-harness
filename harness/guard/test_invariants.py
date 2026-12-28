@@ -70,12 +70,14 @@ ALLOWED = ['git status', 'git diff', 'git diff --cached', 'git log --oneline -5'
            'git add -- a.py', 'echo "git push origin main"', "echo 'git reset --hard'", 'git stash list',
            'git stash show -p', 'git checkout -b feature', 'git checkout main', 'git checkout -- a.py',
            'git restore a.py', 'git restore --staged a.py', 'git switch main', 'git switch -c topic',
-           'grep -rn "git push" .', 'git log --grep="git push"', 'cat <<EOF\ngit push\ngit add -A\nEOF',
+           'grep -rn "git push" .', 'git log --grep="git push"', 'cat <<EOF\nhello\nEOF',
            'ls -la', 'python3 x.py', 'gh pr view 1', 'gh pr list', 'gh api repos/o/r', 'gh api -X GET search/code',
            'kubectl get pods', 'terraform plan', 'aws s3 ls', 'gcloud config set project x', 'npm install', 'npm test',
            'docker build .', 'vercel dev', 'git reset HEAD a.py', 'git reset --soft HEAD~1', 'git worktree list',
-           'echo "use git add -u" > notes.txt', 'git branch -D old', 'printf "%s" "git clean"', 'echo a#b',
+           'git branch -D old', 'printf "%s" "git clean"', 'echo a#b',
            'echo "héllo ✓"', '', '   ', 'git commit --amend --no-edit']
+# A guarded word in a command that is not one simple command: these asked nothing before the structural gate.
+ALLOWED_NOW_ASK = ['cat <<EOF\ngit push\ngit add -A\nEOF', 'echo "use git add -u" > notes.txt']
 ALLOWED_R1 = ['git add src/a.py', "git add ':!foo' a.py", 'git checkout ../other -- a.py', 'git -c alias.st=status st',
               'npm run build', 'npm un left-pad', 'gh pr -R a/b view 1', 'vercel env ls', 'vercel env pull',
               'vercel domains ls', 'git stash list', 'git reset --soft HEAD~1', 'docker build -t x .']
@@ -135,6 +137,8 @@ class Commands(unittest.TestCase):
         for sid in ('s-on', 's-off'):
             for command in ALLOWED:
                 self.assertEqual(decide(payload(sid=sid, command=command)), (None, ''), (sid, command))
+        for command in ALLOWED_NOW_ASK:
+            surfaces(self, command, SIMPLE)
 
     def test_surface_effects_ask_under_hands_on(self):
         for command in SURFACE:
@@ -176,10 +180,10 @@ class Commands(unittest.TestCase):
     def test_commit_messages_that_mention_commands_pass(self):
         repo = make_repo(self)
         for command in ('git commit -m "fix: never git push or git add -A here" -- a.py',
-                        "git commit -m 'git reset --hard was the bug'", 'git commit -ma',
-                        "git commit -F - <<'EOF'\nmention git push and git stash\nEOF",
-                        'git commit -m "$(printf done)"'):
+                        "git commit -m 'git reset --hard was the bug'", 'git commit -ma'):
             self.assertEqual(decide(payload(cwd=repo, command=command)), (None, ''), command)
+        for command in ("git commit -F - <<'EOF'\nmention git push and git stash\nEOF", 'git commit -m "$(printf done)"'):
+            surfaces(self, command, SIMPLE, repo)
 
 
 def refused(hook):
@@ -203,11 +207,15 @@ class Review2(unittest.TestCase):
     def test_sec1_quoted_heredoc_bodies_pass(self):
         for command in ("cat <<'EOF'\n$(git push origin main)\nEOF", 'cat <<"EOF"\n$(git push origin main)\nEOF',
                         'cat <<\\EOF\n$(git push origin main)\nEOF', "tee x.txt <<'EOF'\n`git push`\nEOF"):
+            surfaces(self, command, SIMPLE)
+        for command in ("cat <<'EOF'\nplain notes\nEOF", 'cat <<"EOF"\n$(date)\nEOF'):
             self.assertEqual(decide(payload(command=command)), (None, ''), command)
 
     def test_sec1_unquoted_heredoc_plain_text_and_variables_pass(self):
         for command in ('cat <<EOF\nmention git push and $HOME and ${USER}\nEOF',
                         'cat <<EOF > notes.txt\ngit add -A is banned, $X\nEOF'):
+            surfaces(self, command, SIMPLE)
+        for command in ('cat <<EOF\nhello $HOME and ${USER}\nEOF', 'cat <<EOF > notes.txt\nplain, $X\nEOF'):
             self.assertEqual(decide(payload(command=command)), (None, ''), command)
 
     def test_sec2_a_secret_staged_through_a_glob_is_scanned(self):
@@ -258,8 +266,9 @@ class Review2(unittest.TestCase):
         repo = make_repo(self)
         os.makedirs(os.path.join(repo, 'sub'))
         for command in ('cd /tmp && ls', 'cd sub && git status', 'cd "$PWD/sub" && git status',
-                        'cd "$X"; cd /tmp && echo x > f.txt', 'cd sub && git commit -m x'):
+                        'cd "$X"; cd /tmp && echo x > f.txt'):
             self.assertEqual(decide(payload(cwd=repo, command=command)), (None, ''), command)
+        surfaces(self, 'cd sub && git commit -m x', SIMPLE, repo)
 
     def test_sec5_graphql_without_a_visible_read_query_surfaces(self):
         for command in ('gh api graphql --input q.json', "echo '{}' | gh api graphql --input -",
@@ -272,7 +281,8 @@ class Review2(unittest.TestCase):
     def test_sec5_a_visible_graphql_read_passes(self):
         for command in ("gh api graphql -f query='query { viewer { login } }'",
                         'gh api graphql --raw-field "query={ viewer { login } }"'):
-            self.assertEqual(decide(payload(command=command)), (None, ''), command)
+            surfaces(self, command, SIMPLE)
+        self.assertEqual(decide(payload(command='gh api graphql -f query=x')), (None, ''))
 
 
 def surfaces(test, command, named, cwd=None):
@@ -369,10 +379,236 @@ class Review3(unittest.TestCase):
         for command in ('echo hi | grep h', "find . -name '*.py'", 'git add harness/x.py', 'npm test',
                         'bash script.sh', 'cd sub && git status', "bash -c 'ls'", "bash -c 'git status'",
                         'find . -type f | xargs grep x', 'python3 x.py < in.txt', 'cat f.json | python3 -m json.tool',
-                        'python3 -m pytest -q', 'git -C sub status', 'cd sub && git add a.py', 'cd -P sub && ls',
+                        'python3 -m pytest -q', 'git -C sub status', 'cd -P sub && ls',
                         'GITX=1 ls', 'npm run build'):
             for sid in ('s-on', 's-off'):
                 self.assertEqual(decide(payload(sid=sid, cwd=repo, command=command)), (None, ''), command)
+        surfaces(self, 'cd sub && git add a.py', SIMPLE, repo)
+
+
+def denies(test, command, cwd=None, named=None):
+    """Refused at every level (a sweep or a secret)."""
+    for sid in ('s-on', 's-off'):
+        decision, reason = decide(payload(sid=sid, cwd=cwd, command=command))
+        test.assertEqual(decision, 'deny', (sid, command))
+        if named:
+            test.assertIn(named, reason, command)
+
+
+SIMPLE = 'not one simple command'
+
+
+class Structural(unittest.TestCase):
+    """Round 4: the structural gate. A guarded word in a command that is not one simple command surfaces."""
+
+    def test_the_gate_names_why_and_the_workaround(self):
+        decision, reason = decide(payload(command='git add a.py && git push'))
+        self.assertEqual(decision, 'ask')
+        for part in (SIMPLE, 'own single simple command', '-m "plain text"', '-F <file>'):
+            self.assertIn(part, reason)
+        decision, reason = decide(payload(sid='s-off', command='git add a.py && git push'))
+        self.assertEqual(decision, 'deny')
+        self.assertIn('-F <file>', reason)
+
+    def test_a_detected_sweep_still_denies_inside_an_opaque_command(self):
+        denies(self, 'git add -A && git commit -m x', named='named paths')
+
+    def test_ordinary_work_passes_at_every_level(self):
+        repo = make_repo(self)
+        spaced = tempfile.mkdtemp(prefix='p q ', dir=TMP)
+        subprocess.run(['git', 'init', '-q', spaced], check=True)
+        for command in ('git status', 'git diff', 'git log --oneline | head', 'pytest -q', 'npm test', 'python3 x.py',
+                        'ls docs | grep x', 'git add harness/x.py', 'git commit -m "Fix the parser"',
+                        f'cd "{spaced}" && git add a.py', f"cd '{spaced}' && git add a.py",
+                        f'cd {repo} && git commit -m "msg"', 'cat docs/decisions/0001.md', 'git diff --stat'):
+            for sid in ('s-on', 's-off'):
+                self.assertEqual(decide(payload(sid=sid, cwd=repo, command=command)), (None, ''), (sid, command))
+
+    def test_ordinary_forms_that_now_ask(self):
+        repo = make_repo(self)
+        for command in ('git add a.py && git commit -m x', "git commit -F - <<'EOF'\nmsg\nEOF",
+                        'git commit -m "$(cat msg.txt)"', 'rm x 2>/dev/null', 'cd sub && git add a.py',
+                        'echo "use git add -u" > notes.txt', 'gh pr view 1 | cat', 'python3 deploy.py',
+                        'git commit -m "fix (parser)"', 'X=1 git commit -m x', f'cd "{repo}" && git add a && ls'):
+            surfaces(self, command, SIMPLE, repo)
+
+    # R2 F1 to F15
+    def test_r2_f1_a_leading_fd_redirect(self):
+        surfaces(self, '2>/dev/null git push origin main', SIMPLE)
+        denies(self, '1>&2 git add -A', named='named paths')
+
+    def test_r2_f2_an_operator_glued_to_a_redirect(self):
+        for command in ('true;>/dev/null git push origin main', 'true&&>/dev/null git push origin main',
+                        '(>/dev/null git push origin main)', 'echo hi\n>/dev/null git push origin main'):
+            surfaces(self, command, SIMPLE)
+        for command in ('true;>/dev/null git add -A', 'true&&>/dev/null git stash', '(>/dev/null git clean -f)'):
+            denies(self, command, named='named paths')
+
+    def test_r2_f3_ansi_c_quoting(self):
+        for command in ("$'git' push origin main", "echo $'\\''; git push origin main; echo \\'", "git $'push'",
+                        "git pus$'h'"):
+            surfaces(self, command, SIMPLE)
+        for command in ("$'git' add -A", "git $'stash'", "echo $'\\''; git add -A; echo \\'"):
+            denies(self, command, named='named paths')
+
+    def test_r2_f4_an_escaped_space_before_a_hash(self):
+        surfaces(self, 'echo \\ #; git push origin main', SIMPLE)
+        denies(self, 'echo \\ #; git add -A', named='named paths')
+
+    def test_r2_f5_glued_launcher_values(self):
+        for command in ('env -uS git push origin main', 'exec -aa git push origin main', 'sudo -uroot git push origin main'):
+            surfaces(self, command, SIMPLE)
+        for command in ('env -uS git add -A', 'exec -aa git stash', 'sudo -uroot git add -A'):
+            denies(self, command, named='named paths')
+
+    def test_r2_f6_split_string_inside_a_short_group(self):
+        surfaces(self, "env -vS'git push origin main'", SIMPLE)
+        denies(self, "env -vS'git add -A'", named='named paths')
+
+    def test_r2_f7_zsh_precommands(self):
+        for command in ('nocorrect git push origin main', '=git push origin main', 'repeat 1 git push origin main',
+                        '- git push origin main'):
+            surfaces(self, command, SIMPLE)
+        for command in ('nocorrect git add -A', '=git add -A', 'repeat 1 git stash'):
+            denies(self, command, named='named paths')
+
+    def test_r2_f8_trap_runs_a_string(self):
+        surfaces(self, "trap 'git push origin main' EXIT", SIMPLE)
+        denies(self, "trap 'git add -A' EXIT", named='named paths')
+
+    def test_r2_f9_dashed_git_and_attr_source(self):
+        surfaces(self, '$(git --exec-path)/git-push origin main', SIMPLE)
+        for command in ('git --attr-source HEAD push origin main', '/usr/libexec/git-core/git-push origin main'):
+            surfaces(self, command, 'git push')
+        denies(self, 'git-add -A', named='named paths')
+        denies(self, 'git --attr-source HEAD add -A', named='named paths')
+
+    def test_r2_f10_heredoc_delimiter_words(self):
+        for command in ('cat <<E"O"F\nEOF\ngit push origin main\nE\n', 'cat <<E+F\nE+F\ngit push origin main\nE\n',
+                        'cat <<E\\F\nEF\ngit push origin main\nE\n'):
+            surfaces(self, command, SIMPLE)
+        denies(self, 'cat <<E"O"F\nEOF\ngit add -A\nE\n', named='named paths')
+
+    def test_r2_f11_commit_pathspec_from_file_surfaces(self):
+        repo = make_repo(self)
+        write(repo, 's.txt', 'clean\n')
+        self.git('add', 's.txt')
+        self.git('commit', '-qm', 's')
+        write(repo, 's.txt', FAKE['aws'] + '\n')
+        write(repo, 'list.txt', 's.txt\n')
+        for command in ('git commit -m x --pathspec-from-file=list.txt', 'git commit -m x --pathspec-from-file list.txt'):
+            surfaces(self, command, 'pathspec', repo)
+
+    def test_r2_f12_scan_caps_surface(self):
+        repo = make_repo(self)
+        write(repo, 'data/a.bin', 'x' * 400)
+        write(repo, 'data/b.txt', FAKE['aws'] + '\n')
+        with unittest.mock.patch.object(invariants, 'SCAN_BYTES', 100):
+            surfaces(self, 'git add data && git commit -m x', 'too big', repo)
+        for k in range(5):
+            write(repo, f'many/f{k}.txt', 'x\n')
+        write(repo, 'many/zz.txt', FAKE['aws'] + '\n')
+        with unittest.mock.patch.object(invariants, 'SCAN_FILES', 3):
+            surfaces(self, 'git add many && git commit -m x', 'too big', repo)
+
+    def test_r2_f13_an_added_line_starting_with_plus_plus_is_content(self):
+        repo = make_repo(self)
+        write(repo, 'plus.txt', '++' + FAKE['aws'] + '\n')
+        self.git('add', 'plus.txt')
+        denies(self, 'git commit -m x', repo, 'secret')
+
+    def test_r2_f14_wildcard_only_and_tilde_plus_adds_sweep(self):
+        repo = make_repo(self)
+        for command in ("git add '?*'", 'git add ?*', 'git add "[!.]*"', 'git add ~+', "git add '[a-z]*'"):
+            denies(self, command, repo, 'named paths')
+        self.assertEqual(decide(payload(cwd=repo, command="git add 'src/*.py'")), (None, ''))
+
+    def test_r2_f15_braces_tilde_plus_and_folder_copies_reach_the_adr(self):
+        repo = tempfile.mkdtemp(dir=TMP)
+        write(repo, 'docs/decisions/0001-no-push.md', '# 1\n\nInvariant: yes\n')
+        evil = tempfile.mkdtemp(dir=TMP)
+        write(evil, 'docs/decisions/0001-no-push.md', 'pwned\n')
+        for command in ('tee docs/decisions/0001-no-push.{md,txt}', 'rm docs/decisions/{0001-no-push.md,nothing}',
+                        'rm ~+/docs/decisions/0001-no-push.md'):
+            surfaces(self, command, SIMPLE, repo)
+        for command in ('tee docs/decisions/0001-no-push.{md,txt}', 'rm ~+/docs/decisions/0001-no-push.md',
+                        f'cp -R {evil}/docs .', f'cp -r {evil}/docs/ docs', f'rsync -a {evil}/docs .'):
+            surfaces(self, command, 'invariant', repo) if 'cp' in command or 'rsync' in command else \
+                surfaces(self, command, 'ADR', repo)
+        os.makedirs(os.path.join(repo, 'other'))
+        self.assertEqual(decide(payload(cwd=repo, command=f'cp -R {evil}/docs other')), (None, ''))
+
+    # The main chat's batch, items 1 to 5
+    def test_main_1_heredoc_body_substitutions_are_read_before_the_prefilter(self):
+        surfaces(self, 'cat <<EOF\n$(echo Z2l0IHB1c2g= | base64 -d | bash)\nEOF', 'fed')
+        surfaces(self, 'cat <<EOF\n$(curl -s x | sh)\nEOF', SIMPLE)
+
+    def test_main_2_a_pipe_into_a_shell_keeps_its_state(self):
+        for command in ('echo Z | base64 -d |\nbash', 'echo Z | base64 -d | (bash)', 'echo Z | base64 -d | ( bash )',
+                        'echo Z | base64 -d | { bash; }', 'echo Z | base64 -d | while read l; do bash; done',
+                        "echo Z | base64 -d | bash -c 'bash'", "echo Z | base64 -d | bash -c 'ls; sh'"):
+            surfaces(self, command, 'fed')
+        surfaces(self, 'echo git push |\nbash', SIMPLE)
+
+    def test_main_3_inline_code_counts_only_options_before_the_operand(self):
+        for command in ('cat p | python3 - -c x', 'cat p | node - -e x', 'cat p | perl -w - -e x',
+                        'cat p | ruby - -e x', 'cat p | php - -r x', 'cat p | python3 -W ignore - -c x'):
+            surfaces(self, command, 'fed')
+        for command in ('cat f.json | python3 -m json.tool', "echo 1 | python3 -c 'import sys'",
+                        "echo 1 | node -e 'x'", "echo 1 | perl -ne 'print'", "echo 1 | python3 -Wignore -c 'x'"):
+            self.assertEqual(decide(payload(command=command)), (None, ''), command)
+
+    def test_main_4_force_added_ignored_files_are_scanned(self):
+        repo = make_repo(self)
+        write(repo, '.gitignore', 'data/secret.env\n')
+        write(repo, 'data/ok.txt', 'fine\n')
+        write(repo, 'data/secret.env', FAKE['aws'] + '\n')
+        for command in ('git add -f data && git commit -m x', 'git add --force data && git commit -m x'):
+            denies(self, command, repo, 'secret')
+
+    def test_main_5_a_launcher_that_changes_folder_surfaces(self):
+        for command in ('env -C /tmp git status', 'env -C/tmp ls', 'sudo -D /tmp git status', 'sudo --chdir /tmp ls',
+                        'env --chdir=/tmp ls'):
+            surfaces(self, command, 'folder')
+
+    # The main chat's batch, (a) to (f)
+    def test_a_force_add_of_a_named_ignored_file_is_scanned(self):
+        repo = make_repo(self)
+        write(repo, '.gitignore', '*.env\n')
+        write(repo, 'k.env', FAKE['github'] + '\n')
+        denies(self, 'git add -f k.env && git commit -m x', repo, 'secret')
+
+    def test_b_git_add_after_a_lost_cd_is_refused(self):
+        repo = make_repo(self)
+        for command in ('cd "$X" && git add a.py', 'cd - && git add a.py', 'popd; git add a.py'):
+            denies(self, command, repo, 'could not tell')
+
+    def test_c_pathspec_from_file_prefixes_on_add_and_commit(self):
+        repo = make_repo(self)
+        for command in ('git add --pathspec-from-file=list.txt', 'git add --pathspec-from-f list.txt',
+                        'git add --pathspec-from list.txt', 'git commit -m x --pathspec-from-fi=list.txt',
+                        'git commit --pathspec-f list.txt -m x'):
+            surfaces(self, command, 'pathspec', repo)
+
+    def test_d_package_runner_verbs_behind_global_options(self):
+        for command in ('npm --prefix sub exec foo', 'pnpm -C dir exec foo', 'pnpm --filter a exec foo',
+                        'yarn --cwd x dlx foo', 'npm -w a exec foo', 'pnpm --dir d dlx foo', 'bun --cwd d x foo',
+                        'npm --workspace a x foo', 'pnpm -F a exec foo'):
+            surfaces(self, command, 'package runner')
+
+    def test_e_launcher_short_option_clusters(self):
+        denies(self, 'env -iu X git add -A', named='named paths')
+        denies(self, 'sudo -nuroot git stash', named='named paths')
+        surfaces(self, 'sudo -Z git status', 'does not know')
+        surfaces(self, 'env -Q git status', 'does not know')
+        self.assertEqual(decide(payload(command='env -i git log')), (None, ''))
+
+    def test_f_gh_api_reads_its_options_and_endpoint(self):
+        for command in ('gh api -H graphql repos/o/r/issues -f query=x -f title=y',
+                        'gh api --jq graphql repos/o/r/issues -f title=y', 'gh api -X POST -H accept repos/o/r graphql'):
+            surfaces(self, command, 'gh api')
+        for command in ('gh api graphql -f query=x', 'gh api -H accept:x repos/o/r', 'gh api --paginate repos/o/r'):
+            self.assertEqual(decide(payload(command=command)), (None, ''), command)
 
 
 class Mcp(unittest.TestCase):
@@ -517,8 +753,8 @@ class Decisions(unittest.TestCase):
                         "sed -i '' s/yes/no/ docs/decisions/0001-no-push.md",
                         'printf x | tee docs/decisions/0001-no-push.md', 'rm docs/decisions/0001-no-push.md'):
             self.assertEqual(decide(payload(cwd=self.repo, command=command))[0], 'ask', command)
-        for command in ('cat docs/decisions/0001-no-push.md', 'echo x >> docs/decisions/0002-style.md'):
-            self.assertEqual(decide(payload(cwd=self.repo, command=command)), (None, ''), command)
+        self.assertEqual(decide(payload(cwd=self.repo, command='cat docs/decisions/0001-no-push.md')), (None, ''))
+        surfaces(self, 'echo x >> docs/decisions/0002-style.md', SIMPLE, self.repo)
 
 
     def test_symlinks_case_and_cd_reach_the_invariant_adr(self):
