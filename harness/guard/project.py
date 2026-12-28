@@ -81,7 +81,7 @@ RECORDED = 'Recorded decisions this save takes out, rewords, retags or moves (an
 CUT = 160  # characters of an old line shown under RECORDED
 KEEP_DAYS = 30
 REMARK = r'(?!you\s+(?:can|could|may|might)\b[^()\d]*\))'  # (you can use make test) is no tag; one with a digit in it, as a date has, is
-TAG = re.compile(rf'\({REMARK}(?:(agreed|assumed|you)\b[^()]*|(\d{{4}}-\d\d-\d\d))\)')  # the last one in a line is its tag
+TAG = re.compile(rf'\({REMARK}(?:(agreed|assumed|you)\b[^()]*|(\d{{4}}-\d\d-\d\d))\)', re.I)  # the last one in a line is its tag
 REQ = re.compile(r'(?:\*\*|__)?R\d+\b')  # a requirement, however it goes on
 POINTER = re.compile(r'(?:[^\[\]():\n]{0,80}:\s*)?(?:\[[^\]\n]*\]\([^)\s]*\)[\s,.;]*)+')  # Area: [notes](notes/x.md)
 SHOWN_PROBLEMS = 10  # refusals for recorded lines, then a count
@@ -92,6 +92,12 @@ DATE = r'\d{4}-\d\d-\d\d'
 # (agreed, <date>; list changed you, <date>). Only these are left out of a line's whole text; any other words in it count.
 CANON = re.compile(rf'\((?:(?:you|agreed|assumed)(?:,?\s+{DATE})?(?:[,;]\s+(?:\w+\s+){{0,2}}changed(?:\s+(?:you|agreed|assumed))?,?\s+{DATE})*'
                    rf'|{DATE})\)')
+# What a save may add: one of these exactly, as writing.md gives them. READS is what reads as a tag, in any case: a (, then
+# you, agreed or assumed with punctuation or a ) after it or a date in the same brackets, or a date and then that word.
+EXACT = re.compile(rf'\((?:(?:you|agreed|assumed), )?{DATE}\)')
+SOME_DATE = r'\d{1,4}[-/]\d{1,2}[-/]\d{1,4}'
+READS = re.compile(rf'\((?:[^\w()]|_)*(?:{SOME_DATE}(?:[^\w()]|_)*)?(you|agreed|assumed)(?![^\W_])'
+                   rf'(?=[\s*_`]*[),;:.]|(?:[^()]|\([^()]*\))*{SOME_DATE})(?:[^()]|\([^()]*\))*(?:\)|$)', re.I)
 CHECK_RESULT = re.compile(r'[-*+]\s+(?:\*\*|__)?R\d+(?:(?:\s*(?:[-,&]|and\b))+\s*R?\d+)*(?:\*\*|__)?:\s')  # - R3: <any status>, ...
 PROGRESS = re.compile(rf'- specs/[^\s/]+\.md: .+ \({DATE} \d\d:\d\d\)')  # as --progress writes it
 REQUIREMENT = re.compile(r'(?:\*\*|__)?(R\d+)(?=\*\*|__|[.:)]|\s+WHEN\b)')
@@ -895,7 +901,25 @@ def items_in(text):
 def tag(line):
     """The word of a line's tag on who confirmed it: 'you', 'agreed', 'assumed', or 'none' (a date alone is none)."""
     m = last_tag(line)
-    return m[1] if m and m[1] else 'none'
+    return m[1].lower() if m and m[1] else 'none'
+
+
+def odd_tags(files, was):
+    """What stops a save on either path: each tag on a line the save adds or changes that READS as one, at the line's end (links
+    may follow) or with a date in it, and is not EXACT. A line that stood before, in any file of the save, keeps the form it has."""
+    count = lambda text, name: collections.Counter(line for _, line, _ in lines_in(text, name))
+    left, found = collections.Counter(), []
+    for name, f in files.items():
+        left += count(f['base'], name) | count(was[name], name)
+    for name, f in files.items():
+        for line, n in count(f['new'], name).items():
+            left[line] -= n
+            text = re.sub(r'\]\([^)\s]*\)', ']', line)  # a link's target is no tag
+            for m in READS.finditer(text) if left[line] < 0 else ():
+                if not EXACT.fullmatch(m[0]) and (re.search(SOME_DATE, m[0]) or not re.search(r'[^\W_]', re.sub(r'\[[^\]]*\]', '', text[m.end():]))):
+                    found.append(f'{name}: {m[0]} is no tag the notes use. Write ({m[1].lower()}, YYYY-MM-DD), lower case with '
+                                 f'nothing else in the brackets: {cut(line)}')
+    return found
 
 
 HEADING = re.compile(r'(#{1,6})(?:[ \t]+(.*?))?(?:[ \t]+#+)?[ \t]*$')
@@ -1037,7 +1061,7 @@ def recorded(line, section, agreed_spec, name='', item=True):
     points to a note, such as "Area: [notes](notes/x.md)", nor an untagged item under ## Later in PROJECT.md or a note, or anywhere in docs/notes/later.md outside ## Decisions."""
     m = last_tag(line)
     if m and m[1]:
-        return m[1] != 'assumed'
+        return m[1].lower() != 'assumed'
     if m and name != 'docs/STATE.md':
         return True
     if POINTER.fullmatch(line):
@@ -1241,7 +1265,7 @@ def few(lines):
     return '; '.join(lines[:3]) + (f'; and {len(lines) - 3} more' if len(lines) > 3 else '')
 
 
-Loss = collections.namedtuple('Loss', 'kind name line text')
+Loss = collections.namedtuple('Loss', 'kind name line text now', defaults=('',))  # now: the new line, if a retag makes it the user's
 
 
 def said(entry, name):
@@ -1266,21 +1290,23 @@ def losses(files, was):
     its tag now says less or holds other words, and 'tag', it says as much or more; if all its lines stand, 'moved', 'joined'
     (more text follows in it) or 'form' (its line breaks, marker or indentation changed). And: 'unsure', from look(); 'down',
     an Agreed spec made Draft; 'defs', a link or footnote definition changed in a file with recorded decisions; 'up', a line
-    that was no decision, tagged as one. Not found: a new entry that contradicts a decision, a change to an untagged
+    that was no decision, tagged as one, or an assumed one so tagged with another Why:. Not found: a new entry that contradicts a decision, a change to an untagged
     paragraph or fence of its own, and an add-on of one renderer."""
     own = functools.cache(said)  # a long entry is asked for once per decision in it
     found, looks = [], {name: look(name, f, was[name]) for name, f in files.items()}
     news = [(name, e) for name, f in files.items() for e in entries(f['new'])]
     kept = {name: set(k[2]) for name, (k, _) in looks.items()}
     olds = {name: (f['base'], was[name]) for name, f in files.items()}
-    tags, loose = {}, {}  # of the bare() text of each old line: its tags; one that was not recorded
+    tags, loose = {}, {}  # by keys(), of each old line: its tags; one that was not recorded
+    keys = lambda line: [k for k in (bare(line), ('choice', choice(line))) if k[-1:] != ('',)]
     for name, texts in olds.items():
         for text, old in zip(texts, looks[name][0]):
             sure = {line for e in old for line in own(e, name)}
             for _, line, _ in lines_in(text, name):
-                tags.setdefault(bare(line), set()).add(tag(line))
-                if line not in sure:
-                    loose.setdefault(bare(line), (name, line))
+                for key in keys(line):
+                    tags.setdefault(key, set()).add(tag(line))
+                    if line not in sure and (key == bare(line) or tag(line) == 'assumed'):
+                        loose.setdefault(key, (name, line))
     for name, f in files.items():
         if looks[name][1]:
             found.append(Loss('unsure', name, '', looks[name][1]))
@@ -1330,9 +1356,12 @@ def losses(files, was):
                     found.append(Loss('form', name, plain_text(e.raw), 'line breaks, marker or indentation'))
     for name, (k, _) in looks.items():
         for line in dict.fromkeys(line for e in k[2] for line in own(e, name)):
-            if bare(line) in loose and tag(line) not in tags[bare(line)]:
-                at, old = loose[bare(line)]
-                found.append(Loss('up', name, line, f'{at}: tag {tag(old)} to {tag(line).replace("none", "recorded")}: {cut(old)}'))
+            key = next((k for k in keys(line) if k in loose and tag(line) not in tags[k]), None)
+            if key is not None:
+                at, old = loose[key]
+                to = f'tag {tag(old)} to {tag(line).replace("none", "recorded")}'
+                theirs = tag(line) in ('you', 'agreed')
+                found.append(Loss('up', name, line, f'{name}: {to}: {line}' if theirs else f'{at}: {to}: {cut(old)}'))
     return list(dict.fromkeys(found))
 
 
@@ -1349,7 +1378,8 @@ def retagged(name, line, now, kept):
         return Loss('tag', name, line, '** or a final period changed')
     rank = {'assumed': 0, 'none': 1}
     same = kept and CANON.fullmatch(new) and (old == 'none' or CANON.fullmatch(old)) and rank.get(tag(now), 2) >= rank.get(tag(line), 2)
-    return Loss('tag' if same else 'retag', name, line, 'tag {} to {}'.format(*(old, new) if tag(line) == tag(now) else (tag(line), tag(now))))
+    return Loss('tag' if same else 'retag', name, line, 'tag {} to {}'.format(*(old, new) if tag(line) == tag(now) else (tag(line), tag(now))),
+                now if tag(now) in ('you', 'agreed') and tag(line) not in ('you', 'agreed') else '')
 
 
 STANDS = {'moved': 'is moved out of its place ({})', 'joined': 'has other text joined to it ({})', 'form': 'keeps its words but not its {}'}
@@ -1359,7 +1389,7 @@ def shown_loss(loss):
     """A Loss other than 'out' on one line, as a list shows it."""
     if loss.kind in STANDS:
         return f'{loss.name}: a recorded decision {STANDS[loss.kind].format(loss.text)}: {cut(loss.line)}'
-    return f'{loss.name}: {loss.text}: {cut(loss.line)}' if loss.kind in ('tag', 'retag') else loss.text
+    return f'{loss.name}: {loss.text}: {loss.now or cut(loss.line)}' if loss.kind in ('tag', 'retag') else loss.text
 
 
 def record_holds(files, was):
@@ -1744,7 +1774,7 @@ def ready(start, headline, closes=(), record=False):
         problems += [f'{name}: take out the check result of {n}, which this save changes'
                      for name, f in files.items() if under(name, 'docs/specs/')
                      for n in unchecked(last_saved(root, name, f['base']), f['new'])]
-        problems += still_stated(root, files, removed)
+        problems += still_stated(root, files, removed) + odd_tags(files, was)
         if not closes and all(f['new'] == f['base'] and (f['new'] is None or in_head(root, name)) for name, f in files.items()):
             problems.append('the copies hold no change')
         if not headline or CREDIT.search(headline):

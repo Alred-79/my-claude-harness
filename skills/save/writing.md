@@ -112,4 +112,4 @@ Status: Draft
 - R1: passed <date>, <the test or review that showed it>
 ```
 
-`Status: Agreed <date>` (YYYY-MM-DD) replaces Draft once the user has agreed. `<tag>` is `you`, `agreed` or `assumed`. `docs/notes/<area>.md` holds one area's decision lines.
+`Status: Agreed <date>` (YYYY-MM-DD) replaces Draft once the user has agreed. `<tag>` is `you`, `agreed` or `assumed`. On a line you add or change, write the tag exactly `(<tag>, YYYY-MM-DD)` or `(YYYY-MM-DD)`, lower case with nothing else in the brackets. Any other form is refused. `docs/notes/<area>.md` holds one area's decision lines.

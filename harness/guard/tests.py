@@ -10154,9 +10154,9 @@ class SaveShrink(ProjectCase):
         self.assertIn('retags the recorded decision "Ship weekly. (you, 2026-12-01)" from you to assumed', self.not_ready('1. x'))
         self.assertEqual(self.shown_list('1. Replaces: Ship weekly'), '\n'.join([
             '1. Replaces: Ship weekly', '', self.HEADING,
-            '2. docs/PROJECT.md: tag none to you: Use SQLite for storage. Why: one user. (2026-12-01)',
+            '2. docs/PROJECT.md: tag none to you: Use SQLite for storage. Why: one user. (you, 2026-12-02)',
             '3. docs/PROJECT.md: tag (2026-12-01) to (2026-12-05): Not doing a mobile app: no demand. (2026-12-01)',
-            '4. docs/PROJECT.md: tag assumed to you: Cache in memory. (assumed, 2026-12-01)',
+            '4. docs/PROJECT.md: tag assumed to you: Cache in memory. (you, 2026-12-02)',
             '5. docs/notes/data.md: tag you to assumed: Ship weekly. (you, 2026-12-01)']))
 
     def test_d1_an_agreed_specs_requirement_reworded_is_listed_but_not_a_drafts(self):
@@ -10327,7 +10327,7 @@ class SaveShrink(ProjectCase):
         self.save_of({'docs/PROJECT.md': self.add('Drop the free tier (assumed, 2026-12-01)')}, {'docs/PROJECT.md': lambda t: t.replace(
             'Drop the free tier (assumed, 2026-12-01)', line)})
         self.assertEqual(self.shown_list('1. x'), '\n'.join(['1. x', '', self.HEADING,
-                                                            f'2. docs/PROJECT.md: tag assumed to you: Drop the free tier (assumed, 2026-12-01)']))
+                                                            f'2. docs/PROJECT.md: tag assumed to you: {line}']))
 
     def test_r1_untagged_ideas_under_later_in_notes_are_not_recorded_and_tagged_ones_are(self):
         note = '# Auth\n\n## Later\n- Passkeys. Parked 2026-12-01: no demand.\n- SSO for teams (you, 2026-12-01)\n'

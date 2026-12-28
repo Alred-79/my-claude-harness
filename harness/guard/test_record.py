@@ -39,10 +39,10 @@ class Record(ProjectCase):
     def same_in_ready(self, out):
         """Every recorded decision --record holds in this draft is shown by --ready under RECORDED, and one taken out or
         reworded is a problem there until an item says Replaces:. Leaves the draft as it was."""
-        losses = self.LOSS.findall(out)
+        losses, odd = self.LOSS.findall(out), re.findall(r'^- (docs/.* is no tag .*)', out, re.M)
         rec, = project.waiting(self.root)
         listed = os.path.join(project.folder(rec), 'list.md')
-        if not losses or os.path.exists(listed) or rec.get('list') is not None:
+        if not losses + odd or os.path.exists(listed) or rec.get('list') is not None:
             return
         was = tempfile.mkdtemp(dir=TMP)
         for n, at in enumerate((self.root, self.state)):
@@ -51,10 +51,13 @@ class Record(ProjectCase):
             items = ['1. Tidied.']
             self.put(listed, items[0])
             code, said = project.ready(self.root, 'Save')
+            self.assertEqual([s for s in said if ' is no tag ' in s], odd)
             for name, gone in losses:
                 if gone:
                     self.assertEqual(code, 1, (out, said))
                     self.assertTrue(any(s.startswith(f'{name}: this save ') and ' says Replaces: ' in s for s in said), (out, said))
+            if odd:  # no list lets such a tag through
+                return self.assertEqual(code, 1, said)
             for _ in range(9):  # a list that owes nothing more, so that what it shows can be read
                 more = re.findall(r'(?:says (Replaces: .+?)\. Keep|item (?:states: |names )(.+?)(?:\. State|: add))', '\n'.join(said if code else []))
                 if not more:
@@ -68,6 +71,8 @@ class Record(ProjectCase):
             shown = said[0].partition(project.RECORDED)[2]
             for name, _ in losses:
                 self.assertRegex(shown, rf'\n\d+\. {re.escape(name)}: ', out)
+            for name, line in re.findall(r'^- (docs/[^:]+): .* tagged as one: (.*\((?:you|agreed), .*)', out, re.M):
+                self.assertRegex(shown, rf'\n\d+\. {re.escape(name)}: tag \w+ to (?:you|agreed): {re.escape(line)}(?:\n|$)', out)
         finally:
             for n, at in enumerate((self.root, self.state)):
                 shutil.rmtree(at)
@@ -1280,8 +1285,8 @@ class Record(ProjectCase):
     def test_ready_shows_a_loss_of_a_capital_tag_and_a_move_under_reversed(self):  # r7 H2, H3
         self.put('docs/STATE.md', self.read('docs/STATE.md') + '- Ship weekly (You, 2026-12-01)\n- Use Go (YOU, 2026-12-01)\n')
         self.commit('capitals')
-        self.ready_shows('docs/STATE.md', lambda t: t.replace('Ship weekly', 'Ship yearly'), 'Ship weekly', owed='ship weekly',
-                         items='1. x. Replaces: Ship weekly (You, 2026-12-01)')
+        self.ready_shows('docs/STATE.md', lambda t: t.replace('Ship weekly (You', 'Ship yearly (you'), 'Ship weekly', owed='ship weekly',
+                         items='1. Ship yearly. Replaces: Ship weekly (You, 2026-12-01)')
         self.ready_shows('docs/STATE.md', lambda t: t.replace('- Use Go (YOU, 2026-12-01)\n', ''), 'Use Go', owed='use go',
                          items='1. x. Replaces: Use Go (YOU, 2026-12-01)')
         for over in ('Reversed', 'Rejected', 'Open questions', 'Parked', '**Later**'):
@@ -1356,6 +1361,68 @@ class Record(ProjectCase):
         self.commit('plan')
         self.recorded_all([('a remark', {'docs/plans/x.md': lambda t: t.replace('Test it', 'Check it')})])
         self.held([(old, {'docs/plans/x.md': lambda t, old=old: t.replace(old, 'Other')}) for old in ('Drop it', 'Keep it', 'Hold')])
+
+    def test_only_the_exact_tag_form_is_saved_on_a_new_or_changed_line(self):
+        self.put('docs/notes/data.md', '# Data\n\nPlain words.\n\n- Cache in memory. Why: fast. (assumed, 2026-12-01)\n')
+        self.put('docs/STATE.md', self.read('docs/STATE.md') + '- Ship weekly.\n')
+        self.commit('data')
+        start = self.git('rev-parse', 'HEAD').strip()
+        right = '(you, YYYY-MM-DD)'
+        for tag, form in (('(You, 2026-12-28)', right), ('(YOU, 2026-12-28)', right), ('(you, 2026-12-28, dev only)', right),
+                          ('(you, dev only, 2026-12-28)', right), ('(you 2026-12-28)', right), ('(you)', right), ('(You)', right),
+                          ('(you,2026-12-28)', right), ('( you, 2026-12-28)', right), ('(**you**, 2026-12-28)', right),
+                          ('(you, 28/12/2026)', right), ('(2026-12-28, you)', right), ('(you, 2026-12-28 (dev))', right),
+                          ('(you said yes 2026-12-28)', right), ('(you, 2026-12-28', right), ('(You, 2026-12-28). Then more.', right),
+                          ('(You, 2026-12-28) [more](STATE.md)', right), ('(You) [more](STATE.md).', right), ('(Agreed, 2026-12-28)', '(agreed, YYYY-MM-DD)'),
+                          ('(agreed 2026-12-28)', '(agreed, YYYY-MM-DD)'), ('(ASSUMED, 2026-12-28)', '(assumed, YYYY-MM-DD)')):
+            for case, name, change in (
+                    ('new', 'docs/PROJECT.md', self.add(f'Use Go {tag}')),
+                    ('assumed', 'docs/notes/data.md', lambda t: t.replace('(assumed, 2026-12-01)', tag)),
+                    ('untagged', 'docs/STATE.md', lambda t: t.replace('- Ship weekly.', f'- Ship weekly. {tag}'))):
+                with self.subTest(tag, case=case):
+                    self.fresh(start)
+                    self.edit(self.draft(name), name, change)
+                    self.refused(f'- {name}: ', f'is no tag the notes use. Write {form}')
+
+    def test_a_line_made_the_users_is_held_and_shown_whole(self):
+        long = 'Keep ' + 'very ' * 40 + 'long logs.'
+        self.put('docs/notes/data.md', f'# Data\n\n- Cache in memory. Why: fast. (assumed, 2026-12-01)\n- {long} (assumed, 2026-12-01)\n')
+        self.put('docs/STATE.md', self.read('docs/STATE.md') + '- Ship weekly.\n')
+        self.decisions('- Use tabs.')
+        start = self.git('rev-parse', 'HEAD').strip()
+        note, state, main = 'docs/notes/data.md', 'docs/STATE.md', 'docs/PROJECT.md'
+        for name, old, new in (
+                (note, 'Cache in memory. Why: fast. (assumed, 2026-12-01)', 'Cache in memory. Why: fast. (you, 2026-12-28)'),
+                (note, 'Cache in memory. Why: fast. (assumed, 2026-12-01)', 'Cache in memory. Why: fast. (agreed, 2026-12-28)'),
+                (note, 'Cache in memory. Why: fast. (assumed, 2026-12-01)', 'Cache in memory. Why: the user asked. (you, 2026-12-28)'),
+                (note, f'{long} (assumed, 2026-12-01)', f'{long} (you, 2026-12-28)'),
+                (note, 'Cache in memory. Why: fast. (assumed, 2026-12-01)', 'Cache in memory. Why: fast. (You approved)'),
+                (state, 'Ship weekly.', 'Ship weekly. (you, 2026-12-28)'), (main, 'Use tabs.', 'Use tabs. (you, 2026-12-28)'),
+                (main, 'one user. (2026-12-01)', 'one user. (you, 2026-12-28)')):
+            with self.subTest(old, new=new):
+                self.fresh(start)
+                self.edit(self.draft(name), name, lambda t: t.replace(old, new))
+                self.refused(f'- {name}: ')
+                self.assertRegex(self.ready('1. Tidied.').partition(project.RECORDED)[2],
+                                 rf'\n\d+\. {name}: tag \w+ to (you|agreed): .*{re.escape(new)}(\n|$)')
+
+    def test_an_old_tag_form_on_an_untouched_line_and_prose_block_nothing(self):
+        old = ('- Use Go (You, 2026-12-01)', '- Use WAL (agreed 2026-12-01, tests changed 2026-12-02)', '- Cap at 5 (you, 2026-12-01, dev only)')
+        self.put('docs/you.md', '# You\n')
+        start = self.decisions(*old)
+        on = lambda change: {'docs/PROJECT.md': change}
+        self.recorded_all([('beside them', on(self.add('Use Redis. (you, 2026-12-28)')))] + [
+            (prose, on(lambda t, prose=prose: t.replace('## Decisions', f'## Vision\n- Run the tests {prose}\n\n## Decisions')))
+            for prose in ('(you can use make test)', '(You can use make test)', '(you need Go 1.22).', '(you already have them)',
+                          '(assumed to be on the path)', '(your call)', '(as you like)', '[here](you.md)')])
+        self.fresh(start)
+        at = self.draft('docs/PROJECT.md', 'docs/notes/caps.md')  # a move changes no line: /save shows it and lets it through
+        self.edit(at, 'docs/PROJECT.md', lambda t: t.replace(f'{old[2]}\n', ''))
+        self.edit(at, 'docs/notes/caps.md', f'# Caps\n\n## Decisions\n{old[2]}\n')
+        self.assertIn('Cap at 5', self.ready('1. Tidied.').partition(project.RECORDED)[2])
+        self.fresh(start)
+        self.held([(line, on(lambda t, line=line: t.replace(line, line.replace('- Use', '- Always use').replace('at 5', 'at 6'))))
+                   for line in old], start)
 
     def test_a_row_added_says_so_and_code_holds_no_link_definition(self):  # r7 minors
         self.decisions('', '| Store | Tag |', '|---|---|', '| SQLite | (you, 2026-12-01) |')
