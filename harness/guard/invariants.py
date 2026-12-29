@@ -16,13 +16,14 @@ The rule for a command:
    refused, and the agent is told to run it as its own command. Any git add, commit, checkout and the like counts there,
    even one that would pass alone.
 
-A few closed forms pass. Each of the first three must be the whole command:
-- `<tool> <verb> [<word>] --help` for a known tool and verb (HELPS), and `git <verb> --help`
-- `source <literal>.env` or `. <literal>.env`
-- one literal `git commit -m <msg> -- <paths>` may name a file that git rm took out before
+Two closed forms pass:
+- one literal `git commit -m <msg> -- <paths>` that is the whole command may name a file that git rm took out before
 - a backtick inside inline python3 or pypy3 code starts nothing, unless the shell itself would expand it. It counts as
-  before when the command has a $(...), a launcher, code that starts a program, or any step but python3, pypy3, a read
-  only program, sed, sort, uniq or a git verb that reads or adds
+  before when the command has a $(...), a launcher, a PATH setting, code that starts a program, or any step but inline
+  python3 or pypy3, a read only program that can start no other (not STARTERS), `sed -n <range>p <files>` or a git verb
+  that reads or adds
+--help frees nothing. make and python -m <publisher> are held here for a guarded word, and pass when plain words and a last
+--help are all they hold.
 
 Variables are not followed. A $VAR in the command name passes unless another word is a guarded one (push, merge, delete,
 comment and the like). One in a git, gh,
@@ -223,16 +224,7 @@ GH = {'pr': {'create', 'new', 'merge', 'comment', 'review', 'close', 'edit', 're
       'project': {'create', 'delete', 'edit', 'close', 'copy', 'link', 'item-add', 'item-create', 'item-edit',
                   'item-delete', 'item-archive', 'field-create', 'field-delete', 'unlink', 'mark-template'}}
 GH_THIRD = {('codespace', 'ports'): {'visibility'}}   # gh codespace ports visibility 80:public makes a port public
-# Tools whose --help only prints, and the first words it is known for.
-HELPS = {**{tool: PUBLISH[tool] for tool in ('npm', 'pnpm', 'twine', 'cargo', 'gem', 'poetry', 'uv')}, 'yarn': {'publish'},
-         'docker': {'push'}, 'gh': set(GH), 'kubectl': {
-             'apply', 'create', 'delete', 'replace', 'patch', 'annotate', 'label', 'taint', 'set', 'scale', 'autoscale', 'expose',
-             'run', 'drain', 'cordon', 'uncordon', 'edit', 'rollout'},
-         'helm': {'install', 'upgrade', 'uninstall', 'rollback', 'push'}, 'wrangler': {'deploy', 'publish', 'delete'}, 'terraform': {'apply', 'destroy'},
-         'vercel': {'deploy', 'redeploy', 'promote', 'rollback', 'remove', 'rm'}}
-# The closed forms: each matches the whole command as typed, so no option, quote, variable or second step fits in.
-HELP_LINE = re.compile(r'(?:(git) [a-z][a-z-]*|([a-z]+) ([a-z][a-z-]*)(?: [a-z][a-z-]*)?) --help')
-ENV_LINE = re.compile(r'(?:source|\.) (?!-)[A-Za-z0-9_./-]+\.env')
+# The closed commit form. It matches the whole command as typed, so no other option, variable or second step fits in.
 PLAIN_WORD = r"""(?:[A-Za-z0-9_@%+:,./-]+|'[^'$`]*'|"[^"$`\\!]*")"""
 COMMIT_LINE = re.compile(rf'git(?: -C {PLAIN_WORD})? commit(?: -q| -q?m {PLAIN_WORD})+(?: --)?(?: (?![\'"]?-){PLAIN_WORD})+')
 # Verbs that can sweep: a word of theirs the hook cannot tell is not read. A commit is read on its own terms.
@@ -731,15 +723,10 @@ def runner(rest, ctx, depth):
     return rest
 
 
-def harmless(command):
-    """Whether the whole command is `<tool> <verb> --help`, which only prints, or sources one file named *.env."""
-    m = HELP_LINE.fullmatch(command)
-    return bool(m and (m[1] or m[3] in HELPS.get(m[2], ())) or ENV_LINE.fullmatch(command))
-
-
 def asks_help(args):
-    """make and python -m tools only print their help when it is the last word. just may hand it to the recipe."""
-    return args[-1:] == ['--help'] and '--' not in args
+    """make and python -m tools only print their help when it is the last word after plain ones: an option, variable or
+    glob before it could take it as a value. just may hand it to the recipe."""
+    return args[-1:] == ['--help'] and all(re.fullmatch(r'\w[\w./:-]*', a) for a in args[:-1])
 
 
 def ship_words(name, args, ctx):
@@ -857,6 +844,8 @@ EDITORS = {'GIT_PAGER', 'GIT_EDITOR', 'GIT_SEQUENCE_EDITOR', 'EDITOR', 'VISUAL',
 
 def var(word, env, ctx, depth):
     name, value = word.split('=', 1)
+    if name == 'PATH':   # a step after it may be another program than its name says
+        ctx.plain = False
     if name in EDITORS and value not in ('cat', 'true', ':', ''):   # git runs it as a command
         analyse_text(value, ctx, depth + 1)
     elif name in EDITORS or GIT_PLAIN.match(name):
@@ -918,7 +907,7 @@ GUARDED_CODE = re.compile(
     r'\b(?:reset|checkout|restore|stash|clean|add|commit|switch|worktree|merge|comment|api|--prod|' +
     '|'.join(sorted(MUTATING - {'set', 'up', 'cp', 'mv', 'start'})) + r')\b', re.I | re.S)
 PYTHON3 = re.compile(r'(?:python|pypy)3[\d.]*')
-PLAIN_STEPS = {'sed', 'sort', 'uniq'}   # with Python 3, READ_ONLY and reading git verbs, the steps that run no text as a command
+STARTERS = {'rg', 'less', 'more', 'bat', 'find'}   # the READ_ONLY programs that can start another one
 # The words of a guarded step: outward ones, and git verbs that sweep, commit or reach out.
 OUTWARD_WORDS = {'push', 'publish', 'unpublish', 'deploy', 'redeploy', '--prod'}
 GIT_WORDS = (GIT_SWEEPERS - {'rm'}) | GIT_OUTWARD | {'commit', 'commit-tree', 'merge'}
@@ -1054,7 +1043,9 @@ def simple(words, redirects, bodies, ctx, depth, piped=None, fed=False):
     reads = name in READ_ONLY or name in ('for', 'select', 'case', '[[') or \
         (name == 'sed' and args[:1] == ['-n'] and re.fullmatch(r'[\d,;p\x03]+', ''.join(args[1:2])))   # sed -n 1,20p
     verb = ''.join(args[2:3] if args[:1] == ['-C'] else args[:1]) if name == 'git' else ''
-    if depth or ctx.via or not (PYTHON3.fullmatch(name) or (first == name and (reads or name in PLAIN_STEPS)) or
+    code_only = PYTHON3.fullmatch(name) and interpreter_mode(name, args)[0] in ('inline', 'stdin')   # no script or module
+    more = name == 'sed' and any(a.startswith('-') or '$' in a for a in args[2:])   # a second sed script may run its input
+    if depth or ctx.via or not (code_only or (first == name and reads and name not in STARTERS and not more) or
                                 (verb != 'commit' and verb in GIT_READ_ONLY)):
         ctx.plain = False
     if not reads and name not in WRITERS_ALL and name not in WRITERS_LAST and name not in ('dd', 'git') \
@@ -1127,9 +1118,10 @@ def simple(words, redirects, bodies, ctx, depth, piped=None, fed=False):
         path = unmark(code).replace('.', '/') if mode == 'module' else unmark(code)   # -m scripts.deploy is scripts/deploy.py
         if mode != 'inline' and SHIP_FILE.match(path) and not {'--dry-run', '--help'} & set(args):
             real(ctx, f'{name} {os.path.basename(path)}')
-        if mode == 'module' and code in PUBLISH and not asks_help(args):   # python -m twine upload is twine upload
+        if mode == 'module' and code in PUBLISH:   # python -m twine upload is twine upload
             at = next(j for j, a in enumerate(args) if a == code or (short(a) and a.endswith('m' + code)))
-            return simple([code, *args[at + 1:]], [], bodies, ctx, depth + 1)
+            if not asks_help(args[at + 1:]):
+                return simple([code, *args[at + 1:]], [], bodies, ctx, depth + 1)
         if mode == 'script' and os.path.basename(path) == 'manage.py':
             manage(args[args.index(code) + 1:], ctx)
         if mode == 'inline':
@@ -2091,8 +2083,6 @@ def analyse(hook):
             return ctx
         if not isinstance(command, str):
             raise Unreadable('command is not a string')
-        if harmless(command):
-            return ctx
         try:
             analyse_text(command, ctx)
         except Unreadable:   # a text the hook cannot split

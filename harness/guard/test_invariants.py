@@ -1725,13 +1725,16 @@ class TestFilters(unittest.TestCase):
 
 
 class Help(unittest.TestCase):
-    """A command that is only a known tool, its verb and --help prints. Anything more on the line is held."""
+    """--help frees nothing: it may be the value of the option before it, so the command is held as it is without it."""
 
-    def test_help_passes(self):
-        allows(self, 'gh pr create --help', 'npm publish --help', 'pnpm publish --help', 'yarn publish --help', 'cargo publish --help',
-               'twine upload --help', 'gem push --help', 'poetry publish --help', 'uv publish --help', 'docker push --help',
-               'kubectl apply --help', 'kubectl delete pod --help', 'helm upgrade --help', 'wrangler deploy --help',
-               'terraform apply --help', 'vercel deploy --help', 'git push --help', 'git stash --help', 'git add --help')
+    def test_help_of_a_guarded_verb_is_held(self):
+        for command in ('gh pr create --help', 'npm publish --help', 'pnpm publish --help', 'yarn publish --help', 'cargo publish --help',
+                        'twine upload --help', 'gem push --help', 'poetry publish --help', 'uv publish --help', 'docker push --help',
+                        'kubectl apply --help', 'kubectl delete pod --help', 'helm upgrade --help', 'wrangler deploy --help',
+                        'terraform apply --help', 'vercel deploy --help', 'git push --help'):
+            with self.subTest(command):
+                self.assertEqual(decide(payload(command=command))[0], 'ask')
+        denies(self, 'git stash --help')
 
     def test_help_with_anything_more_on_the_line_is_held(self):
         for command in ("MANPAGER='git push' git push --help", 'MANPAGER=x git push --help', 'env MANPAGER=x git push --help',
@@ -1759,8 +1762,11 @@ class Help(unittest.TestCase):
 
 
 class EnvFiles(unittest.TestCase):
-    def test_sourcing_one_settings_file_passes(self):
-        allows(self, 'source deploy.env', '. ./release.env', 'source config/publish.env')
+    def test_sourcing_a_settings_file_named_like_a_deploy_is_held(self):
+        for command in ('source deploy.env', '. ./release.env', 'source config/publish.env'):
+            with self.subTest(command):
+                self.assertEqual(decide(payload(command=command))[0], 'ask')
+        allows(self, 'source .env', '. ./prod.env')
 
     def test_any_other_form_of_sourcing_is_held(self):
         for command in ('source deploy.sh', '. ./release', 'bash deploy.env', 'source deploy.env.sh', 'source deploy.env && ./deploy.sh',
@@ -1922,7 +1928,18 @@ class Unread(unittest.TestCase):
                      '{} > x; git -c core.pager="sh x" log', '{} > x; git rebase -x "sh x" main', '{} > x; git bisect run sh x'):
             with self.subTest(form):
                 self.assertIsNotNone(decide(payload(command=form.format(code)))[0])
-        allows(self, f'cd src && {code}', f'{code} | head -5; git status', f'{code} > notes.md; wc -l notes.md', f'grep -n x a.py; {code}')
+        allows(self, f'cd src && {code}', f'{code} | head -5; git status', f'{code} > notes.md; wc -l notes.md', f'grep -n x a.py; {code}',
+               f"{code} > x; sed -n '1,20p' x", f'D=src; {code}')
+
+    def test_a_backtick_in_python_counts_beside_a_step_that_can_start_a_program(self):
+        code = "python3 -c 'print(\"`git push`\")'"
+        for form in ('{} | sort --compress-program=sh', '{} | sort', '{} | sort | uniq -c', '{} | sed e', '{} > x; sed e x', "{} | sed 's/a/b/'",
+                     '{} > x; sed -f x a', "{} > x; sed -n 1p -e '1e sh x' a", '{} > x; sed -n 1p a -e e', '{} > x; sed -n 1p $X a',
+                     "{} > x; less +'!sh x' a", "{} > x; LESSOPEN='|sh x' less a", '{} > x; more a', "{} > x; bat --pager 'sh x' a",
+                     '{} > x; rg --pre sh y x', '{} > x; RIPGREP_CONFIG_PATH=x rg y', '{} > x; find . $X', '{} > x; git grep -Osh a x',
+                     '{} > cat; PATH=. cat a', '{} > cat; PATH=.; cat a', '{} > x; python3 run.py x', '{} > x; python3 -m run x'):
+            with self.subTest(form):
+                self.assertIsNotNone(decide(payload(command=form.format(code)))[0])
 
 
 class Regressions(unittest.TestCase):
@@ -2115,7 +2132,7 @@ class Searches(unittest.TestCase):
             f.write('\n' + json.dumps({'type': 'user', 'message': {'content': [{'type': 'text',
                                                                                 'text': '[Request interrupted by user]'}]}}))
         now = time.time()
-        spawns = [{'child': 'a1', 'parent': 'main', 't': now, 'log': log}, {'child': 'a2', 'parent': 'a1', 't': now},
+        spawns = [{'child': 'a1', 'parent': 'main', 't': now, 'log': log}, {'child': 'a2', 'parent': 'a1', 't': now - 60},
                   {'child': 'a3', 'parent': 'main', 't': now}]
         with open(os.path.join(state, 'spawns-x.json'), 'w') as f:
             json.dump({'spawns': spawns}, f)
@@ -2175,7 +2192,9 @@ class HandsOffReview(unittest.TestCase):
     def test_help_of_make_and_of_a_python_publisher_passes(self):
         self.check_each(
             ('make deploy', 'make deploy -- --help', 'just deploy --help', 'python3 -m twine upload dist/*',
-             'python3 -m twine upload -- --help', 'make deploy --help && make deploy'),
+             'python3 -m twine upload -- --help', 'make deploy --help && make deploy', 'make deploy -W --help',
+             'make deploy $X --help', 'make deploy {-W,--help}', 'make deploy * --help', 'python3 -m twine upload -r --help',
+             'python3 -m twine upload $X --help'),
             ('make deploy --help', 'gmake release --help', 'python3 -m twine upload --help', 'python -m poetry publish --help'))
 
     def test_f3_common_cloud_writes_surface(self):
