@@ -15,7 +15,7 @@
 - Commit or push only if the brief or your agent file says to.
 - While working, run only your area's tests. A builder ends with the full suite unless your brief says an orchestrator runs it at the gate.
 - Keep your final return under ~2k tokens unless instructions set another cap.
-- Run at most 2 subagents at once (an orchestrator 6).
+- Run at most 2 subagents at once (an orchestrator 10).
 - For files or searches that name the router, pause or level scripts, use Read, Grep, Write and Edit, not Bash pipes or here documents.
 - Run `git commit` or `git checkout` as its own command with paths written out, not in a loop, a subshell or with a file write.
 - When another chat holds the edit lock, return and name it. Do not wait.

@@ -11,9 +11,9 @@
    verdict on a changed one and the agent does not start.
 4. Agent calls are capped: subagents running at once per parent (RUNNING), spawns per orchestrator task
    (ORCHESTRATOR_SPAWNS), no orchestrator inside an orchestrator, and no second copy of a brief whose agent is running.
-   At most ORCHESTRATORS_AT_ONCE `orchestrator` subagents, and MAIN_AGENTS_AT_ONCE agents that main chats started
-   themselves (orchestrators included), run at once across all chats, "Retry:" included. A
-   save takes no slot. A started one keeps its slot past RUN_TTL while its transcript or a child's
+   At most ORCHESTRATORS_AT_ONCE `orchestrator` subagents, and OTHER_AGENTS_AT_ONCE other agents that main chats started
+   themselves, run at once across all chats, "Retry:" included. The two are counted apart: neither takes the other's
+   slots. A save takes no slot. A started one keeps its slot past RUN_TTL while its transcript or a child's
    still changes within RUN_TTL. An interrupted one (TaskStop) and what stopped with it stop counting at once: no hook
    fires for that, so the end of its transcript is read. A child that works on after that stop still counts (live()).
    Only the main chat starts an orchestrator. One near its limit ends on a block that opens `HANDOFF: <plan path>`, and
@@ -53,9 +53,9 @@ below the main conversation by default (CLAUDE_CODE_MAX_SUBAGENT_SPAWN_DEPTH cha
 """
 import itertools, json, os, re, sys, time, types
 
-RUNNING = {'orchestrator': 6, 'other': 2}  # subagents running at once per parent; a main chat has no limit of its own
-ORCHESTRATORS_AT_ONCE = 8 # orchestrators running at once across all chats; a save takes no slot
-MAIN_AGENTS_AT_ONCE = 8  # agents started by main chats, orchestrators included, at once across all chats; saves are free
+RUNNING = {'orchestrator': 10, 'other': 2}  # subagents running at once per parent; a main chat has no limit of its own
+ORCHESTRATORS_AT_ONCE = 10  # orchestrators running at once across all chats
+OTHER_AGENTS_AT_ONCE = 3  # agents started by main chats, other than orchestrators and saves, at once across all chats
 ORCHESTRATOR_SPAWNS = 15  # spawns per orchestrator task: helpers, builders, up to 4 review rounds and their fixes
 DUPLICATE_WINDOW = 600  # seconds a running identical spawn counts as a duplicate (bounds a missed SubagentStop)
 START_GRACE = 300  # seconds an allowed spawn counts as running before its SubagentStart arrives
@@ -312,9 +312,9 @@ def agent_type(name):
 
 ORCHESTRATORS_FULL = ('Not started: {n} orchestrators are already running across all chats and the limit is {cap}. Running: '
                       '{what}. They count together, and some may run in other chats. Tell the user and send it again later.')
-MAIN_AGENTS_FULL = ('Not started: {n} agents started by main chats are already running and the limit is {cap}. Running: {what}. '
-                    'They count together, and some may run in other chats. Wait until one of yours finishes, then send it again. '
-                    'If none is yours, tell the user and send it again later.')
+OTHER_AGENTS_FULL = ('Not started: {n} other agents started by main chats are already running and the limit is {cap}. Running: '
+                     '{what}. Orchestrators are counted apart. These count together, and some may run in other chats. Wait '
+                     'until one of yours finishes, then send it again. If none is yours, tell the user and send it again later.')
 IDLE_LOG = 86400  # seconds after which another chat's unwritten spawn log is skipped unread
 NAMED, NAME_LENGTH = 6, 40  # a refusal names at most this many running agents, each cut to this many characters
 
@@ -367,10 +367,11 @@ def running_count():
     try:
         going = main_agents(types.SimpleNamespace(path='', data={'spawns': []}), time.time())
         heads = sum(s.get('type') == 'orchestrator' for s in going)
-        if heads < ORCHESTRATORS_AT_ONCE - 1 and len(going) < MAIN_AGENTS_AT_ONCE - 1:
+        others = len(going) - heads
+        if heads < ORCHESTRATORS_AT_ONCE - 1 and others < OTHER_AGENTS_AT_ONCE - 1:
             return None
-        return (f'Running now across all chats: {heads} of {ORCHESTRATORS_AT_ONCE} orchestrators and {len(going)} of '
-                f'{MAIN_AGENTS_AT_ONCE} agents started by main chats.')
+        return (f'Running now across all chats: {heads} of {ORCHESTRATORS_AT_ONCE} orchestrators and {others} of '
+                f'{OTHER_AGENTS_AT_ONCE} other agents started by main chats.')
     except Exception:
         return None
 
@@ -421,12 +422,11 @@ def check_spawn(hook, kind, prompt, description='', full=None):
             return (f'You already have {len(mine)} subagents running and the limit is {RUNNING[tier]}. Running: {names(mine)}. '
                     'Wait until one reports back, then spawn this one, or add it to the brief of a later worker.')
         if tier == 'main' and not save:
-            going = main_agents(log, now)
-            heads = [s for s in going if s.get('type') == 'orchestrator']
-            if kind == 'orchestrator' and len(heads) >= ORCHESTRATORS_AT_ONCE:
-                return ORCHESTRATORS_FULL.format(n=len(heads), cap=ORCHESTRATORS_AT_ONCE, what=names(heads))
-            if len(going) >= MAIN_AGENTS_AT_ONCE:
-                return MAIN_AGENTS_FULL.format(n=len(going), cap=MAIN_AGENTS_AT_ONCE, what=names(going))
+            head = kind == 'orchestrator'   # orchestrators and other agents are counted apart
+            going = [s for s in main_agents(log, now) if (s.get('type') == 'orchestrator') == head]
+            cap, said = (ORCHESTRATORS_AT_ONCE, ORCHESTRATORS_FULL) if head else (OTHER_AGENTS_AT_ONCE, OTHER_AGENTS_FULL)
+            if len(going) >= cap:
+                return said.format(n=len(going), cap=cap, what=names(going))
         if full:
             return full
         log.data['spawns'].append({'parent': parent, 'type': kind, 'prompt': text, 't': now, 'save': save,
