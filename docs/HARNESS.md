@@ -108,9 +108,9 @@ A hands level the hook cannot read counts as hands on.
 - A few closed forms pass, listed at the top of `invariants.py`.
 - The commit message is scanned for secrets too. So is a file taken out of the index but still on disk, when a commit names its path. A commit is refused when the same command writes to a path that still holds a `$`.
 
-A deploy also counts when any word of an `npm`, `npx`, `pnpm`, `pnpx`, `yarn`, `bun` or `bunx` command holds deploy, publish or release, wherever the word sits. A test file (`*.test.*` or `*.spec.*`) is left out of that search. So `npm test -- deploy.test.ts` passes while `npm view release-it` is still stopped. A command whose first word after `npm`, `pnpm`, `yarn` or `bun` is an install verb (`install`, `i`, `add`, `ci`, `remove`, `uninstall`) is not stopped for these words, and neither is a plain `npm publish --dry-run`. A shell script run by its path counts when its name holds one of these words, such as `bash deploy.sh`. A Python or Node script counts only when it is named exactly deploy, publish or release, with or without a file extension. So does a module run with `python -m` and a `manage.py` command. `python -m twine upload` is read as `twine upload`. A `make`, `just` or `rake` target counts when it holds one of the words. `dropdb` and a `psql` command or here-document that drops a database or schema count too. No file is ever read. Aliases set elsewhere do pass. The hook does not see every way to delete data or every other irreversible step.
+A deploy also counts when any word of an `npm`, `npx`, `pnpm`, `pnpx`, `yarn`, `bun` or `bunx` command holds deploy, publish or release, wherever the word sits. Test files are not left out, so `npm test -- deploy.test.ts` is stopped, and so is `npm view release-it`. A command whose first word after `npm`, `pnpm`, `yarn` or `bun` is an install verb (`install`, `i`, `add`, `ci`, `remove`, `uninstall`) is not stopped for these words, and neither is a plain `npm publish --dry-run`. A shell script run by its path counts when its name holds one of these words, such as `bash deploy.sh`. A Python or Node script counts only when it is named exactly deploy, publish or release, with or without a file extension. So does a module run with `python -m` and a `manage.py` command. `python -m twine upload` is read as `twine upload`. A `make`, `just` or `rake` target counts when it holds one of the words. `dropdb` and a `psql` command or here-document that drops a database or schema count too. No file is ever read. Aliases set elsewhere do pass. The hook does not see every way to delete data or every other irreversible step.
 
-Cloud commands are judged by their verb. An `aws` verb passes only when it reads or sets up this machine. `gcloud` and `az` also count a list of changing verbs, such as `add-iam-policy-binding`. `gsutil` and `bq` are not judged. A `gcloud storage rsync` from a bucket to a local folder passes. An MCP tool is judged by the words of its name. One that starts with a read verb passes, and browser tools pass.
+Cloud commands are judged by their verb. An `aws` verb passes only when it reads or sets up this machine. `gcloud` and `az` also count a list of changing verbs, such as `add-iam-policy-binding`. `gsutil` and `bq` are not judged. A `gcloud storage rsync` from a bucket to a local folder passes. A changing word such as `delete` or `deploy` after an `aws`, `gcloud` or `az` read verb is stopped too, even when it is only a resource's name. An MCP tool is judged by the words of its name. One that starts with a read verb passes, and browser tools pass. One with an outward word in its name, such as send, post or upload, is stopped even after a read verb or on a browser server.
 
 Forced database and push commands count too, through a package runner or run directly. All the words of one row must be there, wherever they sit.
 
@@ -124,7 +124,7 @@ Forced database and push commands count too, through a package runner or run dir
 | `wrangler` | `d1 execute --remote` |
 | any program except git and ones that only read | a word with `db:drop`, `db:reset`, `db:purge`, `db:truncate_all` or `db:migrate:reset` |
 
-Other options are not read, so `supabase db push --dry-run` and `npm view surge` are stopped as well. The value after `--name` is dropped, so `npx prisma migrate dev --name reset` passes. The install verbs above are exempt here too. `prisma migrate dev` and a plain `prisma db push` or `drizzle-kit push` pass.
+Other options are not read, so `supabase db push --dry-run` and `npm view surge` are stopped as well. The value after `--name` counts as a word, so `npx prisma migrate dev --name reset` is stopped. Written as `--name=reset` it passes. The install verbs above are exempt here too. `prisma migrate dev` and a plain `prisma db push` or `drizzle-kit push` pass.
 
 ### /quick and /think
 
@@ -339,15 +339,17 @@ It has no setting to turn it off. It is a safety net, not a sandbox. A push hidd
 - A forced database tool run from a `python3 -c` or `node -e` line passes.
 - A forced database tool with bare words after a wrapper such as `tmux`, `screen`, `script` or `flock` passes. Quoted and `npx` forms are stopped.
 - A folder named like an install verb hides a deploy, as in `npm --prefix ci run deploy`.
-- A dry run flag is trusted even when a later word turns it off, as in `npm publish --dry-run false`.
+- A guarded command that carries `--dry-run` is taken at its word where the flag counts. So forms that switch it off again pass, such as `npm publish --dry-run false` and `npm publish --dry-run --no-dry-run`. So does a tool that ignores the flag, such as a `deploy.py` that never reads it. For `git push` the last flag wins.
 - PowerShell is read with Unix shell rules.
-- An MCP tool that starts with a read verb but changes something passes.
+- An MCP tool that starts with a read verb but changes something passes, unless its name holds an outward word.
+- Python code that builds the name of its call from parts passes, such as `getattr(os, 'sys' + 'tem')('git push')`.
 - Browser clicks are not judged, even on a live site.
 - Unlisted `gcloud` and `az` verbs pass, such as `gcloud scheduler jobs run` and `az rest --method post`.
 - Some reads and other harmless `aws` verbs are refused, such as `aws dynamodb transact-get-items`, `aws kms decrypt`, `aws cloudformation detect-stack-drift` and `aws iam generate-credential-report`. So are `aws s3 cp` and `gcloud storage cp` from a bucket to a local folder.
 - A `make` target that only holds the word is refused, such as `make deploy-dry-run`.
 - An MCP tool that changes nothing outside is refused when its name starts with no read verb, such as `convert_article_ids` or `generate_typescript_types`.
-- Some harmless commands are still refused, such as `npx eslint src/deploy.ts` and `npm view release-it`.
+- An MCP tool that only reads is refused when its name holds an outward word, such as `get_comment`. So is Playwright's `browser_file_upload`.
+- Some harmless commands are still refused, such as `npx eslint src/deploy.ts`, `npm view release-it` and `gh api repos/$r`. So are a test name filter with a guarded word, such as `npx jest -t deploy`, and a build with `--mode release`.
 - The lock hook does not match Monitor or PowerShell. The push hook matches only Bash, so a push through Monitor skips the email check.
 
 ### pause.py
