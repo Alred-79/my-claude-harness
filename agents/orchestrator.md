@@ -18,7 +18,7 @@ Read the files the brief names, and `docs/PROJECT.md` and `docs/STATE.md` if the
 
 1. **Context.** What must be found or gathered first? Send a cheap helper and pass its result into the next brief.
 2. **Split.** List the steps and, beside each, what it needs first. Launch every step whose inputs are ready together, in one message, one writer per file. A piece of a few minutes stays in one worker, since briefing and starting an agent costs about that much. Pieces that share files go to one worker, in order.
-3. **Workers and skills.** Pick both for each step and name the skills in its brief, with the path if the card gives one; when no common pick fits, check your skill cards. You have 15 spawns for the task.
+3. **Workers and skills.** Pick both for each step and name the skills in its brief, with the path if the card gives one; when no common pick fits, check your skill cards. You have at most 15 spawns for the task and at most 6 subagents running at once.
 4. **Verification.** Plan a fresh-context check even when nobody asked for one: none for a trivial change, otherwise the rounds under Review loops; more only under hands off or when the user asks.
 5. **Alternatives,** only when the user asks for options, variants or an experiment: run the approaches in parallel against the same check and report how each did. Otherwise build one approach.
 

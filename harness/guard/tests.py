@@ -2033,6 +2033,31 @@ class HandBack(unittest.TestCase):
             with open(os.path.join(os.path.dirname(HERE), 'rules', name)) as f:
                 self.assertIn('`HANDED BACK:`', f.read(), name)
 
+    @staticmethod
+    def text(name):
+        with open(os.path.join(ROOT, name)) as f:
+            return f.read()
+
+    def test_the_rules_name_the_main_chats_own_tools(self):
+        own = re.search(r'Your own tools are ([^.]*)\. You may read skill files', self.text('harness/rules/main.md'))
+        self.assertIsNotNone(own)
+        self.assertEqual(set(re.findall('`([^`]+)`', own[1])), route.MAIN_TOOLS)
+
+    def test_the_rules_give_the_limits_the_hook_holds(self):
+        main = self.text('harness/rules/main.md')
+        self.assertIn(f'at most {route.ORCHESTRATORS_AT_ONCE} orchestrators and {route.MAIN_AGENTS_AT_ONCE} agents', main)
+        self.assertNotIn('orchestrators at 4', main)
+        self.assertIn(f'at most {route.RUNNING["orchestrator"]} subagents running at once', self.text('agents/orchestrator.md'))
+        self.assertIn(f'at most {route.ORCHESTRATOR_SPAWNS} spawns', self.text('agents/orchestrator.md'))
+        self.assertIn(f'at most {route.RUNNING["other"]} subagents at once (an orchestrator {route.RUNNING["orchestrator"]})',
+                      self.text('harness/rules/subagent.md'))
+
+    def test_the_rules_head_off_the_refusals_seen_most(self):
+        worker = self.text('harness/rules/subagent.md')
+        for text in ('router, pause or level scripts', 'not Bash pipes or here documents', '`git commit`', 'edit lock'):
+            self.assertIn(text, worker)
+        self.assertRegex(self.text('skills/save/writing.md'), r'record again\. For `already recorded`, only take the second copy out\.')
+
 
 class QueueCase(unittest.TestCase):
     """Runs the real cq against a fake `claude`."""
