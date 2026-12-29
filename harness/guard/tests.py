@@ -402,17 +402,16 @@ class Burst(unittest.TestCase):
             doc + run, f"grep '/heavy' x && {run}", f"grep '/heavy' x; {run}", f"grep '/heavy' x\n{run}", f"grep '/heavy' x & {run}",
             f"grep x y | xargs -I{{}} {run}", f'grep "$({run})" x', f'grep "`{run}`" x', f'grep x $({run})', f'grep x <({run})',
             f"git commit -m 'a' && {run}", f'git commit -m "$({run})"', f"git commit -m 'a'\n{run}",
-            "cd w && grep heavy.json x", "grep heavy.json x | head", "grep heavy.json x 2>&1", "grep heavy.json x > y.md", "grep heavy.json *",
-            "grep heavy.json $A", "grep heavy.json ~/x", "grep heavy.json x{,y}", "grep -P heavy.json 'x'  # c", "grep heavy.json x ",
-            "grep heavy.json =ls", "rg --pre 'sh n.md' heavy.json .", "rg heavy.json .", "git -C w commit -m heavy.json",
+            "grep heavy.json x > y.md", "grep heavy.json *",
+            "grep heavy.json $A", "grep heavy.json x{,y}", "grep -P heavy.json 'x'  # c",
+            "grep heavy.json =ls", "rg --pre 'sh n.md' heavy.json .", "git -C w commit -m heavy.json",
             "git -c core.hooksPath=w commit -m heavy.json", "git commit -m heavy.json", "git commit --amend -m heavy.json",
             "git commit -m heavy.json -e", "git commit -m heavy.json x", "git commit -F heavy.json", "git add x; git commit -m heavy.json",
-            "git diff 'heavy.json'", "git log -p 'heavy.json'", "git show 'heavy.json'",
             f"printf 'x' > x.sh; bash x.sh; {run}", f"eval '{run}'", f"sh -c '{run}'",
             # quotes that the shell reads differently
-            'grep "a\\\nb" heavy.json', 'grep "a\\b" heavy.json', 'grep "a!b" heavy.json', 'grep "a`b`" heavy.json', 'grep "a$A" heavy.json',
-            "grep $'a' heavy.json", "grep 'a heavy.json", 'grep "a heavy.json', "grep a'b' heavy.json", 'grep a\\ b heavy.json',
-            'git commit -m "a\\\nb heavy.json"', f"git commit -m 'a' -m '{run}\\' '", 'grep x\theavy.json', 'grep x\r\nheavy.json',
+            'grep "a\\\nb" heavy.json', 'grep "a!b" heavy.json', 'grep "a`b`" heavy.json', 'grep "a$A" heavy.json',
+            "grep $'a' heavy.json", "grep 'a heavy.json", 'grep "a heavy.json', 'grep a\\ b heavy.json',
+            'git commit -m "a\\\nb heavy.json"', f"git commit -m 'a' -m '{run}\\' '", 'grep x\r\nheavy.json',
             # the three ways past the parser of e01c9d0
             'git diff --o"\\\n"utput=state/burst.json', doc + 'printf "\\\n-v" PATH /w/bin; cat n.md',   # backslash and line break
             doc + "printf %d 'a[$(sh n.md)]'", doc + "[ 'a[$(sh n.md)]' -eq 1 ]", doc + "test 'a[$(sh n.md)]' -eq 1",   # a subscript runs
@@ -423,6 +422,38 @@ class Burst(unittest.TestCase):
         ]
         for command in forms:
             self.assertTrue(self.lifts(command), command[:300])
+
+    def test_r6_a_command_that_only_reads_passes(self):
+        for command in (
+                # refused until a search could name the switch
+                'cd w && grep heavy.json x', 'grep heavy.json x | head', 'grep heavy.json x 2>&1', 'grep heavy.json ~/x',
+                'grep heavy.json x ', 'rg heavy.json .', "git diff 'heavy.json'", "git log -p 'heavy.json'", "git show 'heavy.json'",
+                'grep "a\\b" heavy.json', "grep a'b' heavy.json", 'grep x\theavy.json',
+                # the command itself, the other marks and a resumed run
+                "rg -n 'claude \"/heavy\"' docs | head -20", "grep -rn 'UserPromptSubmit' . | grep '/heavy'", 'cat state/heavy.json',
+                "sed -n '1,40p' burst.json; ls -la paused.json", "grep -rn 'kill -CONT' . | head"):
+            for tool in ('Bash', 'Monitor'):
+                with self.subTest(command, tool=tool):
+                    self.assertIsNone(self.gate(tool, tool_input={'command': command}))
+
+    def test_r7_a_reader_that_fails_refuses(self):
+        def fail(*_):
+            raise RuntimeError('broken')
+        for part in ('searches', 'types_heavy'):
+            with unittest.mock.patch.object(burst, part, fail):
+                for tool in ('Bash', 'Monitor'):
+                    with self.subTest(part, tool=tool):
+                        self.assertIn('Only the user', self.gate(tool, tool_input={'command': 'grep heavy.json x | head'}) or '')
+
+    def test_r7_monitor_is_read_like_bash(self):
+        for command in ('claude "/heavy"', 'echo /heavy | claude -p', 'echo {} > state/heavy.json', 'rm -f state/burst.json',
+                        'kill -CONT 41', 'grep heavy.json x > y.md', 'grep heavy.json x; claude "/heavy"'):
+            with self.subTest(command):
+                bash, monitor = (self.gate(tool, tool_input={'command': command}) for tool in ('Bash', 'Monitor'))
+                self.assertIn('Only the user', monitor or '')
+                self.assertIn('Write or Edit tool', monitor)
+                self.assertEqual(monitor, bash)
+        self.assertIsNone(self.gate('Monitor', tool_input={'command': 'tail -f build.log'}))
 
     def test_a_refused_shell_command_is_told_how_to_rephrase(self):
         bash = self.gate('Bash', tool_input={'command': 'claude "/heavy"'})

@@ -419,14 +419,14 @@ def types_heavy(command):
     return types_command(command, 'heavy')
 
 
-# Text that only mentions these things is let through in two forms, matched as a whole and with no shell parser: one grep, or
-# one git commit -m. Words are plain, strings are single-quoted or double-quoted without $ ` \\ !. Nothing else can run a program.
+# Text that only mentions these things is let through as a search (searches() below) or in two forms, matched as a whole and
+# with no shell parser: one grep, or one git commit -m. Words are plain, strings are single-quoted or double-quoted without $ ` \\ !. Nothing else can run a program.
 _ARG = r"""[\w./:,@%+-][\w./:=,@%+-]*|'[^']*'|"[^"$`\\!]*\""""
 _MSG = r"""(?:'[^']*'|"[^"$`\\!]*")"""
 PLAIN = re.compile(rf'grep(?: (?:{_ARG}))*|git commit(?: -a)? -a?m {_MSG}(?: -m {_MSG})*', re.ASCII)
 
 
-# A search, which handslevel.forges and pause.forges let through: every step of it only reads and
+# A search, which forges_heavy, handslevel.forges and pause.forges let through: every step of it only reads and
 # prints. One character, quoted string or operator is taken at a time, so the scan is linear. A word may join plain and
 # quoted parts (--include='*.py'); in double quotes a backslash stays as typed.
 _PIECE = r"""(?:[\w./:=,@%+~-]|'[^']*'|"(?:[^"$`\\!]|\\[^$`!\n])*")"""
@@ -484,10 +484,14 @@ def forges_heavy(tool, args):
 
     It stops the shortcuts, not a program written to get around it: anything that runs as the user can write these files.
     """
-    if tool == 'Bash':
-        command = str(args.get('command'))
-        return bool((types_heavy(command) or re.search(r'\b(heavy|burst|paused)\.json\b', command)
-                     or re.search(r'\bkill\s+(-s\s*)?-?(SIG)?(CONT|18|19)\b', command)) and not PLAIN.fullmatch(command))
+    if tool in ('Bash', 'Monitor'):
+        try:
+            command = str(args.get('command'))
+            names = (types_heavy(command) or re.search(r'\b(heavy|burst|paused)\.json\b', command)
+                     or re.search(r'\bkill\s+(-s\s*)?-?(SIG)?(CONT|18|19)\b', command))
+            return bool(names) and not PLAIN.fullmatch(command) and not searches(command)
+        except Exception:   # guard.py lets a call through when gate() fails, so a check that fails refuses here
+            return True
     if tool in ('Write', 'Edit', 'NotebookEdit'):
         path = os.path.realpath(os.path.expanduser(str(args.get('file_path') or args.get('notebook_path'))))
         return path.startswith(os.path.realpath(usage.STATE) + os.sep)
@@ -529,7 +533,7 @@ def gate(hook, once):
 
     if event == 'PreToolUse' and forges_heavy(tool, args):
         more = (" If the command only mentions /heavy, run the grep or the git commit -m '...' on its own, or write the text "
-                'with the Write or Edit tool.' if tool == 'Bash' else '')
+                'with the Write or Edit tool.' if tool in ('Bash', 'Monitor') else '')
         return out(permissionDecision='deny', permissionDecisionReason='Only the user can lift the usage limits, by '
                    'typing /heavy themselves. Ask them.' + more)
     if due():

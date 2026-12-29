@@ -2108,8 +2108,8 @@ class Gaps(unittest.TestCase):
 
 
 class Searches(unittest.TestCase):
-    """Searches that only mention the router, the pause or the level pass the forges() of pause.py and handslevel.py, and
-    nothing else does. burst.forges_heavy still takes one grep or one commit: tests.py holds the other forms."""
+    """Searches that only mention the router, the pause, the level or /heavy pass the forges() of pause.py and handslevel.py
+    and burst.forges_heavy, and nothing else does. burst.forges_heavy also takes one commit: tests.py holds its forms."""
 
     def forged(self, command):
         import burst, handslevel, pause
