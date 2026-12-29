@@ -2083,6 +2083,10 @@ class HandBack(unittest.TestCase):
             self.assertIn(text, worker)
         self.assertRegex(self.text('skills/save/writing.md'), r'record again\. For `already recorded`, only take the second copy out\.')
 
+    def test_the_rules_say_done_is_a_test_for_each_requirement(self):
+        understand = re.search(r'(?m)^1\. \*\*Understand\.\*\*.*', self.text('harness/rules/main.md'))[0]
+        self.assertRegex(understand, r'definition of done, a test or check for each requirement\. Given none, infer one, mark it `assumed`')
+
 
 class QueueCase(unittest.TestCase):
     """Runs the real cq against a fake `claude`."""
@@ -4881,6 +4885,18 @@ class Save(ProjectCase):
         self.edit(at, 'docs/specs/login.md', lambda t: t.replace('Status: Draft', 'Status: Agreed 2026-12-20'))
         self.ready('1. specs/login.md: Draft to Agreed')
         self.assertIn('\n+- R2. WHEN ten fail', self.read(f'docs/work/save-log/{os.path.basename(at)[len("save-"):]}.md'))
+
+    def test_a_spec_may_be_agreed_with_open_questions_that_have_a_plan_and_a_fallback(self):
+        with open(os.path.join(ROOT, 'skills', 'save', 'writing.md')) as f:
+            rule = f.read()
+        self.assertRegex(rule, r'An Agreed spec may keep open questions, each with the requirements it blocks, how to find out and what to do')
+        self.assertRegex(rule, r'(?m)^## Open questions\n- <question>\. Blocks: R1\. Check: .*\. Default: .*\(assumed, <date>\)$')
+        self.repo()
+        self.notes(spec=SPEC.replace('Status: Agreed 2026-12-01', 'Status: Draft'))
+        at = self.draft('docs/specs/login.md')
+        question = '## Open questions\n- How long is a lock? Blocks: R2. Check: ask support. Default: an hour (assumed, 2026-12-20)\n\n'
+        self.edit(at, 'docs/specs/login.md', SPEC.replace('## Check results', question + '## Check results'))
+        self.ready('1. specs/login.md: Draft to Agreed')
 
     def test_removed_decisions_are_listed_wherever_and_however_they_are_written(self):
         self.repo()
