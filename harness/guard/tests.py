@@ -1026,8 +1026,8 @@ class Spawns(unittest.TestCase):
         self.assertNotIn('orchestrators', self.told())
         self.assertIsNone(self.orchestrator(sid=self.sid + 'b'))
         logs = {n: os.stat(os.path.join(route.STATE, n)).st_mtime_ns for n in os.listdir(route.STATE) if n.startswith('spawns-')}
-        self.assertIn('5 of 6 orchestrators and 5 of 8 agents', self.told())   # it runs in another chat
-        self.assertIn('5 of 6 orchestrators and 5 of 8 agents', self.told(self.sid + 'b'))
+        self.assertIn('7 of 8 orchestrators and 7 of 8 agents', self.told())   # it runs in another chat
+        self.assertIn('7 of 8 orchestrators and 7 of 8 agents', self.told(self.sid + 'b'))
         self.assertEqual(logs, {n: os.stat(os.path.join(route.STATE, n)).st_mtime_ns for n in os.listdir(route.STATE)
                                 if n.startswith('spawns-')})   # looking does not make a log look fresh
 
@@ -1036,7 +1036,7 @@ class Spawns(unittest.TestCase):
             self.assertIsNone(self.spawn())
         self.assertNotIn('of 8 agents', self.told())
         self.assertIsNone(self.spawn())
-        self.assertIn('0 of 6 orchestrators and 7 of 8 agents', self.told())
+        self.assertIn('0 of 8 orchestrators and 7 of 8 agents', self.told())
         with unittest.mock.patch.object(route, 'main_agents', side_effect=ValueError):
             self.assertNotIn('of 8 agents', self.told())   # a failed count says nothing
 
@@ -1169,7 +1169,7 @@ class Spawns(unittest.TestCase):
     def orchestrator(self, sid=None, prompt=None):
         return self.spawn('orchestrator', prompt=prompt, sid=sid)
 
-    def test_six_orchestrators_at_once_across_all_chats(self):
+    def test_eight_orchestrators_at_once_across_all_chats(self):
         cap = route.ORCHESTRATORS_AT_ONCE
         for i in range(cap):
             self.assertFalse(self.denied(self.orchestrator(sid=self.sid + 'ab'[i % 2])), i)  # split across two chats
@@ -1177,17 +1177,20 @@ class Spawns(unittest.TestCase):
             out = self.orchestrator(sid=sid)
             self.assertTrue(self.denied(out), sid)
             self.assertIn(f'{cap} orchestrators are already running across all chats', self.reason(out))
+            self.assertIn('the limit is 8', self.reason(out))
             self.assertIn('some may run in other chats', self.reason(out))
             self.assertIn('send it again later', self.reason(out))
         retry = self.orchestrator(sid=self.sid + 'c', prompt='Retry: build the form')
         self.assertTrue(self.denied(retry))  # "Retry:" lifts only the duplicate check
-        self.assertFalse(self.denied(self.spawn('worker-sonnet', sid=self.sid + 'c')))  # other agents still start
+        out = self.spawn('worker-sonnet', sid=self.sid + 'c')  # they fill the main agents too
+        self.assertTrue(self.denied(out))
+        self.assertIn('8 agents started by main chats are already running', self.reason(out))
         save = {'subagent_type': 'worker-haiku', 'description': 'Save: typed entry', 'prompt': 'save it', 'model': 'haiku'}
         self.assertFalse(self.denied(route.decide(pre('Agent', self.sid + 'a', tool_input=save))))
 
     def test_the_limits_the_user_set(self):
         self.assertEqual((route.ORCHESTRATORS_AT_ONCE, route.MAIN_AGENTS_AT_ONCE, route.RUNNING, burst.AT_ONCE),
-                         (6, 8, {'orchestrator': 6, 'other': 2}, 20))
+                         (8, 8, {'orchestrator': 6, 'other': 2}, 20))
 
     def save(self, sid=None):
         args = {'subagent_type': 'worker-haiku', 'description': 'Save: typed entry', 'prompt': 'save it', 'model': 'haiku'}
@@ -1230,10 +1233,10 @@ class Spawns(unittest.TestCase):
         self.assertFalse(self.denied(self.spawn(parent='o2', parent_type='orchestrator')))
 
     def test_an_orchestrator_refusal_names_what_runs_and_stays_short(self):
-        for i in range(6):
+        for i in range(8):
             self.spawn('orchestrator', sid=self.sid + 'ab'[i % 2], description=f'Task {i} ' + 'long\nwords ' * 40)
         reason = self.reason(self.spawn('orchestrator', sid=self.sid + 'c'))
-        for part in ('6 orchestrators are already running', 'the limit is 6', 'Task 0 long words'):
+        for part in ('8 orchestrators are already running', 'the limit is 8', 'Task 0 long words'):
             self.assertIn(part, reason)
         self.assertLess(len(reason), 700)
         self.assertNotIn('\n', reason)
@@ -1300,7 +1303,9 @@ class Spawns(unittest.TestCase):
             for name in os.listdir(route.STATE):  # no spawn event in any chat for a long time
                 if name.endswith('.json'):
                     os.utime(os.path.join(route.STATE, name), (later - 7000, later - 7000))
-            with unittest.mock.patch('time.time', return_value=later):
+            room = route.ORCHESTRATORS_AT_ONCE + 1  # one more main agent than heads, so the write below can start
+            with unittest.mock.patch('time.time', return_value=later), \
+                    unittest.mock.patch.object(route, 'MAIN_AGENTS_AT_ONCE', room):
                 out = self.orchestrator(sid=self.sid + 'c')
                 self.assertTrue(self.denied(out), minutes)
                 self.assertFalse(self.denied(self.spawn('worker-sonnet', sid=self.sid + 'a')))  # a write in chat a
@@ -1377,11 +1382,11 @@ class Spawns(unittest.TestCase):
         path = self.head_with_workers(self.sid + 'a')
         for _ in range(route.ORCHESTRATORS_AT_ONCE - 1):
             self.assertIsNone(self.orchestrator(sid=self.sid + 'b'))
-        self.assertEqual(len(burst.subagents()), 9)
+        self.assertEqual(len(burst.subagents()), 11)
         self.assertEqual(len(burst.subagents(route.KEEP)), 3)   # the started ones
         self.assertTrue(self.denied(self.orchestrator(sid=self.sid + 'c')))
         self.says(path, self.STOPPED)
-        self.assertEqual(len(burst.subagents()), 5)
+        self.assertEqual(len(burst.subagents()), 7)
         self.assertEqual(burst.subagents(route.KEEP), [])
         self.assertFalse(self.denied(self.orchestrator(sid=self.sid + 'c')))
         self.assertTrue(self.denied(self.orchestrator(sid=self.sid + 'a')))   # one slot, in its own chat too

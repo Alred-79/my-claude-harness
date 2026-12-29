@@ -54,7 +54,7 @@ below the main conversation by default (CLAUDE_CODE_MAX_SUBAGENT_SPAWN_DEPTH cha
 import itertools, json, os, re, sys, time, types
 
 RUNNING = {'orchestrator': 6, 'other': 2}  # subagents running at once per parent; a main chat has no limit of its own
-ORCHESTRATORS_AT_ONCE = 6  # orchestrators running at once across all chats; a save takes no slot
+ORCHESTRATORS_AT_ONCE = 8 # orchestrators running at once across all chats; a save takes no slot
 MAIN_AGENTS_AT_ONCE = 8  # agents started by main chats, orchestrators included, at once across all chats; saves are free
 ORCHESTRATOR_SPAWNS = 15  # spawns per orchestrator task: helpers, builders, up to 4 review rounds and their fixes
 DUPLICATE_WINDOW = 600  # seconds a running identical spawn counts as a duplicate (bounds a missed SubagentStop)
