@@ -153,7 +153,7 @@ What the guard finds while no main chat is looking (in a subagent, or from `cq t
 
 Typing `/heavy`, before or after, lifts the first two until the window resets and resumes what was paused; so does the reset itself. Until then the skill also asks for Opus at high effort for orchestrators and the workers who design, build or review, and sends web research and connected app jobs to their own Sonnet workers. The Opus request is a rule and not a hook, while a hook still holds `web-researcher` and `research-worker` to Sonnet or Haiku. A headless or queued run cannot type it, also when a chat started that run, and tool calls that would type it, touch the guard's marks or resume a paused run are refused. That stops a shortcut, not a determined program.
 
-Plain read-only searches that name the pause or level scripts pass those two guards. For `/heavy` the rule is stricter. A shell command that only mentions it is let through in two forms, checked as a whole by one pattern and not parsed: a single `grep`, or a `git commit` with `-a`, `-m` or `-am` and quoted messages. Words are plain and strings are quoted without `$`, a backtick, a backslash or `!`. Anything else is refused: pipes, redirects, globs, variables, a second command, `cd`, `git -C` and `-c`, `rg` (its `--pre` runs a program), a here-document, a program. The refusal says to run the grep or the commit on its own, or to write the text with the Write or Edit tool.
+Plain read-only searches that name the pause or level scripts pass those two guards. A command through Bash or Monitor that only reads or searches may name `/heavy` too (`burst.forges_heavy` and `searches()`), and so may a single `grep` or a `git commit` with quoted messages. Anything else, or a check that fails, is refused. Write such text with the Write or Edit tool.
 
 A `claude -p` run started without your settings has no hooks, so it is found in the process list instead: by each tool call in your chats, and every 5 minutes by `cq tick` if you load the scheduler. That list has lost the quotes of each command, so a run whose `-p` comes after its prompt or after a flag the guard does not know is taken for an interactive chat: it is not counted or paused. Without the scheduler, nothing checks while every chat is idle. A burst inside those minutes can overshoot, a script that starts runs is only seen once they are going, and a paused run whose own script has a time limit may still be stopped by it. The numbers are fixed. They come from one user's logs and judgement, not a benchmark.
 
@@ -357,7 +357,7 @@ It has no setting to turn it off. It is a safety net, not a sandbox. A push hidd
 
 - `<<-`, `cat <<'EOF' > x.md`, `tee`, `mkdir ... &&` and two documents in one call are still refused.
 - A `.md` symlink to a flag file passes.
-- Documents naming `/heavy` are still refused.
+- A command that writes a document naming `/heavy` is refused.
 
 ### pushguard.py
 
