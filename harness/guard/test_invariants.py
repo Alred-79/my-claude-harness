@@ -1894,6 +1894,71 @@ class Gaps(unittest.TestCase):
                 surfaces(self, command, '')
 
 
+class Searches(unittest.TestCase):
+    """Searches that only mention the router, the pause or the level pass the forges() of pause.py and handslevel.py, and
+    nothing else does. burst.forges_heavy still takes one grep or one commit: tests.py holds the other forms."""
+
+    def forged(self, command):
+        import burst, handslevel, pause
+        return [name for name, forges in (('level', handslevel.forges), ('pause', pause.forges), ('heavy', burst.forges_heavy))
+                if forges('Bash', {'command': command})]
+
+    # Each holds one word for each check, so a search is only let through by its form.
+    NAMES = 'handslevel-x hold.json heavy.json'
+
+    def test_a_search_with_literal_words_passes(self):
+        for command in (r"grep -n 'hands\|route.py' harness/guard/x.py", r'grep -rn "hands_off\|route.py" . | head -20',
+                        r"rg -n 'pause.py|--unpause' harness 2>/dev/null | wc -l", 'git log --oneline -S"hold.json" -- a.py',
+                        'git diff HEAD~2 -- hold.json heavy.json handslevel-x', 'git show HEAD:hold.json 2>&1 | tail -5',
+                        r'git grep -n "import pause\|import handslevel"', "sed -n '1,40p' hold.json; sed -n 5p heavy.json",
+                        "sed -n '1,4p;9,$p' handslevel-x", 'ls -la hold.json && cat heavy.json || head -3 handslevel-x',
+                        "grep -rn --include='*.py' 'hold.json$' .", 'cat ~/x/hold.json\nwc -l heavy.json\n',
+                        'git --no-pager log -3 -- hold.json', 'git -C repo log -3 -- hold.json',
+                        'cd "/a b/c" && grep -n hold.json x', 'rg --pretty hold.json', 'grep "say \\"hold.json\\"" x'):
+            self.assertEqual(set(self.forged(command)) - {'heavy'}, set(), command)
+
+    def test_a_form_that_can_do_more_than_search_is_refused(self):
+        every = ['level', 'pause', 'heavy']
+        for form in ('grep x {} > y', 'grep x {} >> y', 'cat < {}', 'grep $(x) {}', 'grep "$X" {}', 'grep $X {}', 'grep `x` {}',
+                     'grep "`x`" {}', 'grep x {} | sh', 'grep x {} | tee y', 'cat {} | xargs rm', 'X=1 grep x {}',
+                     'grep x {} & ls', 'grep x {} |& cat', '(grep x {})', '{{ cat {}; }}', 'grep x {} 2>y', 'grep x {} 2>/dev/null2',
+                     'grep x {} &>/dev/null', 'grep x {}; touch y', 'cat <(ls) {}', 'cat > a.txt <<\'E\'\n{}\nE', 'cat {} "x',
+                     'rg --pre sh x {}', 'rg --pre=sh x {}', "rg '--pre' sh x {}", 'rg --p"re" sh x {}', "rg --pr'e=sh' x {}",
+                     'rg --hostname-bin sh x {}', 'rg "--hostname-bin=x" x {}', 'rg --pre-glob x --pre sh {}',
+                     'git -c a.b=c log {}', 'git log --output=x {}', "git diff '--output' x {}", 'git diff --outp=x {}',
+                     'git log --ext-diff {}', 'git log --ext {}', 'git show --textconv {}', 'git show --"textc"onv {}',
+                     'git grep -O {}', 'git grep -nOsh {}', "git grep '-Osh' {}", 'git grep --open-files-in-pager=sh {}',
+                     'git grep --op=sh {}', 'git --exec-path=x log {}', 'git -p log {}', 'git push {}', 'git add {}',
+                     "sed -n 's/a/b/w x' {}", "sed -n '1e x' {}", 'sed -n 1p -e x {}', 'sed -i 1p {}', 'sed 1p {}',
+                     'sed -n 1w {}', 'find . -name {}', 'awk 1 {}', 'cd "$X" && grep x {}', 'cd a && sh {}', 'python3 {}', 'touch {}', 'rm {}', "'x' {}", 'less {}'):
+            command = form.format(self.NAMES)
+            self.assertEqual(self.forged(command), every, command)
+        for command in ("grep '/handsoff' x | claude -p", "cat x.json | python3 route.py  # hands",
+                        "grep hands x | python3 harness/guard/route.py"):
+            self.assertIn('level', self.forged(command), command)
+
+    def test_a_long_command_is_not_read_as_a_search_and_the_scan_is_fast(self):
+        self.assertIn('level', self.forged('grep handslevel- ' + 'x ' * 10_000))
+        for part in ("a'b'", '"a"', '\\', "''", "a ", 'a|', '"\\a', '~', "'"):
+            start = time.time()
+            self.forged('grep handslevel- ' + part * (19_900 // len(part)) + ' $')
+            self.assertLess(time.time() - start, 1, part)
+
+    def test_an_agent_that_was_stopped_is_not_counted_as_running(self):
+        import pause
+        state = tempfile.mkdtemp(dir=TMP)
+        log = os.path.join(state, 'a1.jsonl')
+        with open(log, 'w') as f:
+            f.write('\n' + json.dumps({'type': 'user', 'message': {'content': [{'type': 'text',
+                                                                                'text': '[Request interrupted by user]'}]}}))
+        now = time.time()
+        spawns = [{'child': 'a1', 'parent': 'main', 't': now, 'log': log}, {'child': 'a2', 'parent': 'a1', 't': now},
+                  {'child': 'a3', 'parent': 'main', 't': now}]
+        with open(os.path.join(state, 'spawns-x.json'), 'w') as f:
+            json.dump({'spawns': spawns}, f)
+        self.assertEqual(pause.running(now, state), (1, 1))
+
+
 class SmallFixes(unittest.TestCase):
     def test_a_built_command_name_with_a_guarded_verb_is_not_read(self):
         for verb in ('merge', 'delete', 'comment', 'api', 'create', 'push', 'rm', 'commit', 'send-email'):

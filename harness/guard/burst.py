@@ -425,6 +425,59 @@ _MSG = r"""(?:'[^']*'|"[^"$`\\!]*")"""
 PLAIN = re.compile(rf'grep(?: (?:{_ARG}))*|git commit(?: -a)? -a?m {_MSG}(?: -m {_MSG})*', re.ASCII)
 
 
+# A search, which handslevel.forges and pause.forges let through: every step of it only reads and
+# prints. One character, quoted string or operator is taken at a time, so the scan is linear. A word may join plain and
+# quoted parts (--include='*.py'); in double quotes a backslash stays as typed.
+_PIECE = r"""(?:[\w./:=,@%+~-]|'[^']*'|"(?:[^"$`\\!]|\\[^$`!\n])*")"""
+_TOKEN = re.compile(r'[ \t]+|(?P<end>&&|\|\||\|(?!&)|;|\n)|2>(?:&1|/dev/null)(?![^\s;&|])'
+                    rf'|(?P<word>(?![=~]){_PIECE}+|~/{_PIECE}*)', re.ASCII)
+_QUOTED = re.compile(r"""'([^']*)'|"((?:[^"\\]|\\.)*)\"""", re.S)
+_READS = {'grep', 'ls', 'wc', 'head', 'tail', 'cat'}
+_LINES = re.compile(r'\d+(?:,(?:\d+|\$))?p(?:; ?\d+(?:,(?:\d+|\$))?p)*', re.ASCII)   # a sed script that prints line ranges
+# Options of git log, diff, show and grep that write a file or start a program. git takes any prefix of a long one.
+_GIT_RUNS = ('--output', '--open-files-in-pager', '--ext-diff', '--textconv')
+
+
+def _reads(words):
+    """Whether one step, given as its words with the quotes taken off, starts no program and writes nothing."""
+    name, rest = words[0], words[1:]
+    if name == 'cd':   # it only moves the searches after it, as LOOKING in handslevel.py allows
+        return len(rest) == 1 and rest[0][:1] != '-'
+    if name == 'sed':
+        return len(rest) > 1 and rest[0] == '-n' and bool(_LINES.fullmatch(rest[1])) and not any(w[:1] == '-' for w in rest[2:])
+    if name == 'rg':
+        return not any(re.match(r'--(?:pre|hostname-bin)(?![a-z])', w) for w in rest)
+    if name == 'git':
+        if rest[:1] == ['--no-pager']:
+            rest = rest[1:]
+        if rest[:1] == ['-C']:
+            rest = rest[2:]
+        return rest[:1] in (['grep'], ['log'], ['diff'], ['show']) and not any(
+            'O' in o if o[:2] != '--' else o.startswith('--output') or len(o) > 2 and any(run.startswith(o) for run in _GIT_RUNS)
+            for o in (w.partition('=')[0] for w in rest[1:] if w[:1] == '-'))
+    return name in _READS
+
+
+def searches(command):
+    """Whether the whole command is searches with literal words, joined by | ; && || or a new line, so naming the router, a
+    mark or a typed command in them does nothing. Nothing in it expands, and it redirects only by 2>&1 and 2>/dev/null."""
+    import handslevel
+    if len(command) > handslevel.LOOK_CAP:
+        return False
+    steps, at = [[]], 0
+    while at < len(command):
+        m = _TOKEN.match(command, at)
+        if not m:
+            return False
+        if m['end']:
+            steps.append([])
+        elif m['word']:
+            steps[-1].append(_QUOTED.sub(lambda q: q[2] if q[1] is None else q[1], m['word']))
+        at = m.end()
+    steps = [s for s in steps if s]
+    return all(map(_reads, steps)) and any(s[0] != 'cd' for s in steps)
+
+
 def forges_heavy(tool, args):
     """Whether a tool call would lift the limits in the user's place: type /heavy, touch the marks or resume a paused run.
 

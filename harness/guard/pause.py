@@ -176,7 +176,7 @@ def forges(tool, args):
     The first defence is that pause.py has no --pause: only route.py, on a typed /pause, sets the flag. This is the second layer.
     Bash, in any letter case: a command that types /pause or /unpause into the user's hooks (burst.types_command), runs this
     script with --unpause, runs or imports the module (`-m pause`, `import os, pause`, `__import__`, importlib, runpy) or names
-    the flag file. Reading stays free: one grep or one git commit -m passes, as in burst.forges_heavy, and so does writing a
+    the flag file. Reading stays free: searches (burst.searches) and one git commit -m pass, and so does writing a
     .md file by here-document (writes_doc). Other tools: a prompt that
     starts with /pause or /unpause, or a write aimed at the flag file, in any letter case, under any argument whose name ends in
     path. It refuses the known ways in, not every way: anything that runs as the user can write the file."""
@@ -194,7 +194,7 @@ def forges(tool, args):
                      or has(r'\b(?:import|from)\s+(?:[\w.]+\s*,\s*)*pause\b') or has(r'-m\s*pause\b')
                      or (has(r'__import__|importlib|import_module|runpy|run_path|run_module') and has(r'\bpause\b'))
                      or (has(r'\bpause\.py\b') and has(r'--(?:un)?pause\b')))
-                    and not burst.PLAIN.fullmatch(command))
+                    and not burst.PLAIN.fullmatch(command) and not burst.searches(command))
     if tool in ('Read', 'Grep', 'Glob'):
         return False
     if any(k == 'prompt' and isinstance(v, str) and re.match(r'\s*/(?:un)?pause\b', v) for k, v in args.items()):
@@ -223,8 +223,8 @@ def running(ref, state=None):
                 spawns = json.load(f).get('spawns', [])
         except (OSError, ValueError, AttributeError):
             continue
-        for s in spawns:
-            if (isinstance(s, dict) and s.get('child') and not s.get('stopped') and isinstance(s.get('t'), (int, float))
+        for s in route.live(spawns):   # an agent the user stopped, and those under it, no longer run
+            if (s.get('child') and not s.get('stopped') and isinstance(s.get('t'), (int, float))
                     and ref - s['t'] < route.RUN_TTL):
                 n += 1
                 chats.add(path)
