@@ -1906,6 +1906,24 @@ class Unread(unittest.TestCase):
             with self.subTest(command):
                 surfaces(self, command, 'inline code')
 
+    def test_a_backtick_in_python_counts_when_its_text_could_reach_a_shell(self):
+        inner = "python3 -c \"print('\\`git push\\`')\"\nEOF"
+        for shell in ('bash', 'sh', 'zsh', 'bash -s'):   # the outer here-document makes the escaped backtick live
+            with self.subTest(shell):
+                surfaces(self, f'{shell} <<EOF\n{inner}', 'inline code')
+        with self.subTest('a here-document in a here-document'):
+            surfaces(self, 'bash <<EOF\npython3 <<PY\nprint("\\`git push\\`")\nPY\nEOF', 'inline code')
+        code = "python3 -c 'print(\"`git push`\")'"
+        for form in ('bash -c "$({})"', 'bash <<< "$({})"', 'X=$({}); bash -c "$X"', 'X="$({})"; eval "$X"', '$({})', 'source <({})',
+                     '{} > x.sh; sh x.sh', '{} > x.sh && . ./x.sh', '{} > x.sh; ./x.sh', '{} > cat; ./cat', '{} | sudo bash', '{} | perl',
+                     '{} | xargs -I% sh -c %', '{} | xargs', 'watch {}', 'make "$({})"', 'python3 -c "import os; os.system(\'$({})\')"',
+                     '{} > x; python3 -c "import os; os.system(\'sh x\')"', '{} > x; $RUN x', '{} | tee >(sh)',
+                     '{} > x; find . -name x -exec sh {{}} +', '{} > .git/hooks/pre-commit; git commit --allow-empty -m x',
+                     '{} > x; git -c core.pager="sh x" log', '{} > x; git rebase -x "sh x" main', '{} > x; git bisect run sh x'):
+            with self.subTest(form):
+                self.assertIsNotNone(decide(payload(command=form.format(code)))[0])
+        allows(self, f'cd src && {code}', f'{code} | head -5; git status', f'{code} > notes.md; wc -l notes.md', f'grep -n x a.py; {code}')
+
 
 class Regressions(unittest.TestCase):
     def test_runner_verbs_are_found_three_words_deep(self):

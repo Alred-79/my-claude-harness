@@ -20,7 +20,9 @@ A few closed forms pass. Each of the first three must be the whole command:
 - `<tool> <verb> [<word>] --help` for a known tool and verb (HELPS), and `git <verb> --help`
 - `source <literal>.env` or `. <literal>.env`
 - one literal `git commit -m <msg> -- <paths>` may name a file that git rm took out before
-- a backtick inside inline python3 or pypy3 code starts nothing, unless the shell itself would expand it
+- a backtick inside inline python3 or pypy3 code starts nothing, unless the shell itself would expand it. It counts as
+  before when the command has a $(...), a launcher, code that starts a program, or any step but python3, pypy3, a read
+  only program, sed, sort, uniq or a git verb that reads or adds
 
 Variables are not followed. A $VAR in the command name passes unless another word is a guarded one (push, merge, delete,
 comment and the like). One in a git, gh,
@@ -317,6 +319,7 @@ class Ctx:
         self.subs, self.done = [], set()   # the texts of $(...) and backticks, and the indexes already read
         self.written, self.literal = [], []   # files written from other files, and from text in the command itself
         self.blind = False                 # a file is written to a path that still holds a $
+        self.ticks, self.plain = None, True   # python 3 code held only for its backticks, and whether every step is a plain one
         self.adr = 'decision' in (cwd + text).lower()   # whether an unknown path may be an ADR
 
     def state(self):
@@ -905,6 +908,8 @@ GUARDED_CODE = re.compile(
     r'\b(?:git|gh|npm|pnpm|yarn|bun|twine|cargo|gem|docker|podman|poetry|uv|' + '|'.join(sorted(CLOUD)) + r')\b.{0,80}?'
     r'\b(?:reset|checkout|restore|stash|clean|add|commit|switch|worktree|merge|comment|api|--prod|' +
     '|'.join(sorted(MUTATING - {'set', 'up', 'cp', 'mv', 'start'})) + r')\b', re.I | re.S)
+PYTHON3 = re.compile(r'(?:python|pypy)3[\d.]*')
+PLAIN_STEPS = {'sed', 'sort', 'uniq'}   # with Python 3, READ_ONLY and reading git verbs, the steps that run no text as a command
 # The words of a guarded step: outward ones, and git verbs that sweep, commit or reach out.
 OUTWARD_WORDS = {'push', 'publish', 'unpublish', 'deploy', 'redeploy', '--prod'}
 GIT_WORDS = (GIT_SWEEPERS - {'rm'}) | GIT_OUTWARD | {'commit', 'commit-tree', 'merge'}
@@ -920,9 +925,16 @@ def read_code(code, name, ctx):
     code = unmark(code)
     # Python 3 has no backtick syntax: outside a string or a comment it is a syntax error, so it starts nothing. What runs a
     # string needs a call, and those words are still searched for. A backtick the shell expands is judged as its own command.
-    starts = code.replace('`', ' ') if re.fullmatch(r'(?:python|pypy)3[\d.]*', name) else code
-    if STARTS_PROGRAM.search(starts) and GUARDED_CODE.search(code):
-        opaque(ctx, f'{name} running inline code that may start a guarded step')
+    # Its text may still reach a shell through another step, so analyse() lets it pass only when every step is a plain one.
+    starts = STARTS_PROGRAM.search(code.replace('`', ' ') if PYTHON3.fullmatch(name) else code)
+    if starts:
+        ctx.plain = False
+    if STARTS_PROGRAM.search(code) and GUARDED_CODE.search(code):
+        what = f'{name} running inline code that may start a guarded step'
+        if starts:
+            opaque(ctx, what)
+        else:
+            ctx.ticks = what
     names_adr(ADR_WORD.findall(code), ctx)
 
 
@@ -1021,6 +1033,7 @@ def simple(words, redirects, bodies, ctx, depth, piped=None, fed=False):
                 name == 'cat' and not [a for a in args if a != '-'] and here and not any(v and '$' in b for b, v in here))
             wrote(target, ctx, typed)
     if not words:
+        ctx.plain = ctx.plain and not ctx.via   # xargs alone
         return
     if '{' in ''.join(args):
         try:
@@ -1031,6 +1044,10 @@ def simple(words, redirects, bodies, ctx, depth, piped=None, fed=False):
     fed = fed or any('<' in op for op, _ in redirects)
     reads = name in READ_ONLY or name in ('for', 'select', 'case', '[[') or \
         (name == 'sed' and args[:1] == ['-n'] and re.fullmatch(r'[\d,;p\x03]+', ''.join(args[1:2])))   # sed -n 1,20p
+    verb = ''.join(args[2:3] if args[:1] == ['-C'] else args[:1]) if name == 'git' else ''
+    if depth or ctx.via or not (PYTHON3.fullmatch(name) or (first == name and (reads or name in PLAIN_STEPS)) or
+                                (verb != 'commit' and verb in GIT_READ_ONLY)):
+        ctx.plain = False
     if not reads and name not in WRITERS_ALL and name not in WRITERS_LAST and name not in ('dd', 'git') \
             and not name.startswith('git-'):
         names_adr(args, ctx)   # any other program that names an invariant ADR may write it
@@ -2064,9 +2081,12 @@ def analyse(hook):
         try:
             analyse_text(command, ctx)
         except Unreadable:   # a text the hook cannot split
+            ctx.plain = False
             if GUARDED_TEXT.search(command) or SHIPS.search(command) or DB_TASK.search(command) or 'decision' in cwd.lower() or \
                     any(all(w in command for w in entry) for entry in FORCED):
                 raise
+        if ctx.ticks and not ctx.plain:
+            opaque(ctx, ctx.ticks)
         if ctx.commits and not ctx.deny:
             scan_commits(ctx)
     elif tool in EDITS:
