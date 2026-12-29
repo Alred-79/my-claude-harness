@@ -194,7 +194,8 @@ DROPS = re.compile(r'\bdrop\s+(?:database|schema)\b', re.I)
 FORCED = [('prisma', 'migrate', 'deploy'), ('prisma', 'migrate', 'reset'), ('prisma', '--force-reset'),
           ('prisma', '--accept-data-loss'), ('drizzle-kit', 'push', '--force'), ('supabase', 'db', 'push'),
           ('amplify', 'push'), ('surge',), ('wrangler', 'd1', 'execute', '--remote')]
-DB_TASK = re.compile(r'db:(?:drop|reset)\S*')   # held as a word after any program: rails, rake, bundle exec, docker compose
+# Held as a word after any program: rails, rake, bundle exec, docker compose. A task may have a namespace (app:db:drop).
+DB_TASK = re.compile(r'(?:\A(?:[\w-]+:)*)?db:(?:migrate:)?(?:drop|reset|purge|truncate_all)\S*')
 INSTALL_VERBS = {'install', 'i', 'add', 'ci', 'remove', 'uninstall'}   # these only name packages
 # Outward verbs, aliases included (gh 2.73 `<group> <verb> --help` ALIASES: pr/issue/release/repo/gist new, secret and
 # variable remove; group aliases cs and rs).

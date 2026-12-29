@@ -2026,6 +2026,13 @@ class HandsOffReview(unittest.TestCase):
              'rg db:reset', 'git commit -m "explain db:drop"', '[ "$t" = db:drop ] && echo no'))
         self.assertEqual(run(json.dumps(payload(command="rails db:drop 'x")))[0], 2)   # a text that cannot be split
 
+    def test_a_nested_or_namespaced_database_drop_task_surfaces(self):
+        self.check_each(
+            ('rails db:migrate:reset', 'bundle exec rake db:migrate:reset:primary', 'rake app:db:drop', 'rake app:db:migrate:reset',
+             'rake my-engine:app:db:reset', 'rails db:purge', 'rails db:truncate_all', 'rake app:db:truncate_all'),
+            ('rails db:migrate', 'rails db:seed', 'rails db:rollback', 'rake app:db:migrate', 'rails db:migrate:status',
+             'rails db:migrate:redo', 'rails db:test:prepare', 'grep -rn app:db:drop lib', 'npm test -- --grep db:migrate:reset'))
+
 
 class Install(unittest.TestCase):
     def test_install_adds_and_uninstall_removes_the_hook(self):
