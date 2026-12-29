@@ -31,7 +31,7 @@ MAIN_CHAT = {
     'unpause': 'Only when you type /unpause: lets the held agents carry on and new agents start again.',
     'handsoff': 'Only when you type /handsoff: real forks in this chat go ahead on the recommendation, marked assumed.',
     'handson': 'Only when you type /handson: real forks in this chat are asked again. Every chat starts this way.',
-    'heavy': 'Only when you type /heavy: lifts the limits on fast usage and many agents until the 5-hour window resets.',
+    'heavy': 'Only when you type /heavy: lifts the limits on fast usage and many agents, and uses Opus at high effort, until the 5-hour window resets.',
 }
 
 

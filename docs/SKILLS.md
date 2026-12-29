@@ -24,7 +24,7 @@ Each worker has a card for the skills listed with its name below, and opens one 
 | `fix-issue` | Use when something is broken, flaky or wrong and the cause is not proven. | engineering-worker, worker-sonnet, worker-opus, frontend-worker, data-worker |
 | `handsoff` | Only when you type /handsoff: real forks in this chat go ahead on the recommendation, marked assumed. | main chat |
 | `handson` | Only when you type /handson: real forks in this chat are asked again. Every chat starts this way. | main chat |
-| `heavy` | Only when you type /heavy: lifts the limits on fast usage and many agents until the 5-hour window resets. | main chat |
+| `heavy` | Only when you type /heavy: lifts the limits on fast usage and many agents, and uses Opus at high effort, until the 5-hour window resets. | main chat |
 | `pause` | Only when you type /pause: holds every subagent in every chat at its next tool call and starts no new agent. | main chat |
 | `productionize` | Use when working code must survive real traffic, failures and rollbacks. | engineering-worker, worker-sonnet, worker-opus, review-worker |
 | `quick` | Only when you type /quick or say "quick question": the main chat does this one prompt itself, without subagents. Low effort only when /quick starts the prompt. | main chat |

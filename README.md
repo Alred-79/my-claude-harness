@@ -92,7 +92,7 @@ Many agents at once can use up your limit before you notice. A window below mean
 | 20 subagents and headless runs are already going, across all chats | The next one is refused |
 | A subagent or headless run passes 90 minutes | You are told once. It is not stopped. |
 
-Typing `/heavy` lifts the first two. A hook stops the easy ways for an agent to type it for you. The lift lasts until the window resets. It also resumes paused runs. The burst guard never pauses your open chats. Agents inside a Workflow are not counted toward the 20.
+Typing `/heavy` lifts the first two. A hook stops the easy ways for an agent to type it for you. The lift lasts until the window resets. It also resumes paused runs. Until then orchestrators and most workers run on Opus at high effort. The burst guard never pauses your open chats. Agents inside a Workflow are not counted toward the 20.
 
 The usage guard keeps a reserve so a limit does not catch you in the middle of a step.
 
