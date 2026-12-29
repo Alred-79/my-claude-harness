@@ -202,8 +202,9 @@ def news(entry, saves, handed, described=None):
     return bool(named) and not named[1].startswith('Save:') and not (told and told[1].strip() in handed and DELIVERED in note)
 
 
-# A report that passes its task on: a line of it opens on `HANDOFF:`.
-HANDED_ON = re.compile(r'(?m)^[ \t#*>_`-]*HANDOFF:')
+# A report that passes its task on: a line of it opens on `HANDOFF:` or is only that word, as a heading or bold too, and
+# what follows does not open on "none".
+HANDED_ON = re.compile(r'(?m)^[ \t#*>_`-]*(?:HANDOFF|Handoff)(?: block| BLOCK)?[*_`]*(?::|[ \t\r]*$)(?!\W*(?i:none)\b)')
 
 
 def lookup_calls(entry):

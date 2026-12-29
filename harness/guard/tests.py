@@ -5804,15 +5804,22 @@ class Wrapup(unittest.TestCase):
         self.assertIsNotNone(self.stop(log, session_id='mt1', background_tasks=self.RUNNING))
 
     def test_a_report_that_ends_on_a_handoff_block_waits_for_the_chains_end(self):
-        for text in ('HANDOFF: docs/plans/a.md\nGoal: build A.', 'Half built.\n\n**HANDOFF:** docs/plans/a.md\nGoal: A.'):
+        end = '\nGoal: build A.\nLeft: step 3.'
+        for text in ('HANDOFF: docs/plans/a.md' + end, 'Half built.\n\n**HANDOFF:** docs/plans/a.md' + end,
+                     *('Half built.\n\n' + head + end for head in (
+                         '## HANDOFF', '**HANDOFF**', 'HANDOFF', 'HANDOFF:', '## HANDOFF: docs/plans/a.md', '### Handoff',
+                         '**HANDOFF block**', 'HANDOFF BLOCK:', '---\n## HANDOFF  '))):
             report = self.reported('a1', text)
             for came in (report, self.mid_turn(report), self.notified('Build A', 'a1', text)):
                 log = self.two()[:3] + [came] + self.started('Build A, part 2', 'a2') + [self.said('The next one started.')]
                 self.assertIsNone(self.stop(log, session_id='ho1', background_tasks=self.RUNNING), text)
             log += [self.reported('a2', 'Built A.'), self.said('A is built.')]
             self.assertIsNotNone(self.stop(log, session_id='ho1'))
-        spoken = self.two() + [self.reported('a1', 'Built A. The HANDOFF: line now parses.'), self.REPLY]
-        self.assertIsNotNone(self.stop(spoken, session_id='ho2', background_tasks=self.RUNNING))
+        for text in ('Built A. The HANDOFF: line now parses.', 'HANDOFF blocks are now read in every form.',
+                     'Built A.\nHandoff is quicker now.', 'Built A.\nHANDOFF: none\nAll 14 tests pass.',
+                     'Built A.\n\n## HANDOFF\n\nNone needed.', 'Built A.\n- **HANDOFF:** none'):
+            spoken = self.two() + [self.reported('a1', text), self.REPLY]
+            self.assertIsNotNone(self.stop(spoken, session_id='ho2', background_tasks=self.RUNNING), text)
 
     def test_a_save_or_a_lookup_that_finishes_while_others_run_gets_no_wrapup(self):
         for what, kind in (('Save: the store', 'worker-haiku'), ('Find the config', 'Explore'),
@@ -5843,6 +5850,11 @@ class Wrapup(unittest.TestCase):
         for text in ('Decided' + '\n' * 20000 + 'x', '#' * 100000, '\n' * 20000 + 'Decided\n1. x'):
             began = time.time()
             wrapup.LIST_REPORT.search(text)
+            self.assertLess(time.time() - began, 0.2, text[:10])
+        for text in ('HANDOFF' + '\n' * 100000 + 'x', 'HANDOFF' + ' ' * 100000 + 'x', '#' * 100000, '\n' * 100000,
+                     'HANDOFF x\n' * 10000):
+            began = time.time()
+            wrapup.HANDED_ON.search(text)
             self.assertLess(time.time() - began, 0.2, text[:10])
 
 
