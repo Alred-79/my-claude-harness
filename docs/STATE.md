@@ -7,11 +7,11 @@ Where the work stands; finished work is taken out.
 - specs/save-cleanup.md: R1-R5 checked (2026-12-21); R3 changing in the save shrink (2026-12-24 18:56)
 
 ## Now
-- Holistic build: built and reviewed 2026-12-28. The follow-up (record on chat end, hands off save lists, hook gaps) and the long build changes are committed locally, under review, not pushed.
+- Release (new limits, handoffs, wrap-ups, fewer prompts, chat end record dropped): built, in review, not pushed.
 - Trial week: real work from 2026-12-20, then cut what went unused.
 
 ## Next
-1. Holistic build: use it for a week and note any everyday command the safety hook stops.
+1. Release: finish the review, then ask for the push. Then use it for a week and note any everyday command the safety hook stops.
 2. Count parallel launches after a week of real use.
 3. Trial week: restart open chats to load new hooks. See a SessionEnd release, a self-wake after reset and real Stop and SubagentStop payloads.
 
@@ -23,7 +23,7 @@ Where the work stands; finished work is taken out.
 - engineering-worker into worker-sonnet waits for the trial week.
 - Orchestrator vs plain Claude Code is unmeasured; leaning a 54-run test.
 - Orchestrator start context is 9,998 of 10,000 characters; new rules need a matching cut.
-- Untested: install with plugins, Linux, live hooks, usage-hold release, handoff token counts, "Apps:" worker in auto mode.
+- Untested: orchestrator handoff in an open chat, install with plugins, Linux, live hooks, usage-hold release, handoff token counts, "Apps:" worker in auto mode.
 - Explainer stays a snapshot of ed16c43. basecheck path unknown.
 - Small fixes: burst.py notice says "test runs" but README says `claude -p` runs. The humanizer rule names a skill the harness does not install. cross-chat-lock R2 and lock.py still say the orchestrator waits.
 - Link orphan specs save-flow, explain-changes and cost-optimizer in a later save.
