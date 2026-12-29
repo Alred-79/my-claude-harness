@@ -232,6 +232,9 @@ from without going back to your human partner. Cover:
 - the approach they picked, the ones that lost and why, the parts of the
   how they decided, and your own calls, marked as yours: under Decisions
 - what's left to the builder: under Decisions too
+- one line, `Right answers to check against:`, naming what already gives
+  them (a tool, a table, old output, a document) or `none`; tests use it
+  where it exists
 
 **Where it goes:** `docs/specs/<name>.md`, through the `save` skill. Send
 its worker now to put the spec in the waiting save as a `Draft` and return
@@ -260,6 +263,12 @@ under "Needs your call". A question they leave open goes under Open
 questions with what it blocks, how to check it and your default. It does
 not keep the spec a `Draft`. That's the only round of questions the check produces. Without
 a subagent tool, read the document as that builder yourself.
+
+**Scenarios.** With the requirements, show up to 5 scenarios that each
+cross two or more of them (what the user does, then what they see), so
+one yes covers both. The save worker writes them to
+`docs/plans/<name>-scenarios.md`. When your human partner is away or
+hands off is on, mark each one `assumed` and go on.
 
 <HARD-GATE>
 Nothing gets built until your human partner approves the design: the

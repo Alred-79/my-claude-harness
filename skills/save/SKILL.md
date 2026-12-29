@@ -11,8 +11,8 @@ Saving settles conflicts. Clear decisions are recorded in the background, with n
 
 **The test: did the user choose it in this chat?** Silence, a question, a change of subject or "interesting" chooses nothing, and a yes covers only what it answered. Paraphrase, never quote. A save only records: a command still to run is no entry.
 
-- **Record** (job end, a save reminder, after a compaction): what the user settled, changed, dropped or parked, and why. `Draft to Agreed` only if they saw the requirements and each open question names what it blocks, how to check it and a default. Pruning stale and non decision content, and finished work (its plan and `docs/work/<task>/` paths). Recording starts no build.
-- **Ask** (kept by `project.py --ask` until `/save`): a clash across time or chats, a new choice reversing a recorded decision, every `assumed` choice from an orchestrator or hands off, a recorded decision about to be shrunk or removed. Each gets a recommendation.
+- **Record** (job end, a save reminder, after a compaction): what the user settled, changed, dropped or parked, and why. `Draft to Agreed` only if they saw the requirements and each open question names what it blocks, how to check it and a default. Pruning stale and non decision content, and finished work (its plan and `docs/work/<task>/` paths). Recording starts no build. A **reversal** is settled too: the user names a saved choice and gives a new one or says it no longer holds. That is the yes: record it with `--reverses` and name old and new in one line in your next reply or report. One made on an earlier day, or read from a compaction summary, carries the day of the user's message; day unknown, ask.
+- **Ask** (kept by `project.py --ask` until `/save`): a clash across time or chats that no reversal settles, a reversal that goes against an invariant or is only a question, a maybe, a passing remark or an agent's suggestion the user did not accept, every `assumed` choice from an orchestrator or hands off, a recorded decision about to be shrunk or removed. Each gets a recommendation.
 
 An orchestrator records its own work before it returns. If nothing is new and nothing waits, stop without a word.
 
@@ -22,7 +22,7 @@ Start a new `worker-haiku` with `model: haiku` for each job, or `worker-sonnet` 
 
 - the absolute path of `writing.md` in this skill's folder, and the job: record (reminders and job end), prepare (`/save`), revise, apply or discard
 - the folder of the project discussed, or the draft folder a session start named
-- the date, the headline, the entries by group, which are the user's own changes (never a clash, `assumed` or ask one), and the unlisted jobs
+- the date, the headline, the entries by group, which are the user's own changes (never a clash, `assumed` or ask one), each reversal's old line and the day it was said, and the unlisted jobs
 
 ## 3. Show the list
 

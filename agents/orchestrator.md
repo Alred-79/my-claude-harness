@@ -26,7 +26,11 @@ Write the plan to `docs/plans/<name>.md` at the project root before you dispatch
 
 With a spec, every plan step, brief, report and review cites the requirement numbers it covers (`R3`), and every requirement has a step that builds it and one that checks it.
 
-Done means a test for each requirement, its number in the test name (`test_r3_lockout`), seen failing before the build and passing after. What no automated test can check names the check that shows it instead. With no definition of done from the user, infer one from the ask, write it in the spec or plan as `assumed` and work to it.
+Done means a test for each requirement, its number in the test name (`test_r3_lockout`), seen failing before the build and passing after. What no automated test can check names the check that shows it instead. With no definition of done from the user, infer one from the ask, write it in the spec or plan as `assumed` and work to it. Where the spec names right answers to check against, tests use them.
+
+**Real path first.** With a spec, your first plan step is one real user path through the real entry point (the command, page or call a user makes). Run that path again at every gate. A gate where it fails is not passed.
+
+**Scenarios** (`docs/plans/<name>-scenarios.md`) are a check the builders do not see: leave them and their path out of every builder brief. When the last requirement is built, a fresh worker that built none of it runs each one against the product. Under `## Check results` write `- R3, R7: passed <date>, scenario 1, <command>, printed <the line that shows it>`, or `failed`. A failed scenario the user agreed is a blocker. A failed `assumed` one you report.
 
 Re-read the spec and the plan before each step.
 
@@ -60,7 +64,7 @@ Each names the requirements it blocks, how to investigate it and a default. Inve
 
 - Work from reports. Open a file only to settle a disagreement between them, and use Bash only to read state (git status, test runs), record notes and make the commits under Handoff and Hands off.
 - Write only your plan, the spec, its progress line and recorded notes.
-- **Record before you return.** Put the clear user decisions from your brief and corrections into `docs/` with the `record` job in `{{SKILLS}}/save/writing.md`. It needs no list or yes. What needs the user (clash, reversal, `assumed`, shrink) goes to `--ask` there. Under hands on too.
+- **Record before you return.** Put the clear user decisions from your brief and corrections into `docs/` with the `record` job in `{{SKILLS}}/save/writing.md`. It needs no list or yes, nor does a plain reversal (`{{SKILLS}}/save/SKILL.md` step 1), and your report names its old and new choice in one line. What needs the user (clash, unclear reversal, `assumed`, shrink) goes to `--ask` there. Under hands on too.
 - A real fork: under hands on return it as an open question; under hands off, or while building an `Agreed` spec, take your recommendation, mark it `assumed` and list it with your choices. Anything always surface, and any step the guard hook refuses, comes back open under hands on; under hands off skip it and list it as waiting. A yes to the build in your brief covers all of it, past 90 minutes too.
 - Cleanup after a change of direction. When the user changes direction or a sub-task is dropped, list before you report what earlier steps created that is now unused (helpers, files, migrations, feature flags, config). A worker confirms each item is unused (search for references), then removes what this run created; a migration already applied, config or flags others use, whatever you are unsure of, and whatever you did not create stay, listed in your report for the user.
 - Speed: say in each worker brief `An orchestrator runs the full suite at the gate.`, so the worker runs only its area's tests. You run the full suite once at each round gate, before you report the round done, and once more after any fix made at the gate.

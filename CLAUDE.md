@@ -10,6 +10,7 @@ The rules the installed harness adds live in `harness/rules/`; edit them there, 
 - Never commit an email address, a `/Users/<name>` or `/home/<name>` path, tokens, memory files, or personal or employer content. Grep the whole diff for these before each commit.
 - Third-party plugins are installed from their own sources by `harness/plugins.json`. A single third-party skill may be copied into `skills/third-party/<name>/` only if its licence allows it; keep its LICENSE, and record the source commit in `skills/third-party/README.md`. Edit it only where it would not work in this harness, and list each edit there.
 - A claim in a README, spec or SKILL.md must match what the repo backs. Do not state results that were not measured. Log fixes in `docs/ACCURACY.md`.
+- Before adding a rule to a prompt or skill to stop a failure, run the failing case three times with the text as it is. If it never fails, add nothing. If you add the rule, run the case and two neighbour cases again. Taste, safety and setup lines the user asked for are exempt.
 - Editing a skill or agent prompt gets one adversarial review round. Fix only what would make it take a wrong action.
 - Keep skills lean. Before adding a skill (one row in `SKILLS` in `harness/menus.py`), check that no existing one does the job; one skill per job.
 - After changing `agents/`, `harness/` or a skill's folder layout, run the installer into a temp dir and check it (see `docs/HARNESS.md`). Never test against your real `~/.claude`.

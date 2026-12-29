@@ -6,6 +6,8 @@ To **apply** or **discard**, run `project.py --apply <project>` or `--discard <p
 
 To **record** (no list), do steps 1 to 3 with `--draft <project> --record <files>` in step 1, keeping a waiting list out, then `project.py --record <project> "<headline>"` and return its output. It refuses (`Needs the user: ...`, nothing written) a recorded line taken out, moved, reworded or retagged and a changed invariant. It also holds an `assumed` line retagged, reworded or moved so it reads as the user's or as a recorded decision. For each, run `project.py --ask <project> <clash|reversal|assumed|shrink> "<paraphrase>" --rec "<recommendation>"`, take it out of the copies and record again. For `already recorded`, only take the second copy out. If nothing else is new, run `--discard <project>`. Do the same for each clash and `assumed` choice. A quoted span is refused.
 
+A **reversal** (SKILL.md step 1) gets a save of its own: one for each, apart from all other entries. Draft, take the old line out of every note that states it and add one new line tagged `you`. With no new choice that line is `Not doing <X>`, or `<X> is open again` where the old line was a `Not doing`. Run `project.py --record <project> "<headline>" --reverses "<the old line's first 8 words>"`, adding `--said <day>` when the brief dates it before today, and return its output. If it is held, discard and queue it with `--ask <project> reversal`.
+
 To **prepare** (`/save`), first **record** the brief's entries as above, in their own draft. If they change nothing, run `--discard <draft>` and go on. Then run `project.py --asks <project>`. When the brief says the user turned down queued items, run `project.py --asks <project> --drop <ID,...>` with their ids to close them, and leave them off `list.md`. If nothing waits, return the `Recorded:` line, or say nothing waits, and stop. To **prepare** what waits, or to **revise**:
 
 1. **Draft.** Run `project.py --draft <project> docs/PROJECT.md docs/STATE.md <every other file you will change>` and edit the copies, `<draft>/new/docs/...`. `foreign`: leave it and return it (`--trust <project>` first only if the brief says the user confirmed those notes are theirs). If it says a file changed, run `--discard <project>`, draft again and redo the items of the old draft's `list.md`.
@@ -14,7 +16,7 @@ To **prepare** (`/save`), first **record** the brief's entries as above, in thei
    - A recorded decision is a line tagged `you` or `agreed` (text may follow) or ending in a bare `(YYYY-MM-DD)`, an untagged item under a Decisions heading, or in `docs/notes/` or `docs/decisions/` but not under Later or in `docs/notes/later.md`, or an Agreed spec's requirement; `assumed` never is. It changes only where the brief marks the user's change. A stale one stays, asked (`--ask ... shrink`) with `Recommended: keep`; a stale `assumed` line gets `Recommended: drop`.
    - Changed choice: replace it everywhere in `docs/`. If its old line linked an ADR in `decisions/`, put `Superseded <date> by <new choice>.` under that ADR's title. Return any plan that still holds the old one.
    - Dropped: a `Not doing` line under Decisions, and out of Later. Delete the copy of a dropped spec. Parked: a Later line.
-   - Finished work: out of Now and Progress. Delete the copy of its plan (and `-code.md`). Draft its spec too, for its check results and facts worth keeping from `docs/work/<task>/`; leave that folder.
+   - Finished work: out of Now and Progress. Delete the copy of its plan (and `-code.md`, `-scenarios.md`). Draft its spec too, for its check results and facts worth keeping from `docs/work/<task>/`; leave that folder.
    - Over a limit: shorten prose, move unrecorded lines. Then, only in `/save`, recorded lines unchanged, a feature's into its spec's Decisions, one area into `docs/notes/<area>.md`; when recording, `--ask ... shrink`. Over 7 Later ideas: move the oldest to `docs/notes/later.md` under a `## Later` heading, linked from Decisions.
    - Old layout (`decisions/`, `ideas/`, `HISTORY.md`, a Features section): write nothing new there; move an item you touch.
 4. **List** (prepare and revise only). Write `<draft>/list.md` with what `--asks` shows and what these steps raise, nothing else; pruning and clear decisions stay off it. Write each item and the stored line it adds in the shapes below, so both start with the same words. An item states or replaces a line when it holds the line's first 8 words in a row (all of them if fewer), counting `Why`/`Not` and any word up to there; the tag and closing links are skipped; case and punctuation are ignored. `--ready` refuses unless:
@@ -98,6 +100,8 @@ Where the work stands; finished work is taken out.
 Status: Draft
 
 <why: the need, and who has it>
+
+Right answers to check against: <what already gives them, or none>
 
 ## Requirements
 - R1. WHEN <X>, THEN <Y>.
