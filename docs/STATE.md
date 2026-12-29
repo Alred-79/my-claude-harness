@@ -22,8 +22,8 @@ Where the work stands; finished work is taken out.
 - Gate choices in 1873147; leaning keep all three.
 - engineering-worker into worker-sonnet waits for the trial week.
 - Orchestrator vs plain Claude Code is unmeasured; leaning a 54-run test.
-- Orchestrator start context is 9,998 of 10,000 characters; new rules need a matching cut.
-- Untested: orchestrator handoff in an open chat, install with plugins, Linux, live hooks, usage-hold release, handoff token counts, "Apps:" worker in auto mode.
+- Orchestrator start context is 9,987 of 10,000 characters; new rules need a matching cut.
+- Untested: install with plugins, Linux, live hooks, usage-hold release, handoff token counts, "Apps:" worker in auto mode.
 - Explainer stays a snapshot of ed16c43. basecheck path unknown.
 - Small fixes: burst.py notice says "test runs" but README says `claude -p` runs. The humanizer rule names a skill the harness does not install. cross-chat-lock R2 and lock.py still say the orchestrator waits.
 - Link orphan specs save-flow, explain-changes and cost-optimizer in a later save.
