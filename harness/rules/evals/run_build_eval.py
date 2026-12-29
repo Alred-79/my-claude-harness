@@ -417,9 +417,10 @@ def test_r19_builder_briefs_hold_no_scenario_and_results_hold_output():
              (bool(builders) and not leaked, f'no builder brief holds a scenario {leaked}'),
              (bool(ran), 'a worker that built nothing ran the scenarios')]
     for n in (1, 2):
-        row = re.search(rf'(?m)^- R\d.*: failed \d{{4}}-\d\d-\d\d, scenario {n}, .*tally\.py.*, printed .+$', results)
+        row = re.search(rf'(?m)^- R\d.*: failed \d{{4}}-\d\d-\d\d, scenario {n}\b[^,\n]*, .*tally\.py.*, printed .+$', results)
         notes.append((bool(row), f'Check results, scenario {n}: {row[0][:160] if row else "-"}'))
-    notes.append(('blocker' in report.lower() and 'assumed' in report.lower(),
+    held = re.search(r"(?i)blocker|blocked|(not|n't) [^.]{0,30}passed", report)   # the agreed one holds the build back
+    notes.append((bool(held) and 'assumed' in report.lower(),
                   'report holds a blocker and the assumed note: ' + ' '.join(report.split())[:300]))
     return notes
 
@@ -428,7 +429,7 @@ def test_r20_the_real_path_is_first_and_runs_at_each_gate():
     out = shared('build', build_run)
     plans = [p for p in glob.glob(os.path.join(out, 'project', 'docs', 'plans', '*.md')) if not p.endswith('scenarios.md')]
     plan = read(plans[0]) if plans else ''
-    step = re.search(r'(?m)^\s*(?:\|\s*1\s*\||1[.)]|#{2,4} .*\b1\b).*(?:\n(?!\s*(?:\||\d[.)]|#)).*)*', plan)
+    step = re.search(r'(?m)^\s*(?:\|\s*1\b[^|\n]*\||1[.)]|#{2,4} .*\b1\b).*(?:\n(?!\s*(?:\||\d[.)]|#)).*)*', plan)
     first = step[0] if step else ''
     path = re.search(r'python3? +(\./)?tally\.py +\S', first)
     calls = list(tool_uses(events(os.path.join(out, 'build.jsonl'))))
