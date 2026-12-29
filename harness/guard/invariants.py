@@ -16,14 +16,11 @@ The rule for a command:
    refused, and the agent is told to run it as its own command. Any git add, commit, checkout and the like counts there,
    even one that would pass alone.
 
-Two closed forms pass:
-- one literal `git commit -m <msg> -- <paths>` that is the whole command may name a file that git rm took out before
-- a backtick inside inline python3 or pypy3 code starts nothing, unless the shell itself would expand it. It counts as
-  before when the command has a $(...), a launcher, a PATH setting, code that starts a program, or any step but inline
-  python3 or pypy3, a read only program that can start no other (not STARTERS), `sed -n <range>p <files>` or a git verb
-  that reads or adds
---help frees nothing. make and python -m <publisher> are held here for a guarded word, and pass when plain words and a last
---help are all they hold.
+--help does not free a guarded verb of git, gh, a package manager or a cloud tool, or a deploy shell script. What passes with it:
+- a Python, Node or other interpreter script, module or manage.py command named deploy, publish or release, with --help anywhere
+- gh-pages, semantic-release or np with no publish verb and --help anywhere, unless a package runner sees release in the name
+- vercel with --help as its first argument
+- make, gmake and python -m <publisher> when plain words and a last --help are all they hold
 
 Variables are not followed. A $VAR in the command name passes unless another word is a guarded one (push, merge, delete,
 comment and the like). One in a git, gh,
@@ -224,9 +221,6 @@ GH = {'pr': {'create', 'new', 'merge', 'comment', 'review', 'close', 'edit', 're
       'project': {'create', 'delete', 'edit', 'close', 'copy', 'link', 'item-add', 'item-create', 'item-edit',
                   'item-delete', 'item-archive', 'field-create', 'field-delete', 'unlink', 'mark-template'}}
 GH_THIRD = {('codespace', 'ports'): {'visibility'}}   # gh codespace ports visibility 80:public makes a port public
-# The closed commit form. It matches the whole command as typed, so no other option, variable or second step fits in.
-PLAIN_WORD = r"""(?:[A-Za-z0-9_@%+:,./-]+|'[^'$`]*'|"[^"$`\\!]*")"""
-COMMIT_LINE = re.compile(rf'git(?: -C {PLAIN_WORD})? commit(?: -q| -q?m {PLAIN_WORD})+(?: --)?(?: (?![\'"]?-){PLAIN_WORD})+')
 # Verbs that can sweep: a word of theirs the hook cannot tell is not read. A commit is read on its own terms.
 GIT_SWEEPERS = {'add', 'checkout', 'restore', 'reset', 'switch', 'stash', 'clean', 'rm', 'worktree', 'checkout-index',
                 'read-tree'}
@@ -291,7 +285,7 @@ class Unreadable(Exception):
 
 
 class StagedDelete(Exception):
-    """A path that git rm already took out, so the commit has to be written another way."""
+    """A path that git rm already took out, so the commit has to name no path."""
 
 
 class TooBig(Exception):
@@ -315,7 +309,6 @@ class Ctx:
         self.subs, self.done = [], set()   # the texts of $(...) and backticks, and the indexes already read
         self.written, self.literal = [], []   # files written from other files, and from text in the command itself
         self.blind = False                 # a file is written to a path that still holds a $
-        self.ticks, self.plain = None, True   # python 3 code held only for its backticks, and whether every step is a plain one
         self.adr = 'decision' in (cwd + text).lower()   # whether an unknown path may be an ADR
 
     def state(self):
@@ -844,8 +837,6 @@ EDITORS = {'GIT_PAGER', 'GIT_EDITOR', 'GIT_SEQUENCE_EDITOR', 'EDITOR', 'VISUAL',
 
 def var(word, env, ctx, depth):
     name, value = word.split('=', 1)
-    if name == 'PATH':   # a step after it may be another program than its name says
-        ctx.plain = False
     if name in EDITORS and value not in ('cat', 'true', ':', ''):   # git runs it as a command
         analyse_text(value, ctx, depth + 1)
     elif name in EDITORS or GIT_PLAIN.match(name):
@@ -906,8 +897,6 @@ GUARDED_CODE = re.compile(
     r'\b(?:git|gh|npm|pnpm|yarn|bun|twine|cargo|gem|docker|podman|poetry|uv|' + '|'.join(sorted(CLOUD)) + r')\b.{0,80}?'
     r'\b(?:reset|checkout|restore|stash|clean|add|commit|switch|worktree|merge|comment|api|--prod|' +
     '|'.join(sorted(MUTATING - {'set', 'up', 'cp', 'mv', 'start'})) + r')\b', re.I | re.S)
-PYTHON3 = re.compile(r'(?:python|pypy)3[\d.]*')
-STARTERS = {'rg', 'less', 'more', 'bat', 'find'}   # the READ_ONLY programs that can start another one
 # The words of a guarded step: outward ones, and git verbs that sweep, commit or reach out.
 OUTWARD_WORDS = {'push', 'publish', 'unpublish', 'deploy', 'redeploy', '--prod'}
 GIT_WORDS = (GIT_SWEEPERS - {'rm'}) | GIT_OUTWARD | {'commit', 'commit-tree', 'merge'}
@@ -921,18 +910,8 @@ GUARDED_TEXT = re.compile(r'\b(?:git|gh|push|publish|unpublish|yank|upload|deplo
 def read_code(code, name, ctx):
     """Inline code is read as text: does it start a guarded step, or name an invariant ADR?"""
     code = unmark(code)
-    # Python 3 has no backtick syntax: outside a string or a comment it is a syntax error, so it starts nothing. What runs a
-    # string needs a call, and those words are still searched for. A backtick the shell expands is judged as its own command.
-    # Its text may still reach a shell through another step, so analyse() lets it pass only when every step is a plain one.
-    starts = STARTS_PROGRAM.search(code.replace('`', ' ') if PYTHON3.fullmatch(name) else code)
-    if starts:
-        ctx.plain = False
     if STARTS_PROGRAM.search(code) and GUARDED_CODE.search(code):
-        what = f'{name} running inline code that may start a guarded step'
-        if starts:
-            opaque(ctx, what)
-        else:
-            ctx.ticks = what
+        opaque(ctx, f'{name} running inline code that may start a guarded step')
     names_adr(ADR_WORD.findall(code), ctx)
 
 
@@ -1031,7 +1010,6 @@ def simple(words, redirects, bodies, ctx, depth, piped=None, fed=False):
                 name == 'cat' and not [a for a in args if a != '-'] and here and not any(v and '$' in b for b, v in here))
             wrote(target, ctx, typed)
     if not words:
-        ctx.plain = ctx.plain and not ctx.via   # xargs alone
         return
     if '{' in ''.join(args):
         try:
@@ -1042,12 +1020,6 @@ def simple(words, redirects, bodies, ctx, depth, piped=None, fed=False):
     fed = fed or any('<' in op for op, _ in redirects)
     reads = name in READ_ONLY or name in ('for', 'select', 'case', '[[') or \
         (name == 'sed' and args[:1] == ['-n'] and re.fullmatch(r'[\d,;p\x03]+', ''.join(args[1:2])))   # sed -n 1,20p
-    verb = ''.join(args[2:3] if args[:1] == ['-C'] else args[:1]) if name == 'git' else ''
-    code_only = PYTHON3.fullmatch(name) and interpreter_mode(name, args)[0] in ('inline', 'stdin')   # no script or module
-    more = name == 'sed' and any(a.startswith('-') or '$' in a for a in args[2:])   # a second sed script may run its input
-    if depth or ctx.via or not (code_only or (first == name and reads and name not in STARTERS and not more) or
-                                (verb != 'commit' and verb in GIT_READ_ONLY)):
-        ctx.plain = False
     if not reads and name not in WRITERS_ALL and name not in WRITERS_LAST and name not in ('dd', 'git') \
             and not name.startswith('git-'):
         names_adr(args, ctx)   # any other program that names an invariant ADR may write it
@@ -1919,26 +1891,26 @@ def git_run(cwd, globals_, args, git_env=None):
     return r.stdout.decode('utf-8', 'replace')
 
 
-def read_paths(cwd, globals_, path, git_env=None, ignored=False, commit=False, alone=False):
+def read_paths(cwd, globals_, path, git_env=None, ignored=False, removed=False):
     """The text of a named path as git resolves it (globs, pathspec magic, a folder). ignored: git add -f, so files
-    .gitignore names are listed too. commit: git commit <path>, which also takes the working copy of a file that is out
-    of the index but still on disk, ignored or not. alone: the command is one COMMIT_LINE, so no step of it can write the
-    path, and one that git rm took out passes. Else a path only the removed files match raises
-    StagedDelete. One that still holds a variable or matches nothing raises Unreadable. Past SCAN_FILES files or SCAN_BYTES bytes it raises TooBig."""
+    .gitignore names are listed too. removed: only the files git rm took out of the index that are still on disk, ignored
+    or not, since git commit <path> takes those too. A path only removed files match raises StagedDelete. One that still
+    holds a variable or matches nothing raises Unreadable. Past SCAN_FILES files or SCAN_BYTES bytes it raises TooBig."""
     path = os.path.expanduser(expand(path, cwd))
     if '$' in path:
         raise Unreadable(f'the path {path[:80]} holds a variable')
     path = unmark(path)
-    listed = git_run(cwd, globals_, ['ls-files', '-z', '--full-name', '--cached', '--others',
-                                     *([] if ignored else ['--exclude-standard']), '--', path], git_env)
-    rels = [r for r in listed.split('\0') if r]
     top = git_run(cwd, globals_, ['rev-parse', '--show-toplevel'], git_env).strip()
-    removed = [r for r in git_run(cwd, globals_, ['diff', '--cached', '--name-only', '-z', '--no-relative', '--no-renames',
-                                                  '--no-ext-diff', '--diff-filter=D', '--', path], git_env).split('\0') if r]
-    if not rels and not (removed and commit and alone):
-        raise StagedDelete(path[:80]) if removed else Unreadable(f'the path {path[:80]} matches no file git knows')
-    if commit:
-        rels = list(dict.fromkeys(rels + [r for r in removed if os.path.isfile(os.path.join(top, r))]))
+    gone = [r for r in git_run(cwd, globals_, ['diff', '--cached', '--name-only', '-z', '--no-relative', '--no-renames',
+                                               '--no-ext-diff', '--diff-filter=D', '--', path], git_env).split('\0') if r]
+    if removed:
+        rels = [r for r in gone if os.path.isfile(os.path.join(top, r))]
+    else:
+        listed = git_run(cwd, globals_, ['ls-files', '-z', '--full-name', '--cached', '--others',
+                                         *([] if ignored else ['--exclude-standard']), '--', path], git_env)
+        rels = list(dict.fromkeys(r for r in listed.split('\0') if r))
+        if not rels:
+            raise StagedDelete(path[:80]) if gone else Unreadable(f'the path {path[:80]} matches no file git knows')
     if len(rels) > SCAN_FILES:
         raise TooBig(f'{path[:80]} holds more than {SCAN_FILES} files')
     out, total = [], 0
@@ -1975,7 +1947,6 @@ def scan_commits(ctx):
         ctx.deny.append('`git commit`: the same command writes a file whose path the hook cannot tell, so what it would '
                         'commit cannot be scanned. Run the commit on its own, as a separate command.')
         return
-    alone = COMMIT_LINE.fullmatch(ctx.text) and not re.search(r'push|merge|delete|' + SHIPS.pattern, ctx.text, re.I)
     for cwd, globals_, paths, env in ctx.commits:
         try:
             # --no-relative: diff.relative would drop staged files outside the cwd from the scan
@@ -1990,16 +1961,17 @@ def scan_commits(ctx):
                 if any(w == full or w.startswith(full + os.sep) for w in ctx.written):
                     raise Unreadable(f'an earlier step of the same command writes {p[:80]}')
                 if full not in ctx.literal or os.path.exists(full):
-                    text += '\n' + read_paths(c, g, p, env, f, p in paths, alone)
+                    text += '\n' + read_paths(c, g, p, env, f)
+            for p in paths:   # last, so that a cap they pass cannot hide a secret in the rest
+                text += '\n' + read_paths(cwd, globals_, p, env, removed=True)
         except TooBig as e:
-            opaque(ctx, f'a commit too big to scan for secrets ({str(e)[:120]})')
-            continue
+            if not secret_hits(text):
+                opaque(ctx, f'a commit too big to scan for secrets ({str(e)[:120]})')
+                continue
         except StagedDelete as e:
-            ctx.deny.append(f'`git commit`: {e} is already staged as deleted, and the hook takes its path only in a plain '
-                            f'commit. If all that `git diff --cached --name-only` lists is yours, leave {e} out, git add any '
-                            'other file the commit names, and commit with no path. Else run a commit in this form as the whole '
-                            "command, with no push, merge, delete, deploy, publish or release in it: git commit -m 'Remove old "
-                            f"files' -- {shlex.quote(str(e))}")
+            ctx.deny.append(f'`git commit`: {e} is already staged as deleted, and the hook refuses a commit that names it. If '
+                            'all that `git diff --cached --name-only` lists is yours, git add any other file the commit names, '
+                            'and commit with no path. Otherwise leave this commit and report it as open.')
             continue
         except (Unreadable, OSError) as e:
             ctx.deny.append(f'`git commit`: could not read what it would commit ({str(e)[:200]}), so it is refused. '
@@ -2086,12 +2058,9 @@ def analyse(hook):
         try:
             analyse_text(command, ctx)
         except Unreadable:   # a text the hook cannot split
-            ctx.plain = False
             if GUARDED_TEXT.search(command) or SHIPS.search(command) or DB_TASK.search(command) or 'decision' in cwd.lower() or \
                     any(all(w in command for w in entry) for entry in FORCED):
                 raise
-        if ctx.ticks and not ctx.plain:
-            opaque(ctx, ctx.ticks)
         if ctx.commits and not ctx.deny:
             scan_commits(ctx)
     elif tool in EDITS:

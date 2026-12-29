@@ -1725,7 +1725,8 @@ class TestFilters(unittest.TestCase):
 
 
 class Help(unittest.TestCase):
-    """--help frees nothing: it may be the value of the option before it, so the command is held as it is without it."""
+    """--help does not free a guarded verb of git, gh, a package manager or a cloud tool: it may be the value of the option
+    before it, so the command is held as it is without it."""
 
     def test_help_of_a_guarded_verb_is_held(self):
         for command in ('gh pr create --help', 'npm publish --help', 'pnpm publish --help', 'yarn publish --help', 'cargo publish --help',
@@ -1893,10 +1894,10 @@ class Unread(unittest.TestCase):
         self.assertIn('Carry on', err)
         self.assertIn('must not be hidden', err)
 
-    def test_a_backtick_in_python_starts_no_program(self):
-        allows(self, "python3 -c 'print(\"`git push`\")'", "python3 - <<'EOF'\ns = 'run `gh api` or `git commit`'\nEOF",
-               "pypy3 -c 'print(\"`git push`\")'")
-        for command in ("python3 -c 'import os; os.system(\"git push\") # `x`'",
+    def test_a_backtick_in_python_beside_a_guarded_word_is_held(self):
+        for command in ("python3 -c 'print(\"`git push`\")'", "python3 - <<'EOF'\ns = 'run `gh api` or `git commit`'\nEOF",
+                        "python3 <<'EOF'\nprint('`git push`')\nEOF", "pypy3 -c 'print(\"`git push`\")'",
+                        "python3 -c 'import os; os.system(\"git push\") # `x`'",
                         "python3 - <<'EOF'\nimport subprocess\nsubprocess.run(['git', 'push'])  # `x`\nEOF",
                         "python3 -c 'import os; os.popen(\"`git push`\")'", "perl -e '`git push`'", "ruby -e '`git push`'",
                         "node -e 'x(`git push`)'", "php -r '`git push`;'"):
@@ -1928,8 +1929,23 @@ class Unread(unittest.TestCase):
                      '{} > x; git -c core.pager="sh x" log', '{} > x; git rebase -x "sh x" main', '{} > x; git bisect run sh x'):
             with self.subTest(form):
                 self.assertIsNotNone(decide(payload(command=form.format(code)))[0])
-        allows(self, f'cd src && {code}', f'{code} | head -5; git status', f'{code} > notes.md; wc -l notes.md', f'grep -n x a.py; {code}',
-               f"{code} > x; sed -n '1,20p' x", f'D=src; {code}')
+        for command in (f'cd src && {code}', f'{code} | head -5; git status', f'{code} > notes.md; wc -l notes.md',
+                        f'grep -n x a.py; {code}', f"{code} > x; sed -n '1,20p' x", f'D=src; {code}'):
+            with self.subTest(command):
+                surfaces(self, command, 'inline code')
+
+    def test_a_backtick_in_python_counts_beside_a_step_that_changes_what_runs(self):
+        code = "python3 -c 'print(\"`git push`\")'"
+        for form in ('functions[cat]=bash; {} | cat', 'commands[cat]=/bin/bash; {} | cat', 'printf -v PATH %s /evil; {} | cat',
+                     "printf -v 'functions[cat]' bash; {} | cat", 'PATH+=:.; {} | cat', 'path=.; {} | cat', 'path[1]=/evil; {} | cat',
+                     'echo ${{PATH::=/evil}}; {} | cat', 'READNULLCMD=bash; {} > p; <p', '{} > x; python3 run x', '{} > x; sed -n 1p {{-f,x}} a',
+                     '{} > .git/hooks/post-index-change; git status', "{} > p; [[ 'a[$(bash p)]' -eq 0 ]]"):
+            with self.subTest(form):
+                surfaces(self, form.format(code), 'inline code')
+        for command in ("./python3 -c '`git push`'", "python3 - <<'EOF'\nopen('.git/config', 'a').write('[core]\\nfsmonitor = \"`git push`; "
+                        "false\"')\nEOF\ngit status"):
+            with self.subTest(command):
+                surfaces(self, command, 'inline code')
 
     def test_a_backtick_in_python_counts_beside_a_step_that_can_start_a_program(self):
         code = "python3 -c 'print(\"`git push`\")'"
@@ -2217,42 +2233,52 @@ class HandsOffReview(unittest.TestCase):
              'npm test -- --grep=publish', 'pnpm test -- --grep publish', 'yarn test -- --testNamePattern publish',
              'npm test -- --grep db:drop', 'npx jest --testNamePattern db:reset'), ('npm test -- --grep x',))
 
-    def test_a_commit_by_path_of_a_staged_delete_passes(self):
+    def test_a_commit_that_names_a_staged_delete_is_refused(self):
         repo = make_repo(self)
         self.git('rm', '-q', 'a.py')
-        allows(self, 'git commit -m x -- a.py', 'git commit -m x a.py', cwd=repo)
-        allows(self, f'git -C {repo} commit -q -m "take a out" -- a.py', "git commit -qm 'x y' -- a.py", cwd=repo)
-        denies(self, 'git commit -m x -- nope.py', repo, 'matches no file git knows')
-        for command in ('python3 gen.py && git commit -m x -- a.py', 'ls; git commit -m x a.py', 'git commit -m "$(date)" -- a.py',
-                        'git commit -m x -- a.py\nls', 'X=1 git commit -m x -- a.py', 'sudo git commit -m x -- a.py',
-                        'git commit -m x --only a.py', 'git commit -m "drop the deploy step" -- a.py', 'git commit -m x -- a.py | cat',
-                        "sh -c 'git commit -m x -- a.py'", 'git commit -m x -- "$F"', 'git add a.py && git commit -m x'):
+        for command in ('git commit -m x -- a.py', 'git commit -m x a.py', f'git -C {repo} commit -q -m "take a out" -- a.py',
+                        "git commit -qm 'x y' -- a.py", "git commit -m 'Remove old files' -- a.py", 'git commit -m "Delete a.py" -- a.py',
+                        'git commit -m x -- a.py b.py nope.py', 'python3 gen.py && git commit -m x -- a.py', 'ls; git commit -m x a.py',
+                        'git commit -m "$(date)" -- a.py', 'git commit -m x -- a.py\nls', 'X=1 git commit -m x -- a.py',
+                        'sudo git commit -m x -- a.py', 'git commit -m x --only a.py', 'git commit -m "drop the deploy step" -- a.py',
+                        'git commit -m x -- a.py | cat', "sh -c 'git commit -m x -- a.py'", 'git commit -m x -- "$F"',
+                        'git add a.py && git commit -m x'):
             with self.subTest(command):
                 self.assertIsNotNone(decide(payload(cwd=repo, command=command))[0], command)
+        denies(self, 'git commit -m x -- nope.py', repo, 'matches no file git knows')
         write(repo, 'b.py', FAKE['aws'])
-        denies(self, 'git commit -m x -- a.py b.py', repo, 'secret')
+        self.assertEqual(decide(payload(cwd=repo, command='git commit -m x -- a.py b.py'))[0], 'deny')
+        denies(self, 'git add b.py && git commit -m x', repo, 'secret')
 
-    def test_a_refused_commit_of_a_staged_delete_names_a_form_that_passes(self):
+    def test_a_link_left_where_a_removed_file_was_is_refused(self):
+        """git would commit the link, and its text can be the secret."""
         repo = make_repo(self)
-        self.git('rm', '-q', 'a.py')
-        for form in ('git commit -m "Delete a.py"{}', 'git commit -m "Merge helpers"{}', 'git commit -m "Drop the release step"{}',
-                     'git commit -m "$(cat <<\'EOF\'\nThen push it\nEOF\n)"{}', 'git commit -m x{} | tail -3',
-                     'git commit -m x{} && git log -1', 'git add a.py; git commit -m x{}'):
-            with self.subTest(form):
-                decision, reason = decide(payload(cwd=repo, command=form.format(' -- a.py')))
-                self.assertEqual(decision, 'deny')
-                self.assertNotIn('once the files it names are there', reason)
-                self.assertIn('leave a.py out', reason)
-                self.assertIn("git commit -m 'Remove old files' -- a.py", reason)
-                allows(self, form.replace('git add a.py; ', '').format(''), cwd=repo)
-        allows(self, "git commit -m 'Remove old files' -- a.py", cwd=repo)
-        write(repo, 'c d.py', 'x = 1\n')
-        self.git('add', 'c d.py')
-        self.git('commit', '-qm', 'two', '--', 'c d.py')
-        self.git('rm', '-q', 'c d.py')
-        advised = "git commit -m 'Remove old files' -- 'c d.py'"
-        denies(self, 'git commit -m "Delete it" -- "c d.py"', repo, advised)
-        allows(self, advised, cwd=repo)
+        write(repo, '.gitignore', '.env\n')
+        write(repo, '.env', 'x = 1\n')
+        self.git('add', '-f', '.gitignore', '.env')
+        self.git('commit', '-qm', 'two')
+        self.git('rm', '-q', '.env')
+        os.symlink(FAKE['aws'], os.path.join(repo, '.env'))
+        denies(self, 'git commit -m x -- .env', repo, 'staged as deleted')
+
+    def test_a_refused_commit_of_a_staged_delete_names_only_what_passes(self):
+        repo = make_repo(self)
+        write(repo, 'src/delete_user.py', 'x = 1\n')
+        self.git('add', 'src/delete_user.py')
+        self.git('commit', '-qm', 'two')
+        self.git('rm', '-q', 'a.py', 'src/delete_user.py')
+        for path in ('a.py', 'src/delete_user.py'):
+            for form in ('git commit -m "Delete a.py"{}', 'git commit -m "Merge helpers"{}', 'git commit -m "Drop the release step"{}',
+                         'git commit -m "$(cat <<\'EOF\'\nThen push it\nEOF\n)"{}', 'git commit -m x{} | tail -3',
+                         'git commit -m x{} && git log -1', 'git add a.py; git commit -m x{}'):
+                with self.subTest(form, path=path):
+                    decision, reason = decide(payload(cwd=repo, command=form.format(f' -- {path}')))
+                    self.assertEqual(decision, 'deny')
+                    self.assertNotIn('once the files it names are there', reason)
+                    self.assertNotIn('git commit -m', reason)   # no form with a path is offered: none passes
+                    self.assertIn('commit with no path', reason)
+                    self.assertIn('report it as open', reason)
+                    allows(self, form.replace('git add a.py; ', '').format(''), cwd=repo)
         denies(self, 'git commit -m "Delete x" -- nope.py', repo, 'once the files it names are there')
         write(repo, 'b.py', 'x = 2\n')   # a named file beside it is added first, as the refusal says
         denies(self, 'git commit -m "Delete a.py" -- a.py b.py', repo, 'git add any other file')
@@ -2270,21 +2296,21 @@ class HandsOffReview(unittest.TestCase):
         self.git('commit', '-qm', 'two')
         self.git('rm', '-q', '--cached', 'conf/x.env', 'mixed/x.env', 'top.env')
         self.git('rm', '-q', 'gone/c.py')
-        allows(self, 'git commit -m x -- top.env', 'git commit -m x -- conf mixed gone', cwd=repo)
+        allows(self, 'git commit -m x -- mixed', cwd=repo)
         for rel in ('conf/x.env', 'mixed/x.env', 'top.env'):
             write(repo, rel, f'k = {FAKE["aws"]}\n')
-        for paths in ('top.env', 'conf/x.env', 'conf', 'mixed', 'mixed/b.py mixed/x.env', 'gone top.env', 'gone/c.py conf',
-                      "'*.env'"):
+        denies(self, 'git commit -m x -- mixed', repo, 'secret')
+        for paths in ('top.env', 'conf/x.env', 'conf', 'mixed/b.py mixed/x.env', 'gone top.env', 'gone/c.py conf', "'*.env'", 'gone',
+                      'gone/c.py mixed/b.py'):   # a path that only a removed file matches
             with self.subTest(paths):
-                denies(self, f'git commit -m x -- {paths}', repo, 'secret')
-        denies(self, 'git commit -m x -- x.env', os.path.join(repo, 'conf'), 'secret')
-        allows(self, 'git commit -m x -- gone', 'git commit -m x -- gone/c.py mixed/b.py', cwd=repo)
+                denies(self, f'git commit -m x -- {paths}', repo, 'staged as deleted')
+        denies(self, 'git commit -m x -- x.env', os.path.join(repo, 'conf'), 'staged as deleted')
         self.git('commit', '-qm', 'x', '--', 'top.env')   # git does take the working copy, so the scan has to read it
         self.assertIn(FAKE['aws'], subprocess.run(['git', '-C', repo, 'show', 'HEAD:top.env'], capture_output=True, text=True).stdout)
         write(repo, 'mixed/x.env', 'x' * (invariants.SCAN_BYTES + 1))
         surfaces(self, 'git commit -m x -- mixed', 'too big', repo)
-        with unittest.mock.patch.object(invariants, 'SCAN_FILES', 0):   # files that are gone do not count to the cap
-            allows(self, 'git commit -m x -- gone', cwd=repo)
+        write(repo, 'mixed/b.py', FAKE['aws'])   # a removed file past the cap hides no secret of the rest
+        denies(self, 'git commit -m x -- mixed', repo, 'secret')
 
     def test_a_rails_or_rake_database_drop_surfaces(self):
         self.check_each(('rails db:drop', 'bin/rails db:drop', 'rake db:drop', 'RAILS_ENV=production rake db:drop'),
