@@ -1801,8 +1801,8 @@ class Unread(unittest.TestCase):
     BUILT = 'git $V origin main'
 
     def setUp(self):
-        for name in ('unread.jsonl', 'quick-s-quick'):
-            path = os.path.join(STATE, name)
+        import route
+        for path in (os.path.join(STATE, 'unread.jsonl'), route.quick_mark({'session_id': 's-quick'})):
             os.path.exists(path) and os.remove(path)
 
     def sub(self, command, agent='a1', cwd=None):
@@ -1815,7 +1815,10 @@ class Unread(unittest.TestCase):
             self.assertEqual(decision, 'deny', command)
             for words in ('Carry on', 'must not be hidden', 'report it as open'):
                 self.assertIn(words, reason, command)
-        open(os.path.join(STATE, 'quick-s-quick'), 'w').close()
+        import route
+        quick = route.quick_mark({'session_id': 's-quick'})
+        open(quick, 'w').close()
+        self.addCleanup(os.remove, quick)
         self.assertEqual(decide(payload(sid='s-quick', command=self.BUILT))[0], 'deny')
         with unittest.mock.patch.dict(sys.modules, route=None):   # any failure means not quick
             self.assertEqual(decide(payload(sid='s-quick', command=self.BUILT))[0], 'ask')
