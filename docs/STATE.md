@@ -3,7 +3,7 @@
 Where the work stands; finished work is taken out.
 
 ## Progress
-- specs/save-and-specs.md: R1 R2 R5 R12 built, reviewed 2026-12-28; R3 R4 R6 checked (2026-12-26) (2026-12-28 11:13)
+- specs/save-and-specs.md: R1 R2 R5 R12 built; R2 R5 reviewed 2026-12-28; R3 R4 R6 checked (2026-12-26) (2026-12-29)
 - specs/save-cleanup.md: R1-R5 checked (2026-12-21); R3 changing in the save shrink (2026-12-24 18:56)
 
 ## Now

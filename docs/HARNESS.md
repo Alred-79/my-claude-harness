@@ -80,7 +80,7 @@ A choice made this way is marked `assumed`. It is named in the wrap-up and is ne
 - deleting data
 - sending or posting anything outward
 - more than 20 agents at once or more than 90 minutes of work (one yes to a build covers all of it)
-- reversing a decision you recorded
+- reversing a decision you recorded, unasked
 - changing or removing an invariant (see `/adr` under Project files and /save)
 - anything blocking
 - changes to the live `~/.claude` setup beyond the fix you just asked for
@@ -221,14 +221,15 @@ Everything kept about a project lives in its `docs/` folder, and anything that c
 
 **Saving.** Saving handles conflicts. A worker follows [writing.md](../skills/save/writing.md) and there are two paths.
 
-- **Record.** Clear decisions are written in the background at the end of a job, at a save reminder or after a compaction, with `project.py --record <root> "<headline>"`. There is no list and no yes. It commits at once and prints `Recorded: <headline> (<commit>)`. It refuses with `Needs the user: ...` and writes nothing when a recorded entry is changed in any way (reworded, retagged, moved, retitled, rewrapped, renumbered or removed), when an Agreed spec goes back to Draft, when an invariant changes or when the draft holds a list. An orchestrator records its own decisions before it returns.
-- **Ask.** `project.py --ask <root> clash|reversal|assumed|shrink "<text>" --rec "<text>"` queues what needs you. It covers clashes across time or chats, a new choice that reverses a recorded one, every `assumed` choice and a recorded decision about to be shrunk or removed. The queue is paraphrase only and lives in the guard's state, outside the repo. `--asks` shows it, `--asks --drop <ids>` closes what you turned down and `--ready --closes <ids>` closes items when the list is applied.
+- **Record.** Clear decisions are written in the background at the end of a job, at a save reminder or after a compaction, with `project.py --record <root> "<headline>"`. There is no list and no yes. It commits at once and prints `Recorded: <headline> (<commit>)`. It refuses with `Needs the user: ...` and writes nothing when a recorded entry is changed in any way (reworded, retagged, moved, retitled, rewrapped, renumbered or removed), when an Agreed spec goes back to Draft, when an invariant changes or when the draft holds a list. An orchestrator records its own decisions before it returns. Your plain words reversing a saved choice are the yes. They go in a save of their own with `--reverses "<first 8 words>" [--said YYYY-MM-DD]`, which shows the old line and the new one. It still waits for a yes when it touches an invariant or an Agreed requirement, when the match is not exactly one line, when another note still states the old choice, when the new line says the same as the old, or when `--said` is not later than the saved line's date or a copy has no date.
+- **Ask.** `project.py --ask <root> clash|reversal|assumed|shrink "<text>" --rec "<text>"` queues what needs you. It covers clashes across time or chats, a reversal that `--reverses` does not take, every `assumed` choice and a recorded decision about to be shrunk or removed. The queue is paraphrase only and lives in the guard's state, outside the repo. `--asks` shows it, `--asks --drop <ids>` closes what you turned down and `--ready --closes <ids>` closes items when the list is applied.
 
 A new chat is told how many items wait. A running chat is told in one line at 5 items or any clash, and again when the count grows. `/save` starts from the queue and returns a numbered list of only what needs you. "Needs your call" comes first with a recommendation on each. Below the list, under RECORDED, code numbers the same changes `--record` holds, moves included, and `keep <n>` keeps one. It also lists the requirements a newly Agreed spec adds or changes. A removed or reworded decision, or one given a weaker tag, must be named by an item with `Replaces:` and the old line's first 8 words. A reword that keeps those words shows the old line and the new one. Everything else is logged with whole file diffs in `docs/work/save-log/<id>.md`, and git is the undo. Answer `yes`, or by number (`2 yes, drop 6, keep 7, explain 1`), or type `/compact yes` to save and compact. A yes takes the recommended option for each open call. A requirement that changes loses its old check result. A save moves finished plans and dropped specs to `docs/work/removed/` and empties entries there older than 30 days. It starts, sends and spends nothing.
 
 **Recorded entries.** One check in `guard/project.py` decides for both `--record` and `/save` whether a recorded decision was lost.
 
 - Recorded entries are lines and headings with a user tag (`you`, `agreed` or a date alone), items under Decisions and in notes (also `docs/decisions/`), and requirements in Agreed specs.
+- Only `--reverses` takes one out without a yes, one line at a time.
 - A line tagged `assumed` never is one. Nor is an untagged parked item under Later.
 - A file with such entries is also held (or listed) when a line starts with `<` or has a tag-like `<x` outside plain code, a fence is unclear, a heading can't be placed for certain, or a link definition changes.
 

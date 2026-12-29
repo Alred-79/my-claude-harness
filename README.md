@@ -28,10 +28,10 @@ Long work in Claude Code fills up chats and loses decisions. It can also burn th
 
 Over many chats a project's notes drift. An old choice can sit next to the new one that replaced it. Two chats can settle the same thing in different ways. The harness handles this as conflict management.
 
-A clear decision is one you made that changes nothing already recorded. A background worker writes it down when a job ends, at a save reminder or after a compaction. You get no list and no question. What needs you goes into a queue instead.
+A clear decision is one you made that changes nothing already recorded. A background worker writes it down when a job ends, at a save reminder or after a compaction. You get no list and no question. Your own plain words reversing a saved choice are clear too. They are your yes, and it is recorded on its own with the old line and the new one shown. What needs you goes into a queue instead.
 
 - a clash with an older decision or an agreed spec
-- a new choice that reverses a recorded decision
+- a reversal you did not state plainly or that cannot be recorded safely
 - every choice an agent marked `assumed`
 - a recorded decision that is about to be shrunk or removed
 
@@ -43,7 +43,7 @@ A new chat is told when items wait. `/save` shows them as a numbered list, each 
 | `2 yes, drop 6, keep 7, explain 1` | You answer item by item |
 | `/compact yes` | The list you were shown is saved, then the chat compacts |
 
-The code refuses to record without asking when a recorded decision would be removed, reworded or retagged. It also refuses when an agreed spec would go back to draft or an invariant would change. An invariant is a rule that must always hold. Only you can create one, by typing `/adr`. Changing one needs your yes at every level.
+The code refuses to record without asking when a recorded decision would be removed, reworded or retagged, unless your words reversed that one line. It still asks when the line is part of an agreed requirement, when not exactly one line matches, when another note still states the old choice, when the new line says the same, or when your words may be older than the saved line. It also refuses when an agreed spec would go back to draft or an invariant would change. An invariant is a rule that must always hold. Only you can create one, by typing `/adr`. Changing one needs your yes at every level.
 
 A save also tidies the notes so `PROJECT.md` stays within 6,000 characters and `STATE.md` within 2,500. It logs what it changed in `docs/work/save-log/<id>.md` and git can undo it. Finished plans and dropped specs move to `docs/work/removed/`, where the first save after 30 days deletes them. Git ignores `docs/work/`, so those copies are only on this machine.
 
@@ -106,7 +106,7 @@ At 90% the chat is also told to set a wake up for 3 minutes after the reset if w
 
 ## How memory is stored
 
-A new chat knows nothing about your project unless something tells it. Project memory is plain Markdown in the project's own `docs/` folder. You can read it and edit it. Clear decisions and progress lines are added without asking. Anything that changes a recorded decision waits for your yes.
+A new chat knows nothing about your project unless something tells it. Project memory is plain Markdown in the project's own `docs/` folder. You can read it and edit it. Clear decisions and progress lines are added without asking. Changing a recorded decision takes your words or your yes.
 
 | Path | Holds | Loaded |
 |---|---|---|
