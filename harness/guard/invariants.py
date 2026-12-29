@@ -298,6 +298,10 @@ class Unreadable(Exception):
     """The call could match and cannot be read: fail closed."""
 
 
+class StagedDelete(Exception):
+    """A path that git rm already took out, so the commit has to be written another way."""
+
+
 class TooBig(Exception):
     """What a commit would hold is past the scan caps: it surfaces, never passes unscanned."""
 
@@ -1923,7 +1927,7 @@ def read_paths(cwd, globals_, path, git_env=None, ignored=False, commit=False, a
     .gitignore names are listed too. commit: git commit <path>, which also takes the working copy of a file that is out
     of the index but still on disk, ignored or not. alone: the command is one COMMIT_LINE, so no step of it can write the
     path, and one that git rm took out passes. Else a path only the removed files match raises
-    Unreadable, as does one that still holds a variable or matches nothing. Past SCAN_FILES files or SCAN_BYTES bytes it raises TooBig."""
+    StagedDelete. One that still holds a variable or matches nothing raises Unreadable. Past SCAN_FILES files or SCAN_BYTES bytes it raises TooBig."""
     path = os.path.expanduser(expand(path, cwd))
     if '$' in path:
         raise Unreadable(f'the path {path[:80]} holds a variable')
@@ -1932,13 +1936,12 @@ def read_paths(cwd, globals_, path, git_env=None, ignored=False, commit=False, a
                                      *([] if ignored else ['--exclude-standard']), '--', path], git_env)
     rels = [r for r in listed.split('\0') if r]
     top = git_run(cwd, globals_, ['rev-parse', '--show-toplevel'], git_env).strip()
-    removed = []
+    removed = [r for r in git_run(cwd, globals_, ['diff', '--cached', '--name-only', '-z', '--no-relative', '--no-renames',
+                                                  '--no-ext-diff', '--diff-filter=D', '--', path], git_env).split('\0') if r]
+    if not rels and not (removed and commit and alone):
+        raise StagedDelete(path[:80]) if removed else Unreadable(f'the path {path[:80]} matches no file git knows')
     if commit:
-        removed = [r for r in git_run(cwd, globals_, ['diff', '--cached', '--name-only', '-z', '--no-relative', '--no-renames',
-                                                      '--no-ext-diff', '--diff-filter=D', '--', path], git_env).split('\0') if r]
-    if not rels and not (removed and alone):
-        raise Unreadable(f'the path {path[:80]} matches no file git knows')
-    rels = list(dict.fromkeys(rels + [r for r in removed if os.path.isfile(os.path.join(top, r))]))
+        rels = list(dict.fromkeys(rels + [r for r in removed if os.path.isfile(os.path.join(top, r))]))
     if len(rels) > SCAN_FILES:
         raise TooBig(f'{path[:80]} holds more than {SCAN_FILES} files')
     out, total = [], 0
@@ -1993,6 +1996,13 @@ def scan_commits(ctx):
                     text += '\n' + read_paths(c, g, p, env, f, p in paths, alone)
         except TooBig as e:
             opaque(ctx, f'a commit too big to scan for secrets ({str(e)[:120]})')
+            continue
+        except StagedDelete as e:
+            ctx.deny.append(f'`git commit`: {e} is already staged as deleted, and the hook takes its path only in a plain '
+                            f'commit. If all that `git diff --cached --name-only` lists is yours, leave {e} out, git add any '
+                            'other file the commit names, and commit with no path. Else run a commit in this form as the whole '
+                            "command, with no push, merge, delete, deploy, publish or release in it: git commit -m 'Remove old "
+                            f"files' -- {shlex.quote(str(e))}")
             continue
         except (Unreadable, OSError) as e:
             ctx.deny.append(f'`git commit`: could not read what it would commit ({str(e)[:200]}), so it is refused. '

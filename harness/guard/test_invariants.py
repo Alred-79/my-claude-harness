@@ -2207,6 +2207,34 @@ class HandsOffReview(unittest.TestCase):
         write(repo, 'b.py', FAKE['aws'])
         denies(self, 'git commit -m x -- a.py b.py', repo, 'secret')
 
+    def test_a_refused_commit_of_a_staged_delete_names_a_form_that_passes(self):
+        repo = make_repo(self)
+        self.git('rm', '-q', 'a.py')
+        for form in ('git commit -m "Delete a.py"{}', 'git commit -m "Merge helpers"{}', 'git commit -m "Drop the release step"{}',
+                     'git commit -m "$(cat <<\'EOF\'\nThen push it\nEOF\n)"{}', 'git commit -m x{} | tail -3',
+                     'git commit -m x{} && git log -1', 'git add a.py; git commit -m x{}'):
+            with self.subTest(form):
+                decision, reason = decide(payload(cwd=repo, command=form.format(' -- a.py')))
+                self.assertEqual(decision, 'deny')
+                self.assertNotIn('once the files it names are there', reason)
+                self.assertIn('leave a.py out', reason)
+                self.assertIn("git commit -m 'Remove old files' -- a.py", reason)
+                allows(self, form.replace('git add a.py; ', '').format(''), cwd=repo)
+        allows(self, "git commit -m 'Remove old files' -- a.py", cwd=repo)
+        write(repo, 'c d.py', 'x = 1\n')
+        self.git('add', 'c d.py')
+        self.git('commit', '-qm', 'two', '--', 'c d.py')
+        self.git('rm', '-q', 'c d.py')
+        advised = "git commit -m 'Remove old files' -- 'c d.py'"
+        denies(self, 'git commit -m "Delete it" -- "c d.py"', repo, advised)
+        allows(self, advised, cwd=repo)
+        denies(self, 'git commit -m "Delete x" -- nope.py', repo, 'once the files it names are there')
+        write(repo, 'b.py', 'x = 2\n')   # a named file beside it is added first, as the refusal says
+        denies(self, 'git commit -m "Delete a.py" -- a.py b.py', repo, 'git add any other file')
+        allows(self, 'git add b.py && git commit -m "Delete a.py"', cwd=repo)
+        self.git('commit', '-qm', 'Delete a.py')   # and git does take the delete with no path
+        self.assertNotIn('a.py', subprocess.run(['git', '-C', repo, 'ls-files'], capture_output=True, text=True).stdout.split())
+
     def test_a_file_out_of_the_index_but_still_on_disk_is_scanned(self):
         """A commit by path takes the working copy, also of an ignored file that git rm --cached took out."""
         repo = make_repo(self)
