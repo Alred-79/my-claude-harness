@@ -14,6 +14,7 @@ Where the work stands; finished work is taken out.
 1. Release: use it for a week and note any everyday command the safety hook stops.
 2. Count parallel launches after a week of real use.
 3. Trial week: restart open chats to load new hooks. See a SessionEnd release, a self-wake after reset and real Stop and SubagentStop payloads.
+4. Review the next release's keep or drop table on 2027-02-28.
 
 ## Open
 - User: may PROJECT.md reverse its save line?

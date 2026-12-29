@@ -217,7 +217,7 @@ Everything kept about a project lives in its `docs/` folder, and anything that c
 
 `PROJECT.md` and `STATE.md` are loaded into every session; the rest is read when needed. Apart from invariants, a project with the older `decisions/`, `ideas/`, `HISTORY.md` or a Features section keeps working. Nothing new is written there, and an item moves when a save touches it.
 
-**Shaping and building.** You shape a spec by talking; a small request, bug fix or refactor skips it. A Draft can keep open questions across saves, and so can an Agreed spec when each names the requirements it blocks, how to find out and a default marked `assumed`. Building starts when the spec is Agreed and you ask for it, and always goes to an orchestrator. One yes covers the whole build, and it is asked before the build starts when the work may pass 20 agents at once or 90 minutes, under hands off too. Done means a test for each requirement, its number in the test name, seen failing first. With no definition of done, one is inferred and marked `assumed`, and you are asked only when different readings would build different things. Plans, briefs and reviews cite the requirement numbers. When you change a requirement, the orchestrator changes the spec, the plan and the running workers, and builds and checks the steps that cite it again.
+**Shaping and building.** You shape a spec by talking; a small request, bug fix or refactor skips it. A Draft can keep open questions across saves, and so can an Agreed spec when each names the requirements it blocks, how to find out and a default marked `assumed`. Building starts when the spec is Agreed and you ask for it, and always goes to an orchestrator. One yes covers the whole build, and it is asked before the build starts when the work may pass 20 agents at once or 90 minutes, under hands off too. Done means a test for each requirement, its number in the test name, seen failing first. A new spec also gets scenarios, shown with it and kept out of builder briefs. One real user path is built first and run again at every gate. Where the spec names right answers, tests use them. In this repo, a rule against a failure is added only after the failing case, run three times, has failed. With no definition of done, one is inferred and marked `assumed`, and you are asked only when different readings would build different things. Plans, briefs and reviews cite the requirement numbers. When you change a requirement, the orchestrator changes the spec, the plan and the running workers, and builds and checks the steps that cite it again.
 
 **Saving.** Saving handles conflicts. A worker follows [writing.md](../skills/save/writing.md) and there are two paths.
 
@@ -401,6 +401,12 @@ It has no setting to turn it off. It is a safety net, not a sandbox. A push hidd
 ### Shared
 
 - Small fix: project.py, route.py and install.py use fixed `.tmp` names.
+
+## Checks that cost usage
+
+`smoke.py` runs real headless Claude Code on Haiku, 9 rows, one for each hook that can refuse a call (main chat and subagent where it acts on both). Run `python3 harness/guard/smoke.py`, or `--only <hook>.py`. A run took 48 s and $0.021 on 2026-12-29. It is not installed. It leaves small records under `~/.claude/projects` with `claude-smoke` in the name. When the hook wiring changes, the test suite asks for a new run.
+
+`run_build_eval.py` checks how models follow the build and reversal text. It runs in a sandbox and stops without one. See its [README](../harness/rules/evals/README.md).
 
 ## Requirements and limits
 
