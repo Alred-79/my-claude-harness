@@ -1760,6 +1760,11 @@ class Record(ProjectCase):
                  project.opening(self.CACHE), [(P, self.CACHE[2:])], 'Cache in memory and on disk. (you, 2026-12-28)'),
                 ('a sign', {P: self.add('Write it in C. (you, 2026-12-02)')}, {P: self.swap('- Write it in C. (you, 2026-12-02)', 'Write it in C++. (you, 2026-12-28)')},
                  'Write it in C', [(P, 'Write it in C. (you, 2026-12-02)')], 'Write it in C++. (you, 2026-12-28)'),
+                ('a sign in an assumed line', {P: self.add('Write it in C. (assumed, 2026-12-02)')},
+                 {P: self.swap('- Write it in C. (assumed, 2026-12-02)', 'Write it in C++. (you, 2026-12-28)')},
+                 'Write it in C', [(P, 'Write it in C. (assumed, 2026-12-02)')], 'Write it in C++. (you, 2026-12-28)'),
+                ('only the reason of a recorded line', {}, {P: self.swap(new='Use SQLite for storage. Why: small. (you, 2026-12-28)')}, None,
+                 [(P, self.SQLITE[2:])], 'Use SQLite for storage. Why: small. (you, 2026-12-28)'),
                 ('in two files', both, {P: self.swap(f'- {one}'), N: lambda t: t.replace(f'- {two}\n', 'Prose.\n')},
                  'Cache in memory. Why: fast.', [(P, one), (N, two)], self.FLIP),
                 ('also in HISTORY.md', {self.HISTORY: f'{head}{self.SQLITE}\n- Use SQLite for storage! Why: one user. (assumed, 2026-12-20)\n'},
@@ -1799,6 +1804,7 @@ class Record(ProjectCase):
         history = {self.HISTORY: f'# History\n\n{project.MARKERS[self.HISTORY]}\n\n- Sell it in shops. (you, 2026-12-01)\n'}
         with_new = lambda line: {P: self.swap(new=line)}
         flip = {P: self.swap()}
+        guess = 'Cache rows in memory. Why: fast. (assumed, 2026-12-02)'
         inv = 'is an invariant the user set'
         for case, setup, edits, key, more, said in (
                 # --said
@@ -1807,6 +1813,8 @@ class Record(ProjectCase):
                 ('said, the same day', {}, flip, None, ['--said', '2026-12-01'], 'saved on 2026-12-01'),
                 ('said, saved later', {}, flip, None, ['--said', '2026-11-30'], 'saved on 2026-12-01'),
                 ('said, a copy saved later', copy, {**flip, N: uncopy}, None, ['--said', '2026-12-05'], 'saved on 2026-12-10'),
+                ('said, one copy has no date', {N: copy[N].replace('(you, 2026-12-10)', '(you)')},
+                 {**flip, N: lambda t: t.replace('- Use SQLite for storage. Why: one user. (you)\n', 'Prose.\n')}, None, ['--said', late], 'has no date'),
                 # what is matched
                 ('a line of an invariant', adr('Never push', '- Sell it in shops. (you, 2026-12-20)'),
                  {A: lambda t: t.replace('- Sell it in shops. (you, 2026-12-20)', f'- {self.FLIP}')}, 'Sell it in shops', [], 'stands in an invariant'),
@@ -1848,6 +1856,13 @@ class Record(ProjectCase):
                  'exactly one new line tagged (you, '),
                 ('two new lines', {}, with_new(f'{self.FLIP}\n- Ship weekly. (you, 2026-12-28)'), None, [], 'exactly one new line tagged (you, '),
                 ('two new lines in two files', {}, {**flip, S: lambda t: t + '- Ship weekly. (you, 2026-12-28)\n'}, None, [], 'exactly one new line tagged (you, '),
+                # the new line says the same as the old one, so a guess would become the user's
+                *((f'the same words, {case}', saved(guess), {P: self.swap(f'- {guess}', f'{new} (you, 2026-12-28)')}, 'Cache rows in memory. Why: fast.', [],
+                   'says the same as the old one') for case, new in (
+                       ('no final period', 'Cache rows in memory. Why: fast'), ('** marks', '**Cache rows in memory.** Why: fast.'),
+                       ('another reason', 'Cache rows in memory. Why: cheap.'), ('no reason, another case', 'cache rows in memory'))),
+                ('the same recorded words, no final period', {}, with_new('Use SQLite for storage. Why: one user (you, 2026-12-28)'), None, [],
+                 'says the same as the old one'),
                 # another note
                 ('a copy in a note', copy, flip, None, [], f'{N} still states'),
                 ('a copy in a plan', {'docs/plans/p.md': copy[N]}, flip, None, [], 'docs/plans/p.md still states'),

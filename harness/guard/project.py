@@ -1899,9 +1899,9 @@ def reversal(root, files, was, notes, key, day):
     old, held = match[0], []
     copies = list(dict.fromkeys((name, line) for name, line, _, counts in before if counts and same_line(line) == old))
     if day:
-        dates = [d for _, line in copies for m in TAG.finditer(line) for d in re.findall(DATE, m[0])]
-        if not dates:
-            held.append(f'the old line has no date, so it may be newer than what the user said on {day}: {cut(old)}')
+        dates = [max((d for m in TAG.finditer(line) for d in re.findall(DATE, m[0])), default='') for _, line in copies]
+        if not all(dates):
+            held.append(f'the old line, or a copy of it, has no date, so it may be newer than what the user said on {day}: {cut(old)}')
         elif max(dates) >= day:
             held.append(f'the old line was saved on {max(dates)}, not before the user spoke on {day}: {cut(old)}')
     stood = {line for name, line, *_ in before if name in files}
@@ -1911,6 +1911,10 @@ def reversal(root, files, was, notes, key, day):
     if len(fresh) != 1 or any(tag(line) != 'you' for _, line in new):
         held.append(f'a reversal adds exactly one new line tagged (you, <date>), and this save adds {len(fresh)}'
                     + (': ' + few([cut(line) for _, line in new]) if new else ''))
+    # As losses() compares them: bare(), and up to Why: for an assumed line, but by same_text(), so C is not C++
+    guess, reasonless = any(tag(line) == 'assumed' for _, line in copies), lambda line: same_text(re.split(r'\sWhy:', line)[0])
+    held += [f'the new line says the same as the old one, so it reverses nothing: {cut(line)}' for line in sorted(fresh)
+             if bare(line) == bare(old) or guess and reasonless(line) == reasonless(old)]
     adrs = {(name, text) for name, text in olds + news if text and under(name, 'docs/decisions/') and invariant(text)}
     for name, line in copies:
         if any(name == adr for adr, _ in adrs):
