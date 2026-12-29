@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Offline tests: python3 <this folder>/tests.py  (no model calls)."""
-import contextlib, datetime, io, json, os, random, re, shutil, stat, subprocess, sys, tempfile, threading, time, unittest, unittest.mock, zoneinfo
+import contextlib, datetime, io, json, os, random, re, resource, shutil, stat, subprocess, sys, tempfile, threading, time, unittest, unittest.mock, zoneinfo
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 TMP = tempfile.mkdtemp()
@@ -14,6 +14,11 @@ import usage, guard, burst, route, context, project, wrapup, autosave, lock, age
 def data(session, week=10, resets=None):
     r = resets or time.time() + 3600
     return {'session': {'pct': session, 'resets_at': r}, 'week': {'pct': week, 'resets_at': r}}
+
+def cpu():
+    """CPU seconds used here and by the children that have ended, so a busy machine does not count."""
+    c = resource.getrusage(resource.RUSAGE_CHILDREN)
+    return time.process_time() + c.ru_utime + c.ru_stime
 
 def pre(tool, sid, **extra):
     return dict(hook_event_name='PreToolUse', tool_name=tool, session_id=sid, **extra)
@@ -4462,16 +4467,16 @@ class Save(ProjectCase):
         self.commit('big')
         at = self.draft('docs/STATE.md')
         self.edit(at, 'docs/STATE.md', lambda t: t + '- Next thing.\n')
-        began = time.time()
+        began = cpu()
         self.warned()
-        self.assertLess(time.time() - began, 5)
+        self.assertLess(cpu() - began, 5)
 
     def test_a_100kb_token_of_any_link_shape_runs_the_note_check_in_linear_time(self):
         for unit in ('](', '[[', '+specs/', '[[a#'):
             text = '# Note\n\n' + unit * (100_000 // len(unit)) + '\n'
-            began = time.time()
+            began = cpu()
             project.note_check(self.root, {'docs/STATE.md': dict(new=text, base=None)}, [])
-            self.assertLess(time.time() - began, 1, unit)
+            self.assertLess(cpu() - began, 1, unit)
 
     def test_a_script_named_like_a_pipe_is_never_read(self):
         self.repo()
@@ -5935,14 +5940,14 @@ class Wrapup(unittest.TestCase):
 
     def test_a_long_run_of_newlines_in_a_report_is_fast(self):
         for text in ('Decided' + '\n' * 20000 + 'x', '#' * 100000, '\n' * 20000 + 'Decided\n1. x'):
-            began = time.time()
+            began = time.process_time()
             wrapup.LIST_REPORT.search(text)
-            self.assertLess(time.time() - began, 0.2, text[:10])
+            self.assertLess(time.process_time() - began, 0.2, text[:10])
         for text in ('HANDOFF' + '\n' * 100000 + 'x', 'HANDOFF' + ' ' * 100000 + 'x', '#' * 100000, '\n' * 100000,
                      'HANDOFF x\n' * 10000):
-            began = time.time()
+            began = time.process_time()
             wrapup.HANDED_ON.search(text)
-            self.assertLess(time.time() - began, 0.2, text[:10])
+            self.assertLess(time.process_time() - began, 0.2, text[:10])
 
 
 class EditLock(unittest.TestCase):

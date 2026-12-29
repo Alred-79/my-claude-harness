@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Offline tests for invariants.py: python3 <this folder>/test_invariants.py  (no model calls, no network)."""
-import io, json, os, shutil, subprocess, sys, tempfile, time, unittest, unittest.mock
+import io, json, os, resource, shutil, subprocess, sys, tempfile, time, unittest, unittest.mock
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(os.path.dirname(HERE))
@@ -24,9 +24,15 @@ def payload(tool='Bash', sid='s-on', cwd=None, **tool_input):
             'tool_input': tool_input}
 
 
+def child_cpu():
+    """CPU seconds used by the children that have ended, so a busy machine does not count."""
+    c = resource.getrusage(resource.RUSAGE_CHILDREN)
+    return c.ru_utime + c.ru_stime
+
+
 def run(stdin, env=None):
     """The hook as Claude Code runs it: JSON on stdin. Returns (exit code, decision or None, reason or stderr)."""
-    r = subprocess.run([sys.executable, SCRIPT], input=stdin, capture_output=True, text=True, timeout=30,
+    r = subprocess.run([sys.executable, SCRIPT], input=stdin, capture_output=True, text=True, timeout=180,
                        env=dict(os.environ, **(env or {})))
     if r.returncode != 0 or not r.stdout.strip():
         return r.returncode, None, r.stderr
@@ -1190,10 +1196,10 @@ class Script(unittest.TestCase):
     def test_unicode_and_huge_commands(self):
         self.assertEqual(run(json.dumps(payload(command='echo "żółw ✓ 🚀"')))[:2], (0, None))
         self.assertEqual(run(json.dumps(payload(command='git push 🚀'), ensure_ascii=False))[:2], (0, 'ask'))
-        start = time.time()
+        start = child_cpu()
         self.assertEqual(run(json.dumps(payload(command='echo ' + 'a' * 1_000_000)))[:2], (0, None))
         self.assertEqual(run(json.dumps(payload(command='echo ' + 'a b ' * 200_000 + '; git push')))[:2], (0, 'ask'))
-        self.assertLess(time.time() - start, 20)
+        self.assertLess(child_cpu() - start, 20)
 
     def test_unbalanced_quotes_near_a_keyword_fail_closed(self):
         code, decision, _ = run(json.dumps(payload(command='git push "oops')))
@@ -1221,10 +1227,10 @@ class Script(unittest.TestCase):
 
     def test_an_unrelated_call_is_fast(self):
         hook = payload(command='ls -la && python3 -m pytest -q')
-        start = time.perf_counter()
+        start = time.process_time()
         for _ in range(2000):
             invariants.check(hook)
-        self.assertLess(time.perf_counter() - start, 1.0)
+        self.assertLess(time.process_time() - start, 1.0)
 
 
 class Review7(unittest.TestCase):
@@ -1344,17 +1350,17 @@ class Review8(unittest.TestCase):
                               ('cp ' + '{a,b}' * 5000 + ' x', None), ('cp ' + '{' * 20000 + ' x', None),   # copies to x
                               ('cp ' + '{a,b}' * 5000 + adr, 'ask'), ('rm ' + '{' * 20000 + adr, 'ask')):
             tracemalloc.start()
-            start = time.perf_counter()
+            start = time.process_time() + child_cpu()   # decide can run git
             got = decide(payload(cwd=self.repo, command=command))
-            took, peak = time.perf_counter() - start, tracemalloc.get_traced_memory()[1]
+            took, peak = time.process_time() + child_cpu() - start, tracemalloc.get_traced_memory()[1]
             tracemalloc.stop()
             self.assertLess(took, 3, command[:40])
             self.assertLess(peak, 200_000_000, command[:40])
             self.assertEqual(got[0], want, command[:40])
-        start = time.perf_counter()
+        start = time.process_time()
         with self.assertRaises(invariants.Unreadable):
             invariants.brace_words('{' + ',' * 30000 + '}' + 'x' * 30000)
-        self.assertLess(time.perf_counter() - start, 1)
+        self.assertLess(time.process_time() - start, 1)
         self.passes('echo ' + 'a' * 20000)
 
     def test_main_a_pwd_and_home_are_not_exempt_when_the_text_sets_them(self):
@@ -2136,9 +2142,9 @@ class Searches(unittest.TestCase):
     def test_a_long_command_is_not_read_as_a_search_and_the_scan_is_fast(self):
         self.assertIn('level', self.forged('grep handslevel- ' + 'x ' * 10_000))
         for part in ("a'b'", '"a"', '\\', "''", "a ", 'a|', '"\\a', '~', "'"):
-            start = time.time()
+            start = time.process_time()
             self.forged('grep handslevel- ' + part * (19_900 // len(part)) + ' $')
-            self.assertLess(time.time() - start, 1, part)
+            self.assertLess(time.process_time() - start, 1, part)
 
     def test_an_agent_that_was_stopped_is_not_counted_as_running(self):
         import pause
