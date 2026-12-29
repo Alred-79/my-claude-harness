@@ -5359,7 +5359,7 @@ class Wrapup(unittest.TestCase):
         bare = [self.PROMPT, self.agent('Build it', 'orchestrator'), done('Build it', 'o1'), say('Report: built.'),
                 self.agent('Save: build', 'worker-haiku', run_in_background=True)]  # no tool results logged
         self.assertIsNotNone(self.stop(bare, background_tasks=self.RUNNING, last_assistant_message='Report: built.'))
-        self.assertIsNone(self.stop(bare, background_tasks=self.RUNNING * 2))  # another agent still runs
+        self.assertIsNotNone(self.stop(bare, background_tasks=self.RUNNING * 2))  # asked while another agent still runs
         log += [self.WRAPPED, done('Save: build', 's1'), say(listed)]
         self.assertIsNone(self.stop(log, session_id='sv1', last_assistant_message=listed))  # the save list's turn
         nowrap = log[:-3] + [done('Save: build', 's1'), say(listed)]
@@ -5536,7 +5536,7 @@ class Wrapup(unittest.TestCase):
         log += [self.reported('b1', 'Built the form and its tests pass.'),
                 self.agent('Return the save list text', 'worker-haiku', run_in_background=True),
                 self.launched('Return the save list text', 'h1'), self.said('Built. The save list comes next.')]
-        self.assertIsNone(self.stop(log, session_id=session, background_tasks=self.RUNNING))
+        self.assertIsNotNone(self.stop(log, session_id=session, background_tasks=self.RUNNING))  # the build finished
         return log
 
     def test_a_save_list_a_helper_returned_is_a_saves_turn(self):
@@ -5605,6 +5605,99 @@ class Wrapup(unittest.TestCase):
             log = [dict(self.PROMPT, uuid='a'), self.agent(desc, 'worker-haiku', run_in_background=True),
                    self.launched(desc, 'h1'), self.reported('h1', self.LIST), self.said(self.SHOWN)]
             self.assertIsNone(self.stop(log, session_id='ss2', last_assistant_message=self.SHOWN), desc)
+
+    def started(self, what, agent, kind='orchestrator'):
+        """An Agent call and its tool result, tied by the call's id as Claude Code logs them."""
+        call = self.agent(what, kind, run_in_background=True)
+        call['message']['content'][0]['id'] = 't-' + agent
+        return [call, self.launched(what, agent)]
+
+    def two(self):
+        return [dict(self.PROMPT, uuid='a')] + self.started('Build A', 'a1') + self.started('Build B', 'b1') + [self.REPLY]
+
+    def mid_turn(self, report):
+        """The same report when it arrives while main is working: an attachment that holds the text as its prompt."""
+        return {'type': 'attachment', 'attachment': {'type': 'queued_command', 'commandMode': 'prompt', 'isMeta': True,
+                                                     'origin': {k: v for k, v in report['origin'].items() if k not in (
+                                                         'body', 'handbackReportText')},
+                                                     'prompt': report['message']['content']}}
+
+    def test_an_agent_that_finishes_while_another_runs_gets_its_wrapup(self):
+        for i, came in enumerate((self.reported('a1', 'Built A.'), self.notified('Build A', 'a1', 'Built A.'))):
+            log = self.two() + [came, self.said('A is built.')]
+            out = self.stop(log, session_id=f'mw{i}', background_tasks=self.RUNNING)
+            self.assertEqual((out or {}).get('decision'), 'block', came['origin']['kind'])
+            self.assertNotIn('All work in this round has finished', out['reason'])
+            self.assertIn('only what changed since', out['reason'])
+            self.assertEqual(self.open_runs(f'mw{i}'), [f'wrapup-mw{i}'])  # the round itself is still open
+            log += [self.WRAPPED]
+            self.assertIsNone(self.stop(log, session_id=f'mw{i}', background_tasks=self.RUNNING, stop_hook_active=True))
+            self.assertIsNone(self.stop(log, session_id=f'mw{i}', background_tasks=self.RUNNING))
+            log += [self.prompt('b', 'how is B going?'), self.REPLY]
+            self.assertIsNone(self.stop(log, session_id=f'mw{i}', background_tasks=self.RUNNING))
+            log += [self.reported('b1', 'Built B.'), self.said('B is built.')]
+            self.assertIsNotNone(self.stop(log, session_id=f'mw{i}'))  # the second finish, later
+            self.assertIsNone(self.stop(log + [self.WRAPPED], session_id=f'mw{i}'))
+
+    def test_a_finish_that_was_asked_about_once_is_not_asked_about_again(self):
+        """Main ignored the request. The next turn holds no report, so the hook stays silent."""
+        log = self.two() + [self.reported('a1', 'Built A.'), self.said('A is built.')]
+        self.assertIsNotNone(self.stop(log, session_id='ig1', background_tasks=self.RUNNING))
+        self.assertIsNone(self.stop(log, session_id='ig1', background_tasks=self.RUNNING, stop_hook_active=True))
+        for turn in (self.prompt('b', 'and?'), self.notified('Save: x', 's9')):
+            self.assertIsNone(self.stop(log + [turn, self.REPLY], session_id='ig1', background_tasks=self.RUNNING))
+
+    def test_agents_that_finish_together_get_one_wrapup(self):
+        a, b = self.reported('a1', 'Built A.'), self.reported('b1', 'Built B.')
+        log = self.two() + self.started('Build C', 'c1')
+        for came in ([a, b], [a, self.said('Reading.'), self.mid_turn(b)]):
+            turn = log + came + [self.said('Both are built.')]
+            self.assertIsNotNone(self.stop(turn, session_id='tg1', background_tasks=self.RUNNING))
+            self.assertIsNone(self.stop(turn + [self.WRAPPED], session_id='tg1', background_tasks=self.RUNNING))
+        quiet = [a, self.reported('b1', 'HANDOFF: docs/plans/b.md\nGoal: B.')]
+        self.assertIsNotNone(self.stop(log + quiet + [self.REPLY], session_id='tg1', background_tasks=self.RUNNING))
+
+    def test_a_report_that_arrives_mid_turn_is_asked_about_while_others_run(self):
+        log = self.two() + [self.prompt('b', 'and?'), self.calls('Read'), self.mid_turn(self.reported('a1', 'Built A.'))]
+        self.assertIsNotNone(self.stop(log + [self.REPLY], session_id='mt1', background_tasks=self.RUNNING))
+        log = self.two() + [self.WRAPPED, self.mid_turn(self.reported('a1', 'Built A.')), self.REPLY]
+        self.assertIsNotNone(self.stop(log, session_id='mt1', background_tasks=self.RUNNING))
+
+    def test_a_report_that_ends_on_a_handoff_block_waits_for_the_chains_end(self):
+        for text in ('HANDOFF: docs/plans/a.md\nGoal: build A.', 'Half built.\n\n**HANDOFF:** docs/plans/a.md\nGoal: A.'):
+            report = self.reported('a1', text)
+            for came in (report, self.mid_turn(report), self.notified('Build A', 'a1', text)):
+                log = self.two()[:3] + [came] + self.started('Build A, part 2', 'a2') + [self.said('The next one started.')]
+                self.assertIsNone(self.stop(log, session_id='ho1', background_tasks=self.RUNNING), text)
+            log += [self.reported('a2', 'Built A.'), self.said('A is built.')]
+            self.assertIsNotNone(self.stop(log, session_id='ho1'))
+        spoken = self.two() + [self.reported('a1', 'Built A. The HANDOFF: line now parses.'), self.REPLY]
+        self.assertIsNotNone(self.stop(spoken, session_id='ho2', background_tasks=self.RUNNING))
+
+    def test_a_save_or_a_lookup_that_finishes_while_others_run_gets_no_wrapup(self):
+        for what, kind in (('Save: the store', 'worker-haiku'), ('Find the config', 'Explore'),
+                           ('Look up the limit', 'web-researcher')):
+            log = self.two() + self.started(what, 'q1', kind)
+            for came in (self.reported('q1', 'Found it.'), self.notified(what, 'q1', 'Found it.')):
+                self.assertIsNone(self.stop(log + [came, self.REPLY], session_id='lk1', background_tasks=self.RUNNING), what)
+
+    def test_a_lookup_after_a_wrapup_is_no_new_work(self):
+        log = self.two()[:3] + [self.reported('a1', 'Built A.'), self.WRAPPED]
+        log += self.started('Find it', 'q1', 'Explore')
+        self.assertIsNone(self.stop(log + [self.reported('q1', 'Found it.'), self.REPLY], session_id='lk2'))
+        self.assertIsNotNone(self.stop(log + self.started('Build C', 'c1') + [self.reported('c1', 'Built C.'), self.REPLY]))
+
+    def test_the_written_rule_names_the_same_moments_as_the_hook(self):
+        rule = wrapup.wrapup_rule()
+        for text in ('finishes its task, even while others still run', 'One covers all that finished together', 'a small lookup',
+                     'a save worker', 'ends on a `HANDOFF:` block'):
+            self.assertIn(text, rule)
+        self.assertNotIn('last running agent', rule)
+
+    def test_an_unreadable_task_list_stays_silent(self):
+        log = self.two() + [self.reported('a1', 'Built A.'), self.REPLY]
+        for tasks in (None, 'x', [1]):
+            self.assertIsNone(self.stop(log, session_id='ur1', background_tasks=tasks), tasks)
 
     def test_a_long_run_of_newlines_in_a_report_is_fast(self):
         for text in ('Decided' + '\n' * 20000 + 'x', '#' * 100000, '\n' * 20000 + 'Decided\n1. x'):

@@ -1,11 +1,16 @@
 #!/usr/bin/env python3
-"""Stop hook: a wrap-up is asked for only when a round ends, so the main chat writes one report per task.
+"""Stop hook: a wrap-up is asked for when an agent the main chat started finishes, and when a round of work ends.
+
+An agent that finishes is asked about at the end of the turn its report arrived in, even while others still run
+(unwrapped). One wrap-up covers all that reported in that turn. The report of a save, of a read-only lookup (LOOKUPS) and
+one that ends on a HANDOFF block ask for none: a handed-on task is wrapped up when its last agent is done. Any other turn
+end while work runs is a relay (a short status, an answer, a save list) and is never asked.
 
 A round ends at a turn end with no background agent or shell task still in flight. A server left running on purpose,
-a timer, a task whose status says it finished and a save worker do not count as in flight. A running monitor does. While work still runs a turn end is a relay (a short status, an answer, a save list) and is
-never asked. The round must have had work: a subagent that is no save worker and no read-only lookup (LOOKUPS), or many
-tool calls. Work must also have finished in the last turn: a worker or background task reported in it, or it started a
-subagent or made many tool calls. A save's turn gets none.
+a timer, a task whose status says it finished and a save worker do not count as in flight. A running monitor does.
+The round must have had work: a subagent that is no save worker and no lookup, or many tool calls. Work must also have
+finished in the last turn: a worker or background task reported in it, or it started a subagent or made many tool calls.
+A save's turn gets none.
 
 The round starts at the user's last prompt. It can also start at an earlier prompt whose work was still going when the
 later one was sent. That start is remembered until nothing is running. Once a wrap-up is written it asks again only
@@ -33,6 +38,8 @@ SERVER = re.compile(r'''
 HEADING = re.compile(r'(?mi)^#{1,3}\s*wrap-?up\b')
 RULES = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), 'rules', 'main.md')
 ASK = 'All work in this round has finished and some of it is in no wrap-up. Write one now and do not redo any work.'
+ASK_ONE = ('An agent you started has finished and its report is in no wrap-up. Write one now that covers each agent that '
+           'finished this turn, and do not redo any work.')
 # Agent types that only read and answer. A round of only these (or a save) is a lookup, not a task, and gets no wrap-up.
 LOOKUPS = frozenset({'Explore', 'web-researcher', 'web-fetch', 'claude-code-guide'})
 
@@ -145,12 +152,17 @@ def entries(lines):
 DELIVERED = 'report was delivered to you as a message'
 
 
+def said(entry):
+    """The text an entry delivers: a message's content, or the prompt of one that arrived while the model worked."""
+    return (entry.get('message') or {}).get('content') or (entry.get('attachment') or {}).get('prompt')
+
+
 def report_text(entry):
     """The text of the report a hand-back or task-notification delivers, '' when none is found."""
     o = origin(entry)
     if o.get('handbackReportText'):
         return str(o['handbackReportText'])
-    content = (entry.get('message') or {}).get('content')
+    content = said(entry)
     if isinstance(content, list):
         content = '\n'.join(b.get('text', '') for b in content if isinstance(b, dict) and b.get('type') == 'text')
     content = str(content or '')
@@ -173,7 +185,7 @@ def news(entry, saves, handed, described=None):
     its agent and does not only repeat a hand-back. A report of a worker whose call says "save list" (such as "Return
     the save list text") is a save's when it opens on a save list. `described` maps a worker's id to its call's description."""
     sender = handback(entry)
-    note = text_of((entry.get('message') or {}).get('content'))
+    note = text_of(said(entry))
     named = re.search(r'Agent "([^"]*)"', note) if note.startswith('<task-notification') else None
     what = (described or {}).get(sender, '') if sender is not None else named[1] if named else ''
     if SAVE_WORD.search(what) and LIST_REPORT.search(report_text(entry)):
@@ -182,6 +194,64 @@ def news(entry, saves, handed, described=None):
         return sender not in saves
     told = re.search('<task-id>([^<]*)</task-id>', note)
     return bool(named) and not named[1].startswith('Save:') and not (told and told[1].strip() in handed and DELIVERED in note)
+
+
+# A report that passes its task on: a line of it opens on `HANDOFF:`.
+HANDED_ON = re.compile(r'(?m)^[ \t#*>_`-]*HANDOFF:')
+
+
+def lookup_calls(entry):
+    """The ids of the Agent calls in this entry that start a read-only lookup."""
+    content = (entry.get('message') or {}).get('content')
+    return {b['id'] for b in content if isinstance(b, dict) and b.get('type') == 'tool_use' and b.get('id')
+            and b.get('name') in ('Agent', 'Task') and is_lookup(b)} if isinstance(content, list) else set()
+
+
+def started_by(entry, calls):
+    """The id of the agent this tool result started, when its call is one of `calls`, else None."""
+    r, content = entry.get('toolUseResult'), (entry.get('message') or {}).get('content')
+    if calls and isinstance(r, dict) and r.get('agentId') and isinstance(content, list) \
+            and any(isinstance(b, dict) and b.get('tool_use_id') in calls for b in content):
+        return str(r['agentId'])
+    return None
+
+
+def reporter(entry):
+    """The id of the agent whose report this entry delivers, or None."""
+    told = re.search('<task-id>([^<]*)</task-id>', text_of(said(entry)))
+    return handback(entry) or (told[1].strip() if told else None)
+
+
+def unwrapped(transcript):
+    """Whether the last turn holds the report of an agent the main chat started, with no wrap-up after it. A save, a
+    lookup and a report that hands its task on do not count. Reports delivered one after the other are one turn."""
+    saves, handed, calls, lookups, described = set(), set(), set(), set(), {}
+    due = answered = False
+    with open(transcript, errors='replace') as f:
+        for entry in entries(f):
+            if entry.get('isSidechain'):
+                continue
+            if entry.get('type') == 'assistant':
+                answered = True
+                calls |= lookup_calls(entry)
+                content = (entry.get('message') or {}).get('content')
+                if any(isinstance(b, dict) and b.get('type') == 'text' and HEADING.search(b.get('text') or '')
+                       for b in (content if isinstance(content, list) else [])):
+                    due = False
+                continue
+            saves.add(save_id(entry))
+            lookups.add(started_by(entry, calls))
+            described.update(called([entry]))
+            if handback(entry):
+                handed.add(handback(entry))
+            if answered and entry.get('type') == 'user' and (
+                    is_prompt(entry) or origin(entry).get('kind') == 'peer'
+                    or text_of(said(entry)).startswith('<task-notification')):
+                due = answered = False
+            if news(entry, saves, handed, described) and (reporter(entry) or '') not in lookups \
+                    and not HANDED_ON.search(report_text(entry)):
+                due = True
+    return due
 
 
 def saves_running(transcript):
@@ -221,9 +291,13 @@ FINISHED = frozenset({'completed', 'complete', 'done', 'finished', 'failed', 'er
                       'canceled'})
 
 
+def readable(tasks):
+    return isinstance(tasks, list) and all(isinstance(t, dict) for t in tasks)
+
+
 def in_flight(tasks, transcript):
     """Whether a background agent, shell or monitor task still runs. A server, a timer, a finished task and a save are not."""
-    if not isinstance(tasks, list) or not all(isinstance(t, dict) for t in tasks):
+    if not readable(tasks):
         return True  # unsure, so no wrap-up
     agents = named_saves = 0
     for t in tasks:
@@ -292,12 +366,13 @@ def is_save_turn(transcript, last_message):
 def run_size(transcript, since=None):
     """(tool calls, subagents started other than saves and lookups, uuid of the first request, work after the last
     wrap-up, whether work finished in the last turn) since the prompt `since`, or since the user's last prompt when `since` is None or no longer in the
-    transcript. The fourth is None before any wrap-up, else the tool calls since it other than the saves. The last is
+    transcript. The fourth is None before any wrap-up, else the tool calls since it other than the saves and lookups. The last is
     True when the start of the turn cannot be found, so that an unsure case is asked."""
     calls = agents = turn_calls = 0
     fresh = None
     first, found, finished = None, since is None, True
     saves = set()  # ids of save workers, whose hand-backs are not work
+    asked, lookups = set(), set()  # calls that start a lookup, and the agents they started
     handed = set()  # ids that handed back, so the task-notification that repeats the report is not new work
     with open(transcript, errors='replace') as f:
         for line in f:
@@ -308,6 +383,8 @@ def run_size(transcript, since=None):
             if entry is None:
                 continue
             saves.add(save_id(entry))
+            asked |= lookup_calls(entry)
+            lookups.add(started_by(entry, asked))
             sender = handback(entry)
             if sender:
                 handed.add(sender)
@@ -333,7 +410,7 @@ def run_size(transcript, since=None):
                     turn_calls, finished = 0, False
                 if report:  # a worker that reports, maybe after the wrap-up
                     finished = True
-                    if fresh is not None:
+                    if fresh is not None and (reporter(entry) or '') not in lookups:
                         fresh += 1
             elif entry.get('type') == 'assistant' and not entry.get('isSidechain'):
                 for block in entry.get('message', {}).get('content') or []:
@@ -345,7 +422,7 @@ def run_size(transcript, since=None):
                         worker = block.get('name') in ('Agent', 'Task') and not is_save(block)
                         agents += worker and not is_lookup(block)
                         finished = finished or worker or turn_calls >= MANY_CALLS
-                        if fresh is not None and block.get('name') != 'Skill' and not is_save(block):
+                        if fresh is not None and block.get('name') != 'Skill' and not is_save(block) and not is_lookup(block):
                             fresh += 1
     if not found:
         return run_size(transcript)
@@ -383,13 +460,16 @@ def decide(data):
             since = f.read().strip()
     running = in_flight(tasks, data['transcript_path'])
     calls, agents, first, fresh, finished = run_size(data['transcript_path'], since or None)
-    if running:  # mid-round: a relay, not the end of the task
+    if running:
         if since is None:  # a message the user sends now joins this run
             remember(path, first)
-        return None
-    if since is not None:
+    elif since is not None:
         os.remove(path)  # everything is done; whatever happens next starts a new run
     if data.get('stop_hook_active') or HEADING.search(data.get('last_assistant_message') or ''):
+        return None
+    if readable(tasks) and unwrapped(data['transcript_path']):  # an agent finished, whether or not others still run
+        return ask(ASK_ONE, data)
+    if running:  # mid-round: a relay, not the end of the task
         return None
     if (not agents and calls < MANY_CALLS) or fresh == 0:  # nothing, or only a save, since the last wrap-up
         return None
@@ -397,7 +477,11 @@ def decide(data):
         return None
     if is_save_turn(data['transcript_path'], data.get('last_assistant_message')):
         return None  # a save ends on its own output
-    reason = ASK + ' ' + wrapup_rule()
+    return ask(ASK, data)
+
+
+def ask(why, data):
+    reason = why + ' ' + wrapup_rule()
     reason += level_line(data)
     line = usage_line(data)
     reason += f' {line}' if line else ''
