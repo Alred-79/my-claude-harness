@@ -186,6 +186,11 @@ SHIPS = re.compile(r'deploy|publish|release', re.I)
 SHIP_FILE = re.compile(r'(?:.*/)?(?:deploy|publish|release)(?:\.\w+)?$', re.I | re.S)   # a script with exactly that name
 TEST_FILE = re.compile(r'\.(?:test|spec)\.\w+(?::\d+)*$', re.I)   # deploy.test.ts, deploy.spec.ts:12
 DATA_OPTIONS = {'--name', '--mode', '--env', '--grep', '--testNamePattern'}   # the word after one names no script or tool
+# Test runners: the options whose value picks tests by name, and flags of theirs that take no value.
+TESTERS = {'vitest': {'-t', '--testNamePattern'}, 'mocha': {'-g', '--grep'}, 'playwright': {'-g', '--grep'}, 'pytest': {'-k'},
+           'jest': {'-t', '--testNamePattern', '--testPathPattern', '--testPathPatterns'}}
+TESTER_FLAGS = {'--', '--run', '--coverage', '--verbose', '--silent', '--ci', '--runInBand', '--headed', '-q', '-v', '-x', '-s'}
+RUN_BY_NAME = re.compile(r'\S+\.(?:[cm]?[jt]sx?|py|sh|rb)', re.I)   # deploy.js: a test runner runs a file it is given
 MAKES = {'make', 'gmake', 'just', 'rake'}
 # Tools and first verbs a dry run lets through (rehearsal()), and tools that have no --dry-run or are held with one.
 REHEARSE = {'kubectl': {'apply', 'create', 'delete', 'replace', 'patch', 'annotate', 'label', 'taint', 'set', 'scale',
@@ -218,6 +223,11 @@ GH = {'pr': {'create', 'new', 'merge', 'comment', 'review', 'close', 'edit', 're
       'project': {'create', 'delete', 'edit', 'close', 'copy', 'link', 'item-add', 'item-create', 'item-edit',
                   'item-delete', 'item-archive', 'field-create', 'field-delete', 'unlink', 'mark-template'}}
 GH_THIRD = {('codespace', 'ports'): {'visibility'}}   # gh codespace ports visibility 80:public makes a port public
+# Tools whose --help as the last word only prints, and the first words it is known for.
+HELPS = {**{tool: PUBLISH[tool] for tool in ('npm', 'pnpm', 'twine', 'cargo', 'gem', 'poetry', 'uv')}, 'yarn': {'publish'},
+         'docker': {'push'}, 'gh': set(GH), 'kubectl': REHEARSE['kubectl'] | {'edit', 'rollout'},
+         'helm': REHEARSE['helm'] | {'push'}, 'wrangler': {'deploy', 'publish', 'delete'}, 'terraform': {'apply', 'destroy'},
+         'vercel': {'deploy', 'redeploy', 'promote', 'rollback', 'remove', 'rm'}}
 # Verbs that can sweep: a word of theirs the hook cannot tell is not read. A commit is read on its own terms.
 GIT_SWEEPERS = {'add', 'checkout', 'restore', 'reset', 'switch', 'stash', 'clean', 'rm', 'worktree', 'checkout-index',
                 'read-tree'}
@@ -749,11 +759,53 @@ def rehearsal(name, args):
     return REHEARSE[name] is None or (verb in REHEARSE[name] and not {'exec', 'pages'} & set(args))
 
 
+def less_filters(name, args):
+    """The words of a command less those that only pick tests for a test runner: npx vitest run publish, npm test -- -t deploy.
+    The runner must come first. After an option not known here a plain word stays, since it may be that option's value."""
+    at = next((j for j, a in enumerate(args) if a not in ('-y', '--yes', '--no-install')), len(args))
+    tool, packages = name, name in ('npm', 'pnpm', 'yarn', 'bun')
+    if name in RUNNERS or packages:
+        tool, at = re.sub(r'(?<=.)@[^/]*$', '', ''.join(args[at:at + 1])), at + 1
+    elif name.startswith('python') and args[:2] == ['-m', 'pytest']:
+        tool, at = 'pytest', 2
+    else:
+        at = 0
+    script = packages and tool == 'test'   # npm test may start any runner, so only the value of an option is dropped
+    picks = set().union(*TESTERS.values()) if script else TESTERS.get(tool, ())
+    if not picks:
+        return args
+    plain = not script and tool != 'mocha' and (tool != 'playwright' or args[at:at + 1] == ['test'])   # mocha runs its operands
+    out, prev = args[:at], ''
+    for a in args[at:]:
+        key, eq, value = a.partition('=')
+        if key in picks and eq and not RUN_BY_NAME.fullmatch(value):
+            a = key
+        elif a[:1] == '-':
+            plain = plain and (bool(eq) or a in picks or a in TESTER_FLAGS)
+        elif not RUN_BY_NAME.fullmatch(a) and '$' not in a and (prev in picks or plain):
+            prev = ''
+            continue
+        out.append(a)
+        prev = '' if eq else a
+    return out
+
+
+def only_help(name, args):
+    """Whether the command ends in --help and so prints it: `gh pr create --help`, `git push --help`. Right after an option
+    it may be that option's value, and a word that hands on what follows (exec, --) may give it to another program."""
+    if args[-1:] != ['--help'] or any(c in unmark(' '.join(args)) for c in '${`'):
+        return False
+    if name == 'git':
+        return len(args) == 2 and args[0][:1] != '-'
+    return args[0] in HELPS.get(name, ()) and args[-2][:1] != '-' and not {'run', 'exec', 'x', 'dlx', '--'} & set(args)
+
+
 def ship_words(name, args, ctx):
     """A package runner's command is guarded by any naming word that says it ships."""
     at = next((j for j, a in enumerate(args) if a not in ('-y', '--yes', '--no-install')), len(args))
     if name in RUNNERS and rehearsal(*(runner(args[at:at + 1], ctx, 0) or ['']), args[at + 1:]):
         return
+    args = less_filters(name, args)
     word = next((a for a in naming_words(args) if SHIPS.search(a)), None)
     if word:
         real(ctx, f'{name} {word[:40]}')
@@ -1057,7 +1109,7 @@ def simple(words, redirects, bodies, ctx, depth, piped=None, fed=False):
     if re.search(r'\s', words[0]) and words[0][0] not in '/.~$':
         opaque(ctx, f'`{words[0][:40]}` as a single word command string')
     built = words[0] not in ('[', '[[') and any(c in name for c in '{$*?[')
-    low = {w.lower() for w in args}
+    low = {w.lower() for w in less_filters(name, args)}
     guarded = not reads and (low & OUTWARD_WORDS or (built and low & BUILT_WORDS) or (
         (built or name == 'git' or 'git' in low or name.startswith('git-')) and {name[4:], *low} & GIT_WORDS))
     if ctx.compound and (guarded or (not reads and 'docs/decisions' in ctx.text and any('$' in a for a in args))):
@@ -1079,6 +1131,8 @@ def simple(words, redirects, bodies, ctx, depth, piped=None, fed=False):
         opaque(ctx, 'less -o, -O or --log-file, which writes a file')
     if 'xargs' in ctx.via:
         guided(name, args, ctx, source, 'xargs')
+    elif only_help(name, words[1:]):   # as typed, before braces were expanded
+        return
     if name in SHELLS or name in ('source', '.'):
         cgroup = name in SHELLS and any(
             a in ('--command',) or a.startswith('--command=') or
@@ -1107,7 +1161,8 @@ def simple(words, redirects, bodies, ctx, depth, piped=None, fed=False):
                 opaque(ctx, f'text fed into {name}')
         elif op is not None and not stdin:   # a script file is not read, only its name; -n only checks its syntax
             noexec = 'noexec' in args[:j] or any(short(a) and 'n' in a for a in args[:j])
-            if SHIPS.search(os.path.basename(op)) and not noexec:
+            settings = name in ('source', '.') and op.endswith('.env')   # source deploy.env only sets variables
+            if SHIPS.search(os.path.basename(op)) and not noexec and not settings:
                 real(ctx, f'{name} {os.path.basename(op)}')
             return
         for op, target in redirects:
@@ -1667,6 +1722,7 @@ def verb_words(args, levels, marked=False):
 
 def own_words(name, args):
     """A package manager's words less those it hands to a script: npm test -- --grep publish. ship_words reads those."""
+    args = less_filters(name, args)
     end = args.index('--') if '--' in args and name in ('npm', 'pnpm', 'yarn', 'bun') else len(args)
     return args[:end] if any(sure for _, sure in verb_words(args[:end], 1, marked=True)) else args
 

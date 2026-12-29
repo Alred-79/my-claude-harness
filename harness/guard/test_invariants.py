@@ -1691,6 +1691,63 @@ class DryRunOfTools(unittest.TestCase):
         denies(self, 'git add --dry-run=no .')
 
 
+class TestFilters(unittest.TestCase):
+    """A word that only picks tests by name ships nothing. A word a test runner may run stays held."""
+
+    def test_a_word_that_picks_tests_passes(self):
+        allows(self, 'npx vitest run publish', 'npx vitest run --coverage publish', 'npx jest deploy', 'npx -y jest@29 -t "publishes a post"',
+               'npx jest --testPathPattern release', 'npx jest --testPathPatterns=release', 'npx mocha -g deploy',
+               'npx playwright test publish', 'npx playwright test -g "deploy page"', 'npm test -- -t publish',
+               'npm test -- --testNamePattern=publish', 'npm test -- -g deploy', 'yarn test -t publish', 'pnpm vitest run publish',
+               'pnpm test -t deploy', 'npx vitest --reporter=dot publish', 'for i in 1 2; do npx vitest run publish; done',
+               'for i in 1 2; do python3 -m pytest -k push; done', 'for i in 1 2; do pytest -q -k deploy; done')
+
+    def test_a_word_a_test_runner_may_run_is_held(self):
+        for command in ('npx vitest run deploy.js', 'npx jest -t deploy.js', 'npx mocha deploy', 'npx mocha deploy.js',
+                        'npx mocha -r deploy', 'npx vitest --config deploy.config.ts', 'npx vitest --config deploy',
+                        'npx jest --config=release.js', 'npx jest --globalSetup deploy x', 'npx vitest --globalSetup ./publish',
+                        'npx jest --other x publish', 'npx playwright publish', 'npm run test:deploy', 'npm run test deploy',
+                        'npm test -- deploy', 'npm test -- -r deploy', 'npx -p jest deploy', 'npx --package=x jest deploy',
+                        'npx deploy -t jest', 'npx deploy', 'npx vitest run publish && npm publish', 'npm -t publish',
+                        'npm -g publish', 'npm --prefix test publish', 'yarn -t publish', 'uv run --with pytest publish',
+                        'npx vitest-publish run', 'npx vercel deploy -t vitest'):
+            self.assertEqual(decide(payload(command=command))[0], 'ask', command)
+        for command in ('for i in 1 2; do git push; done', 'for i in 1 2; do npm -k publish; done',
+                        'for i in 1 2; do python3 x.py -k push; done'):
+            self.assertEqual(decide(payload(command=command))[0], 'deny', command)
+
+
+class Help(unittest.TestCase):
+    """--help as the last word of a known command only prints. Any form that might not stays held."""
+
+    def test_help_passes(self):
+        allows(self, 'gh pr create --help', 'gh release create --help 2>&1 | head -20', 'gh pr -R a/b create --help', 'npm publish --help',
+               'pnpm publish --help', 'yarn publish --help', 'cargo publish --help', 'twine upload --help', 'gem push --help',
+               'poetry publish --help', 'uv publish --help', 'docker push --help', 'kubectl apply --help', 'kubectl delete pod --help',
+               'helm upgrade --help', 'wrangler deploy --help', 'terraform apply --help', 'vercel deploy --help', 'git push --help',
+               'git stash --help', 'git add --help')
+
+    def test_help_that_may_not_only_print_is_held(self):
+        for command in ('gh pr create --title --help', 'gh pr create -t --help', 'gh pr create --title "$X" --help',
+                        'gh pr create --help $X', 'gh pr create --help --title x', 'gh pr create -- --help', 'npm publish --help false',
+                        'npm publish --tag --help', 'npm publish ./{a,b} --help', 'npm --prefix x publish --help', 'npm publish -- --help',
+                        'npm run deploy --help', 'npm exec deploy --help', 'npx deploy --help', 'pnpm dlx deploy --help', 'yarn deploy --help',
+                        'aws s3 rm --help', 'sst deploy --help', 'serverless deploy --help', 'kubectl plug delete --help',
+                        'kubectl --context x delete --help', 'helm --debug install --help', 'docker buildx build --push . --help',
+                        'echo x | xargs gh pr create --help', 'gh pr create --help && gh pr create', 'git -C x push --help',
+                        'git push origin --help', 'vercel ./x --help', 'wrangler pages deploy --help', 'gh pr create "`x`" --help'):
+            self.assertEqual(decide(payload(command=command))[0], 'ask', command)
+        denies(self, 'git stash push --help')
+
+
+class EnvFiles(unittest.TestCase):
+    def test_sourcing_a_settings_file_passes_and_a_script_is_held(self):
+        allows(self, 'source deploy.env', '. ./release.env && ls', 'source config/publish.env')
+        for command in ('source deploy.sh', '. ./release', 'bash deploy.env', 'source deploy.env.sh', 'source deploy.env && ./deploy.sh',
+                        'source publish.envrc'):
+            self.assertEqual(decide(payload(command=command))[0], 'ask', command)
+
+
 class Messages(unittest.TestCase):
     """What the agent is told: how to carry on for a form that is not read, to leave a real step waiting."""
 
