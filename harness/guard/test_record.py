@@ -1713,6 +1713,197 @@ class Record(ProjectCase):
             ('the lists in another order', project_md(lambda t: t.replace(self.SQLITE + '\n', '').replace(
                 '- Ship weekly', f'{self.SQLITE}\n- Ship weekly')))])
 
+    # ---- a saved choice the user reverses, --record ... --reverses
+    KEY, FLIP = 'Use SQLite for storage. Why: one user.', 'Store rows in Postgres. Why: many users. (you, 2026-12-28)'
+    HISTORY, MOBILE = 'docs/HISTORY.md', '- Not doing a mobile app: no demand. (2026-12-01)'
+
+    def swap(self, old=None, new=None):
+        return lambda t: t.replace(old or self.SQLITE, f'- {new or self.FLIP}')
+
+    def reverse(self, start, setup, edits, key=None, *more):
+        """--record --reverses on a draft with these edits, over the commit `start` with these files laid over it."""
+        self.fresh(start)
+        for name, text in setup.items():
+            self.put(name, text(self.read(name)) if callable(text) else text)
+        if setup:
+            self.commit('setup')
+        at = self.draft(*edits)
+        for name, change in edits.items():
+            if change:
+                self.edit(at, name, change)
+        before = self.everything()
+        return before, *self.cli('--record', self.root, 'Reverse it', '--reverses', self.KEY if key is None else key, *more)
+
+    def everything(self):
+        """Each note's text, and the commit."""
+        found = {}
+        for at, dirs, names in os.walk(os.path.join(self.root, 'docs')):
+            dirs[:] = [d for d in dirs if d != 'work']
+            found.update((os.path.join(at, name), self.read(os.path.join(at, name))) for name in names)
+        return found, self.git('rev-parse', 'HEAD'), self.git('status', '--porcelain')
+
+    def test_r8_a_named_reversal_replaces_one_line_and_shows_both(self):
+        start = self.git('rev-parse', 'HEAD').strip()
+        P, N, D = self.MAIN, self.NOTE, 'docs/decisions/0002-storage.md'
+        text = 'Cache in [memory]({}). Why: fast. ({})'
+        one, two = text.format('notes/storage.md', 'you, 2026-12-02'), text.format('storage.md', 'assumed, 2026-12-05')
+        linked = 'Use MySQL for jobs. See [why](decisions/0002-storage.md). (you, 2026-12-02)'
+        long = f'Store rows in Postgres {"and so on " * 30}. (you, 2026-12-28)'
+        head = f'# History\n\n{project.MARKERS[self.HISTORY]}\n\n## 2026\n'
+        both = {P: self.add(one), N: f'# Storage\n\n- {two}\n'}
+        for case, setup, edits, key, olds, new in (
+                ('recorded', {}, {P: self.swap()}, None, [(P, self.SQLITE[2:])], self.FLIP),
+                ('the words alone, in another case', {}, {P: self.swap()}, 'use sqlite FOR storage why one user', [(P, self.SQLITE[2:])], self.FLIP),
+                ('a long line', {}, {P: self.swap(new=long)}, None, [(P, self.SQLITE[2:])], long),
+                ('assumed', {P: self.add(self.CACHE[2:])}, {P: self.swap(self.CACHE)}, project.opening(self.CACHE), [(P, self.CACHE[2:])], self.FLIP),
+                ('assumed, the new line alike', {P: self.add(self.CACHE[2:])}, {P: self.swap(self.CACHE, 'Cache in memory and on disk. (you, 2026-12-28)')},
+                 project.opening(self.CACHE), [(P, self.CACHE[2:])], 'Cache in memory and on disk. (you, 2026-12-28)'),
+                ('a sign', {P: self.add('Write it in C. (you, 2026-12-02)')}, {P: self.swap('- Write it in C. (you, 2026-12-02)', 'Write it in C++. (you, 2026-12-28)')},
+                 'Write it in C', [(P, 'Write it in C. (you, 2026-12-02)')], 'Write it in C++. (you, 2026-12-28)'),
+                ('in two files', both, {P: self.swap(f'- {one}'), N: lambda t: t.replace(f'- {two}\n', 'Prose.\n')},
+                 'Cache in memory. Why: fast.', [(P, one), (N, two)], self.FLIP),
+                ('also in HISTORY.md', {self.HISTORY: f'{head}{self.SQLITE}\n- Use SQLite for storage! Why: one user. (assumed, 2026-12-20)\n'},
+                 {P: self.swap()}, None, [(P, self.SQLITE[2:])], self.FLIP),
+                ('links a plain decision', {P: self.add(linked), D: '# Use MySQL for jobs\n\nStatus: Accepted\n\n## Decision\nUse MySQL for jobs.\n'},
+                 {P: self.swap(f'- {linked}')}, 'Use MySQL for jobs. See', [(P, linked)], self.FLIP)):
+            with self.subTest(case):
+                before, code, out = self.reverse(start, setup, edits, key)
+                self.assertEqual(code, 0, out)
+                sha = self.git('log', '-n1', '--format=%h').strip()
+                self.assertEqual(out.splitlines(), [f'Recorded: Reverse it ({sha})', *(f'Old ({n}): {line}' for n, line in olds), f'New ({P}): {new}'])
+                self.assertEqual(self.git('rev-parse', 'HEAD~1'), before[1])
+                self.assertEqual(self.git('status', '--porcelain'), '')
+                now = self.everything()[0]
+                self.assertIn(f'- {new}\n', now[os.path.join(self.root, P)])
+                for name, line in olds:
+                    self.assertNotIn(line, now[os.path.join(self.root, name)])
+                same = set(now) - {os.path.join(self.root, name) for name in edits}
+                self.assertEqual({n: now[n] for n in same}, {n: before[0][n] for n in same})
+                self.assertEqual(project.waiting(self.root), [])
+
+    def test_r9_what_a_reversal_never_releases(self):
+        P, N, S, A = self.MAIN, self.NOTE, 'docs/specs/login.md', 'docs/decisions/0001-push.md'
+        spec = '# Login\n\nStatus: Agreed 2026-12-01\n\n## Requirements\n- R1. WHEN x, THEN y.\n\n## Decisions\n- Log in by mail. (you, 2026-12-02)\n'
+        self.put(S, spec)
+        self.commit('spec')
+        start = self.git('rev-parse', 'HEAD').strip()
+        adr = lambda title, text='It holds.': {A: f'# {title}\n\nStatus: Accepted\nInvariant: yes (you, 2026-12-20)\n\n## Decision\n{text}\n'}
+        day = lambda tag: {P: lambda t: t.replace('one user. (2026-12-01)', f'one user.{tag}')}
+        dated = lambda tag: self.swap(f'- Use SQLite for storage. Why: one user.{tag}')
+        saved = lambda line: {P: self.add(line)}
+        copy = {N: '# Storage\n\n- Use SQLite for storage. Why: one user. (you, 2026-12-10)\n'}
+        uncopy = lambda t: t.replace('- Use SQLite for storage. Why: one user. (you, 2026-12-10)\n', 'Prose.\n')
+        c, cpp = 'Write it in C. (you, 2026-12-02)', 'Write it in C++. (you, 2026-12-02)'
+        ask, private = 'Ask before each push to main. (you, 2026-12-02)', 'The repo stays private. (you, 2026-12-02)'
+        link, late = 'Wait for me. See [why](decisions/0001-push.md). (you, 2026-12-02)', '2026-12-10'
+        history = {self.HISTORY: f'# History\n\n{project.MARKERS[self.HISTORY]}\n\n- Sell it in shops. (you, 2026-12-01)\n'}
+        with_new = lambda line: {P: self.swap(new=line)}
+        flip = {P: self.swap()}
+        inv = 'is an invariant the user set'
+        for case, setup, edits, key, more, said in (
+                # --said
+                ('said, no date', day(' (you)'), {P: dated(' (you)')}, None, ['--said', late], 'has no date'),
+                ('said, no tag', day(''), {P: dated('')}, None, ['--said', late], 'has no date'),
+                ('said, the same day', {}, flip, None, ['--said', '2026-12-01'], 'saved on 2026-12-01'),
+                ('said, saved later', {}, flip, None, ['--said', '2026-11-30'], 'saved on 2026-12-01'),
+                ('said, a copy saved later', copy, {**flip, N: uncopy}, None, ['--said', '2026-12-05'], 'saved on 2026-12-10'),
+                # what is matched
+                ('a line of an invariant', adr('Never push', '- Sell it in shops. (you, 2026-12-20)'),
+                 {A: lambda t: t.replace('- Sell it in shops. (you, 2026-12-20)', f'- {self.FLIP}')}, 'Sell it in shops', [], 'stands in an invariant'),
+                ('a requirement', {}, {S: lambda t: t.replace('- R1. WHEN x, THEN y.', '- R1. WHEN x, THEN z. (you, 2026-12-28)')},
+                 'R1. WHEN x, THEN y.', [], 'a requirement of an Agreed spec'),
+                # what the lines say about an invariant
+                ('the old line links one', {**adr('Never push'), **saved(link)}, {P: self.swap(f'- {link}')}, 'Wait for me. See', [], inv),
+                ('the new line links one', adr('Never push'), with_new(link.replace('12-02', '12-28')), None, [], inv),
+                ('the new line links one by its name', adr('Never push'), with_new('Go on, see [[0001-push]]. (you, 2026-12-28)'), None, [], inv),
+                ('the old line is like a title', {**adr('Ask before every push'), **saved(ask)}, {P: self.swap(f'- {ask}')},
+                 project.opening(ask), [], inv),
+                ('the new line is like a title', adr('Ask before every push'), with_new('Do not ask before a push. (you, 2026-12-28)'), None, [], inv),
+                ('the old line is like a Decision', {**adr('Care', 'Ask before every push.'), **saved(ask)}, {P: self.swap(f'- {ask}')},
+                 project.opening(ask), [], inv),
+                ('the new line is like a Decision', adr('Care', 'Ask before every push.'), with_new('Do not ask before a push. (you, 2026-12-28)'), None, [], inv),
+                ('like the second line of a Decision', adr('Care', 'It holds. Why: care.\n\nAsk before every push.'),
+                 with_new('Do not ask before a push. (you, 2026-12-28)'), None, [], inv),
+                ('the old line holds a title of one word', {**adr('Keep it private'), **saved(private)}, {P: self.swap(f'- {private}')},
+                 project.opening(private), [], inv),
+                ('the new line holds a title of one word', adr('Keep it private'), with_new('Make every private repo public. (you, 2026-12-28)'), None, [], inv),
+                # the old line stands
+                ('it still stands', {}, {P: self.add(self.FLIP)}, None, [], 'still holds the old line'),
+                ('it has a new tag', {}, {P: self.swap(new='Use SQLite for storage. Why: one user. (you, 2026-12-28)')}, None, [], 'still holds the old line'),
+                ('it stands as prose', {}, {P: lambda t: self.swap()(t).replace('## Decisions', f'{self.SQLITE[2:]}\n\n## Decisions')}, None, [], 'still holds the old line'),
+                ('it stands in the other file', copy, {**flip, N: lambda t: t + '\nMore.\n'}, None, [], f'{N} still holds the old line'),
+                # which line
+                ('no line', {}, flip, 'Use MySQL for storage', [], 'no saved line opens with'),
+                ('no words', {}, flip, '', [], 'no saved line opens with'),
+                ('only some of its words', {}, flip, 'Use SQLite for', [], 'no saved line opens with'),
+                ('only in HISTORY.md', history, flip, 'Sell it in shops', [], 'no saved line opens with'),
+                ('a line that is no decision', {}, flip, 'The entry form', [], 'no saved line opens with'),
+                ('two lines', {P: lambda t: self.add(cpp)(self.add(c)(t))}, {P: self.swap(f'- {c}')}, 'Write it in C', [], '2 different saved lines'),
+                ('two lines in two files', {**saved(c), N: f'# Storage\n\n- {cpp}\n'}, {P: self.swap(f'- {c}')}, 'Write it in C', [], '2 different saved lines'),
+                # the new line
+                ('no new line', {}, {P: lambda t: t.replace(self.SQLITE + '\n', '')}, None, [], 'exactly one new line tagged (you, '),
+                ('a new line that is assumed', {}, with_new('Store rows in Postgres. (assumed, 2026-12-28)'), None, [], 'exactly one new line tagged (you, '),
+                ('a new line that is agreed', {}, with_new('Store rows in Postgres. (agreed, 2026-12-28)'), None, [], 'exactly one new line tagged (you, '),
+                ('a new line whose last tag is a date alone', {}, with_new('Store rows in Postgres (you, 2026-12-28). Checked (2026-12-28)'), None, [],
+                 'exactly one new line tagged (you, '),
+                ('two new lines', {}, with_new(f'{self.FLIP}\n- Ship weekly. (you, 2026-12-28)'), None, [], 'exactly one new line tagged (you, '),
+                ('two new lines in two files', {}, {**flip, S: lambda t: t + '- Ship weekly. (you, 2026-12-28)\n'}, None, [], 'exactly one new line tagged (you, '),
+                # another note
+                ('a copy in a note', copy, flip, None, [], f'{N} still states'),
+                ('a copy in a plan', {'docs/plans/p.md': copy[N]}, flip, None, [], 'docs/plans/p.md still states'),
+                ('a note with another reason', {N: '# Storage\n\n- Use SQLite for storage. Why: small. (you, 2026-12-02)\n'}, flip, None, [], f'{N} still states'),
+                ('a note with another reason, beside a longer choice', {P: lambda t: self.add('Use Go. (you, 2026-12-02)')(self.add('Use Go for tests. (you, 2026-12-02)')(t)),
+                                                                       N: '# Storage\n\n- Use Go. Why: small. (you, 2026-12-02)\n'},
+                 {P: self.swap('- Use Go. (you, 2026-12-02)')}, 'Use Go', [], f'{N} still states'),
+                ('the same file with another reason', saved('Use SQLite for storage. Why: small. (you, 2026-12-02)'), flip, None, [], f'{P} still states'),
+                # anything else that is held
+                ('another decision out', {}, {P: lambda t: self.swap()(t).replace(self.MOBILE + '\n', '')}, None, [], 'taken out or reworded: Not doing a mobile app'),
+                ('another decision retagged', {}, {P: lambda t: self.swap()(t).replace(self.MOBILE, self.MOBILE.replace('12-01', '12-28'))}, None, [], 'Not doing a mobile app'),
+                ('an invariant changed', adr('Never push'), {**flip, A: lambda t: t.replace('It holds.', 'It held.')}, None, [], 'invariant ADR changed'),
+                ('an Agreed spec changed', {}, {**flip, S: lambda t: t.replace('THEN y', 'THEN z')}, None, [], 'the requirements of an Agreed spec change'),
+                ('another assumed choice made the user\'s', {P: lambda t: self.add('Cache rows in memory. (assumed, 2026-12-03)')(self.add('Cache rows on disk. (assumed, 2026-12-02)')(t))},
+                 {P: lambda t: self.swap('- Cache rows on disk. (assumed, 2026-12-02)', 'Cache no rows. (you, 2026-12-28)')(t).replace('- Cache rows in memory. (assumed, 2026-12-03)\n', '')},
+                 'Cache rows on disk', [], 'an assumed choice becomes'),
+                ('HISTORY.md changed', history, {**flip, self.HISTORY: lambda t: t + f'{self.SQLITE}\n'}, None, [], f'{self.HISTORY}: '),
+                ('no marker', {}, {P: lambda t: self.swap()(t).replace(project.MARKERS[P], '')}, None, [], 'no marker line')):
+            with self.subTest(case):
+                before, code, out = self.reverse(start, setup, edits, key, *more)
+                self.assertEqual(code, 1, out)
+                self.assertTrue(out.startswith('Needs the user: nothing was recorded.'), out)
+                self.assertIn(said, out)
+                self.assertEqual(self.everything(), before)
+                self.assertIsNone(project.waiting(self.root)[0]['sealed'])
+        for case, setup, edits, more in (
+                ('said on a later day', {}, flip, ['--said', '2026-12-02']),
+                ('said after both copies', copy, {**flip, N: uncopy}, ['--said', '2026-12-11']),
+                ('a title with no telling word', adr('Do it'), flip, [])):
+            with self.subTest(case):
+                before, code, out = self.reverse(start, setup, edits, None, *more)
+                self.assertEqual(code, 0, out)
+                self.assertNotEqual(self.git('rev-parse', 'HEAD'), before[1])
+        for given in ('today', '2026-13-01', '2026-02-30', '20261228', '2026-12-28 ', ''):
+            for reverses in (['--reverses', self.KEY], []):
+                with self.subTest(said=given, reverses=reverses):
+                    self.fresh(start)
+                    self.edit(self.draft(P), P, self.swap())
+                    before = self.everything()
+                    r = subprocess.run([sys.executable, project.__file__, '--record', self.root, 'x', *reverses, '--said', given],
+                                       capture_output=True, text=True, stdin=subprocess.DEVNULL)
+                    self.assertEqual((r.returncode, r.stdout), (2, ''))
+                    self.assertIn('--said takes a day', r.stderr)
+                    self.assertEqual(self.everything(), before)
+        with self.subTest('said alone'):  # as the plain --record in both
+            self.fresh(start)
+            at = self.draft(P)
+            self.edit(at, P, self.swap())
+            before, plain = self.everything(), self.record()
+            self.assertEqual(plain[0], 1, plain)
+            self.assertEqual(self.cli('--record', self.root, 'Record it', '--said', '2026-12-28'), plain)
+            self.assertEqual(self.everything(), before)
+            self.edit(at, P, lambda t: t.replace(f'- {self.FLIP}', f'{self.SQLITE}\n- {self.FLIP}'))
+            code, out = self.cli('--record', self.root, 'Record it', '--said', '2026-11-01')
+            self.assertEqual((code, out.count('\n')), (0, 1), out)
+
     # ---- a session start
     def test_load_shows_invariant_titles_and_the_queue_count(self):
         self.put('docs/decisions/0001-push.md', ADR.replace('push', 'push <now>'))

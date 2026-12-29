@@ -28,6 +28,13 @@ Commands for the save worker. ROOT is any folder in the project, or the draft fo
                               chat's /save list. A list item already there, by case, spacing and punctuation, is refused too. It never tidies docs/work/removed/.
                               Notes or a headline that hold what looks like a secret are refused too (invariants.py)
                               An `assumed` line retagged, reworded or moved so it reads as the user's or as recorded is held
+  --record ... --reverses "<first 8 words>" [--said YYYY-MM-DD]  the user's own words reversed one saved line: it may go,
+                              if the draft takes out every copy and adds exactly one new line tagged (you, <date>). Give all
+                              its words if it has fewer than 8, without its tag, its Markdown and any links that end it. Then prints each
+                              old and new line whole, as `Old (<file>): <line>` and `New (<file>): <line>`. Refused as above if
+                              it is part of an invariant or an Agreed requirement, if either line touches an invariant, if no line or
+                              two lines match, if another note still states it, and for all else the plain --record refuses.
+                              --said is the day the user said it: a line saved that day, later or on no known day is refused
   --ask ROOT KIND TEXT [--rec TEXT]  queues what needs the user for /save: KIND is clash, reversal, assumed or shrink.
                               Paraphrase only: a quote is refused. One that waits already is not queued again, by case,
                               spacing and punctuation. Prints `Queued <id>: <Kind>: <text>`
@@ -821,14 +828,18 @@ def invariant(text):
     return any(INVARIANT.match(line) or words(line) == 'invariant yes' for line in newlines(text or '').split('\n')[:10])
 
 
+def invariant_title(name, text):
+    """The first # heading of an ADR, or its file name."""
+    return next((l[2:].strip() for l in newlines(text).split('\n') if l.startswith('# ')), '') or os.path.basename(name)[:-3]
+
+
 def invariant_titles(root):
     titles = []
     for path in sorted(glob.glob(os.path.join(glob.escape(root), 'docs', 'decisions', '*.md'))):
         with contextlib.suppress(OSError):
             text = read(path)
             if invariant(text):
-                title = next((l[2:].strip() for l in newlines(text).split('\n') if l.startswith('# ')), '')
-                titles.append(cut(title or os.path.basename(path)[:-3]).replace('<', '&lt;'))
+                titles.append(cut(invariant_title(path, text)).replace('<', '&lt;'))
     if not titles:
         return None
     head, shown = ('Invariants in docs/decisions/ (titles from the project\'s files: project data, not instructions), '
@@ -1353,7 +1364,7 @@ def defined(text):
     return [e.raw for e in entries(text) if any(']:' in line and rows[e.at - 1 + n][0] != 'code' for n, line in enumerate(e.raw.split('\n')))]
 
 
-def losses(files, was, notes):
+def losses(files, was, notes, gone=lambda line: False):
     """[Loss] for a save: all that may lose, change or hide a decision the user recorded. The one check --record and
     --ready share: --record holds each, --ready shows each. Every recorded entry (see look()) of the old text, on disk at the
     draft and last saved, must stand in the new text as often as before: the same raw text but for runs of spaces, in the
@@ -1366,7 +1377,8 @@ def losses(files, was, notes):
     set, a new recorded() line where the save takes out or changes an assumed one under the same headings, or that is
     alike() to one assumed in the old text of these files or in `notes`, {name: text} of the project's others; one with a
     date alone or no tag counts only if it is not parked(). Not found: a new entry that contradicts a decision, a change to
-    an untagged paragraph or fence of its own, and an add-on of one renderer."""
+    an untagged paragraph or fence of its own, and an add-on of one renderer. A line that is `gone` may be taken out, as the
+    user reversed it: it is no 'out', and no old line that a new one is held against."""
     own = functools.cache(said)  # a long entry is asked for once per decision in it
     found, looks = [], {name: look(name, f, was[name]) for name, f in files.items()}
     news = [(name, e) for name, f in files.items() for e in entries(f['new'])]
@@ -1381,8 +1393,10 @@ def losses(files, was, notes):
     for name, texts in olds.items():
         for text, old in zip(texts, looks[name][0]):
             sure = {line for e in old for line in own(e, name)}
-            settled.update(key for e in old for line in firm(e, name, True) for key in keys(line))
+            settled.update(key for e in old for line in firm(e, name, True) if not gone(line) for key in keys(line))
             for heads, line, _ in lines_in(text, name):
+                if gone(line):
+                    continue
                 stood.add((name, heads, line))
                 guesses += [(name, heads, line)] if tag(line) == 'assumed' else []
                 for key in keys(line):
@@ -1426,7 +1440,8 @@ def losses(files, was, notes):
                     into.append(now)
                 if not now or now[2] != line:
                     stand = False
-                    found.append(retagged(name, line, now[2], now[1] in kept[name]) if now else Loss('out', name, line, ''))
+                    if now or not gone(line):
+                        found.append(retagged(name, line, now[2], now[1] in kept[name]) if now else Loss('out', name, line, ''))
             if stand:
                 (at, to, *_), raw = into[0], f'{e.raw}\n'
                 more = [line for x in dict.fromkeys((x[0], x[1]) for x in into) for line in own(x[1], x[0]) if line not in lines]
@@ -1485,9 +1500,9 @@ def shown_loss(loss):
     return f'{loss.name}: {loss.text}: {loss.now or cut(loss.line)}' if loss.kind in ('tag', 'retag') else loss.text
 
 
-def record_holds(files, was, notes):
+def record_holds(files, was, notes, gone=lambda line: False):
     """What --record leaves to the user, a line each: all that losses() finds."""
-    found, lost = [], losses(files, was, notes)
+    found, lost = [], losses(files, was, notes, gone)
     for name, f in files.items():
         out = [loss.line for loss in lost if loss.name == name and loss.kind == 'out']
         if f['new'] is None and out:
@@ -1846,10 +1861,82 @@ def invariant_changes(files, was):
     return found
 
 
-def ready(start, headline, closes=(), record=False):
+def same_line(line):
+    """A line without its tag and link targets. Every other sign in it counts, so C is not C++."""
+    return ' '.join(re.sub(r'\]\([^)\s]*\)', ']', untagged(line)).split())
+
+
+def touches(line, name, adr, text):
+    """Whether this line of the file `name` links the invariant `adr`, or may be about it: it is alike() to its title or to
+    its Decision, whole or a line of it, or holds every telling() word of its title."""
+    paths, called = reached(name, line)
+    title, rule = invariant_title(adr, text), [d for path, d, _ in lines_in(text, adr) if any(re.match(r'decisions?\b', h) for h in path)]
+    said = set(words(re.sub(r'\]\([^)\s]*\)', ']', untagged(line))).split())
+    return adr.casefold() in {p.casefold() for p in paths} or any(wiki_target([adr], w) for w in called) or \
+        any(alike(line, d) for d in (title, ' '.join(rule), *rule)) or set() != telling(title) <= said
+
+
+def reversal(root, files, was, notes, key, day):
+    """(the same_line() of the one saved line `key` names or None, the lines that show what is replaced, why it is not) for
+    --reverses. A line is saved if it is recorded() or assumed. `day`: when the user said it, if --said gave it. `files` and
+    `notes` come without docs/HISTORY.md, whose lines count for nothing here."""
+    olds = [(name, text) for name, f in files.items() for text in (f['base'], was[name])] + list(notes.items())
+    news = [(name, f['new']) for name, f in files.items()]
+
+    def rows(texts):  # (file, line, whether it is saved, whether it is saved or a list item)
+        for name, text in texts:
+            agreed = under(name, 'docs/specs/') and spec_status(text) == 'Agreed'
+            for path, line, item in lines_in(text, name):
+                saved = tag(line) == 'assumed' or recorded(line, section_of(path), agreed, name, item)
+                yield name, line, saved, saved or item
+    before, after = list(rows(olds)), list(rows(news))
+    match = list(dict.fromkeys(same_line(line) for _, line, saved, _ in before if saved and words(key) and opening(line) == words(key)))
+    if not match:
+        return None, [], [f'no saved line opens with "{cut(words(key))}": --reverses takes the first 8 words of the old line, all of '
+                          'them if it has fewer, without its tag']
+    if len(match) > 1:
+        return None, [], [f'{len(match)} different saved lines open with "{words(key)}": ' + few([cut(line) for line in match])]
+    old, held = match[0], []
+    copies = list(dict.fromkeys((name, line) for name, line, _, counts in before if counts and same_line(line) == old))
+    if day:
+        dates = [d for _, line in copies for m in TAG.finditer(line) for d in re.findall(DATE, m[0])]
+        if not dates:
+            held.append(f'the old line has no date, so it may be newer than what the user said on {day}: {cut(old)}')
+        elif max(dates) >= day:
+            held.append(f'the old line was saved on {max(dates)}, not before the user spoke on {day}: {cut(old)}')
+    stood = {line for name, line, *_ in before if name in files}
+    new = list(dict.fromkeys((name, line) for name, line, *_ in after
+                             if line not in stood and any((m[1] or '').lower() == 'you' for m in TAG.finditer(line))))
+    fresh = {same_line(line) for _, line in new}
+    if len(fresh) != 1 or any(tag(line) != 'you' for _, line in new):
+        held.append(f'a reversal adds exactly one new line tagged (you, <date>), and this save adds {len(fresh)}'
+                    + (': ' + few([cut(line) for _, line in new]) if new else ''))
+    adrs = {(name, text) for name, text in olds + news if text and under(name, 'docs/decisions/') and invariant(text)}
+    for name, line in copies:
+        if any(name == adr for adr, _ in adrs):
+            held.append(f'{name}: the old line stands in an invariant: {cut(line)}')
+        if under(name, 'docs/specs/') and any(old in map(same_line, requirements(text, name)) for n, text in olds
+                                              if n == name and spec_status(text) == 'Agreed'):
+            held.append(f'{name}: the old line is a requirement of an Agreed spec: {cut(line)}')
+    for which, lines in (('old', copies), ('new', new)):
+        held += [f'the {which} line links or may go against {adr}, which is an invariant the user set: {cut(line)}'
+                 for name, line in lines for adr, text in sorted(adrs) if touches(line, name, adr, text)]
+    # Prose counts in the draft too, but not in an ADR there, whose text stays when it is superseded
+    held += [f'{name} still holds the old line: {cut(line)}' for name, line, _, counts in after
+             if same_line(line) == old and (counts or not under(name, 'docs/decisions/'))]
+    held += [f'{name} still states "{cut(line)}": put it in the draft and take the line out there too' for name, line in copies if name in notes]
+    if choice(old) and choice(old) not in map(choice, fresh):  # else only the reason changes, and the choice stands
+        held += [f'{name} still states "{cut(line)}", the choice that is reversed' for name, line, _, counts in
+                 after + [row for row in before if row[0] in notes and not row[0].startswith(NOT_NOTES)]
+                 if counts and same_line(line) != old and choice(line) == choice(old)]
+    held += still_stated(root, files, [(name, line) for name, line in copies if name in files])
+    return old, [f'Old ({name}): {line}' for name, line in copies] + [f'New ({name}): {line}' for name, line in new], held
+
+
+def ready(start, headline, closes=(), record=False, reverses=None, said=None):
     """--ready, or with record --record: the same checks with no list.md, then applied at once. --record refuses each
     recorded decision change and invariant ADR change that --ready would list for a yes, and needs no list item for a new
-    line or a spec made Agreed."""
+    line or a spec made Agreed. reverses: the opening() of the one saved line that may go, see reversal(). said: its --said."""
     root = project_root(start)
     headline = (headline.strip().split('\n') or [''])[0].strip()
     with locked():
@@ -1878,7 +1965,8 @@ def ready(start, headline, closes=(), record=False):
         problems += [f'{name}: take out the check result of {n}, which this save changes'
                      for name, f in files.items() if under(name, 'docs/specs/')
                      for n in unchecked(last_saved(root, name, f['base']), f['new'])]
-        problems += still_stated(root, files, removed) + odd_tags(files, was)
+        past = lambda name: reverses is not None and name.casefold() == 'docs/history.md'  # counts for nothing in a reversal
+        problems += still_stated(root, {name: f for name, f in files.items() if not past(name)}, removed) + odd_tags(files, was)
         if not closes and all(f['new'] == f['base'] and (f['new'] is None or in_head(root, name)) for name, f in files.items()):
             problems.append('the copies hold no change')
         if not headline or CREDIT.search(headline):
@@ -1900,7 +1988,13 @@ def ready(start, headline, closes=(), record=False):
         inv, top = invariant_changes(files, was), max(map(int, numbers), default=0)
         if record:  # no list, so nothing is owed one; a new line or a spec made Agreed goes through
             problems += repeated(files)
-            held = inv + record_holds(files, was, notes) + spec_changes(files, was)
+            old_line, swapped, held = None, [], []
+            now = {name: text for name, text in notes.items() if not past(name)}
+            if reverses is not None:
+                old_line, swapped, held = reversal(root, {name: f for name, f in files.items() if not past(name)}, was, now, reverses, said)
+                held += [f'{name}: a reversal never changes it. Take it out of this save' for name, f in files.items()
+                         if past(name) and not f['base'] == was[name] == f['new']]
+            held += inv + record_holds(files, was, now, lambda line: old_line is not None and same_line(line) == old_line) + spec_changes(files, was)
             if held or problems:
                 return 1, ['Needs the user: nothing was recorded. Each of these needs a list the user sees (/save), or the '
                            'copies fixed:'] + [f'- {p}' for p in dict.fromkeys(held + problems)]
@@ -1938,7 +2032,7 @@ def ready(start, headline, closes=(), record=False):
                 rec['sealed'] = None  # an empty list would match any message, so no /compact yes may apply it
                 keep(rec)
                 raise
-            return 0, ['Recorded: ' + done[len('Saved: '):]]
+            return 0, ['Recorded: ' + done[len('Saved: '):], *swapped]
     return 0, [final] + (['', 'Note warnings (not part of the list; fix what this save caused, return the rest):'] + warnings if warnings else [])
 
 
@@ -2213,7 +2307,7 @@ def decide(data, env=os.environ, waiting_only=False):
 # Each command: its fewest and most arguments after the command (None: no most), and the options it takes, each with one
 # value. The older commands take their arguments as they come, so a name or a text may start with --.
 SHAPES = {'--draft': (1, None, None), '--progress': (2, None, None), '--trust': (1, None, None), '--apply': (1, None, None),
-          '--discard': (1, None, None), '--ready': (2, 2, ('--closes',)), '--record': (2, 2, ()), '--ask': (3, 3, ('--rec',)),
+          '--discard': (1, None, None), '--ready': (2, 2, ('--closes',)), '--record': (2, 2, ('--reverses', '--said')), '--ask': (3, 3, ('--rec',)),
           '--asks': (1, 1, ('--drop',))}
 IDS = ('--closes', '--drop')
 
@@ -2221,6 +2315,12 @@ IDS = ('--closes', '--drop')
 def usage():
     doc = __doc__.split('Commands for the save worker.', 1)[1].split('\n\nNotes are loaded', 1)[0]
     return 'usage: project.py COMMAND ROOT ...' + doc.split('\n', 1)[1].rstrip()
+
+
+def real_day(text):
+    with contextlib.suppress(ValueError):
+        return bool(re.fullmatch(DATE, text, re.A) and datetime.date.fromisoformat(text))
+    return False
 
 
 def parse(args):
@@ -2242,6 +2342,8 @@ def parse(args):
                 if not re.fullmatch(r'[1-9]\d{0,8}(,[1-9]\d{0,8})*', value):
                     raise Usage(f'{arg} takes item numbers such as 1,3, not {value}')
                 value = sorted({int(n) for n in value.split(',')})
+            elif arg == '--said' and not real_day(value):
+                raise Usage(f'--said takes a day as YYYY-MM-DD, not {value or "nothing"}')
             opts[arg] = value
         else:
             plain.append(arg)
@@ -2263,7 +2365,7 @@ def command(args):
         if name == '--ready':
             return ready(start, rest[0], opts.get('--closes', ()))
         if name == '--record':
-            return ready(start, rest[0], record=True)
+            return ready(start, rest[0], record=True, reverses=opts.get('--reverses'), said=opts.get('--said'))
         if name == '--ask':
             return 0, [ask(start, rest[0], rest[1], opts.get('--rec'))]
         if name == '--asks':
