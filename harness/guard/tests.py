@@ -1481,6 +1481,20 @@ class Spawns(unittest.TestCase):
                 self.assertIsNone(self.spawn(parent=f'w{w}', parent_type='worker-sonnet'))
             self.assertTrue(self.denied(self.spawn(parent='w99', parent_type='worker-sonnet')), text)
 
+    def test_an_odd_entry_in_another_chats_log_hides_only_itself(self):
+        for odd in ({'child': ['c1']}, {'child': {'id': 'c1'}}, {'parent': ['main']}, {'t': 'soon'}, {'t': None}):
+            own_state(self)
+            other = self.sid + 'b'
+            for _ in range(route.MAIN_AGENTS_AT_ONCE):
+                self.assertIsNone(self.spawn(sid=other))
+            self.started('c0', other, 'worker-sonnet')
+            log = self.record(other)
+            log['spawns'].insert(0, dict({'parent': 'main', 'type': 'worker-sonnet', 't': time.time()}, **odd))
+            with open(os.path.join(route.STATE, f'spawns-{other}.json'), 'w') as f:
+                json.dump(log, f)
+            self.assertEqual(len(burst.subagents()), route.MAIN_AGENTS_AT_ONCE, odd)
+            self.assertTrue(self.denied(self.spawn()), odd)
+
     def test_a_chat_whose_own_log_is_no_object_is_still_limited(self):
         for text in ('[1, 2]', '{"spawns": 5}', '{"spawns": []}'):
             own_state(self)

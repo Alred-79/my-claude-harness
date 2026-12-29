@@ -239,9 +239,15 @@ def interrupted(s):
     return False
 
 
+def sound(spawns):
+    """The spawn records that make sense. An odd one in a log is skipped alone."""
+    return [s for s in spawns if isinstance(s, dict) and isinstance(s.get('t'), (int, float))
+            and all(isinstance(s.get(k), (str, type(None))) for k in ('child', 'parent'))]
+
+
 def live(spawns):
     """The spawn records without the interrupted agents and everything under them, spawns still waiting to start too."""
-    spawns = [s for s in spawns if isinstance(s, dict)]
+    spawns = sound(spawns)
     gone, found = {s['child'] for s in spawns if interrupted(s)}, True
     while found:
         found = {s['child'] for s in spawns if s.get('child') and s.get('parent') in gone} - gone
@@ -327,6 +333,7 @@ def main_agents(log, now):
             with open(path) as f:
                 spawns = json.load(f).get('spawns')
             if isinstance(spawns, list):
+                spawns = sound(spawns)
                 found += [s for s in live(spawns) if is_main_agent(s, now, spawns)]
         except Exception:
             continue
