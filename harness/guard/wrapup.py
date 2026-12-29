@@ -180,10 +180,14 @@ def called(lines):
     return found
 
 
+# The summary of a notice from an agent that ended its turn while its own workers run. Its report comes later.
+WAITS = re.compile(r'<summary>Agent ".*" is waiting on its own background work')
+
+
 def news(entry, saves, handed, described=None):
     """Whether this entry is the report of a worker that is no save: a hand-back, or a task-notification that names
-    its agent and does not only repeat a hand-back. A report of a worker whose call says "save list" (such as "Return
-    the save list text") is a save's when it opens on a save list. `described` maps a worker's id to its call's description."""
+    its agent, is no WAITS notice and does not only repeat a hand-back. A report of a worker whose call says "save
+    list" (such as "Return the save list text") is a save's when it opens on a save list. `described` maps a worker's id to its call's description."""
     sender = handback(entry)
     note = text_of(said(entry))
     named = re.search(r'Agent "([^"]*)"', note) if note.startswith('<task-notification') else None
@@ -192,6 +196,8 @@ def news(entry, saves, handed, described=None):
         return False
     if sender is not None:
         return sender not in saves
+    if WAITS.search(note.split('<result>', 1)[0]):
+        return False
     told = re.search('<task-id>([^<]*)</task-id>', note)
     return bool(named) and not named[1].startswith('Save:') and not (told and told[1].strip() in handed and DELIVERED in note)
 

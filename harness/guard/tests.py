@@ -5651,10 +5651,10 @@ class Wrapup(unittest.TestCase):
                 'message': {'content': [{'type': 'tool_result', 'tool_use_id': 't-' + agent, 'content': 'ok'}]}}
 
     @staticmethod
-    def notified(what, task, result=''):
+    def notified(what, task, result='', how='finished'):
         return {'type': 'user', 'origin': {'kind': 'task-notification'}, 'message': {'content': (
             f'<task-notification>\n<task-id>{task}</task-id>\n<status>completed</status>\n'
-            f'<summary>Agent "{what}" finished</summary>\n<result>{result}</result>\n</task-notification>')}}
+            f'<summary>Agent "{what}" {how}</summary>\n<result>{result}</result>\n</task-notification>')}}
 
     LIST = '```\nDecided\n1. Postgres for the store. Why: the reports join tables.\n2. One login page.\n```'
     SHOWN = 'The list is long because two notes changed.\n\n' + LIST + '\n\nAnswer `yes`, or by number.'
@@ -5777,6 +5777,15 @@ class Wrapup(unittest.TestCase):
         self.assertIsNone(self.stop(log, session_id='ig1', background_tasks=self.RUNNING, stop_hook_active=True))
         for turn in (self.prompt('b', 'and?'), self.notified('Save: x', 's9')):
             self.assertIsNone(self.stop(log + [turn, self.REPLY], session_id='ig1', background_tasks=self.RUNNING))
+
+    def test_an_agent_that_waits_on_its_own_background_work_has_not_finished(self):
+        """Seen live: an orchestrator that ends a turn while its workers run sends a notice, and its report later."""
+        for i, what in enumerate(('Build A', 'Build the "A" page')):
+            log = self.two()[:1] + self.started(what, 'a1') + self.started('Build B', 'b1') + [self.REPLY]
+            log += [self.notified(what, 'a1', 'Two workers run.', 'is waiting on its own background work'), self.REPLY]
+            self.assertIsNone(self.stop(log, session_id=f'wb{i}', background_tasks=self.RUNNING), what)
+            log += [self.notified(what, 'a1', 'It said "Agent "B" is waiting on its own background work".'), self.REPLY]
+            self.assertIsNotNone(self.stop(log, session_id=f'wb{i}', background_tasks=self.RUNNING), what)
 
     def test_agents_that_finish_together_get_one_wrapup(self):
         a, b = self.reported('a1', 'Built A.'), self.reported('b1', 'Built B.')
