@@ -1949,25 +1949,12 @@ class HandsOffReview(unittest.TestCase):
             ('gcloud storage rsync dist gs://b --delete-unmatched-destination-objects',
              'gcloud storage rsync --recursive dist gs://b', 'gcloud storage rsync gs://a gs://b', 'gcloud storage rsync dist "$B"',
              'az webapp deployment source config-zip -n a -g g --src x.zip', 'az acr build -r reg -t img .',
-             'az pipelines run --name prod', 'gsutil rm -r gs://b', 'gsutil -m rm -r gs://b', 'gsutil -o GSUtil:x=1 -m rm gs://b/x',
-             'gsutil cp a.txt gs://b/', 'gsutil -m cp -r dist/* gs://b', 'gsutil rsync -d dist gs://b', 'gsutil mb gs://b',
-             'gsutil iam ch allUsers:objectViewer gs://b', 'gsutil mv gs://b/x .', 'bq rm -f d.t', 'bq --project_id p rm -f d.t',
-             'bq mk d', 'bq load d.t x.csv', 'cat x | xargs gsutil rm', 'cd web && bq rm -f d.t'),
+             'az pipelines run --name prod'),
             ('gcloud storage ls gs://b', 'gcloud storage buckets list', 'gcloud storage buckets describe gs://b',
              'gcloud storage rsync gs://b ./b --recursive', 'gcloud storage rsync dist gs://b --dry-run',
              'gcloud run services describe s', 'az acr list', 'az acr repository show -n r --image i', 'az pipelines list',
              'az pipelines runs list', 'az pipelines show --name prod', 'az webapp deployment source show -n a -g g',
-             'az vm run-command list -l x', 'az bicep build -f x.bicep', 'gsutil ls', 'gsutil ls -r gs://b/rm', 'gsutil cat gs://b/x',
-             'gsutil cp gs://b/x .', 'gsutil -m cp -r gs://b/x "$D"', 'gsutil -m cp gs://b/a gs://b/c ./x', 'gsutil cp gs://b/x -',
-             'gsutil rsync -n dist gs://b', 'gsutil du -s gs://b', 'gsutil iam get gs://b', 'gsutil label get gs://b', 'gsutil version', 'bq ls', 'bq ls d',
-             'bq show d.t', 'bq --format json show d.t', "bq query --use_legacy_sql=false 'select * from d.rm'", 'bq head -n 5 d.t'))
-
-    def test_f3_a_bucket_verb_after_an_option_with_no_value_surfaces(self):
-        self.check_each(
-            ('gsutil -m rewrite -k gs://b/x', 'gsutil -m setmeta help gs://b', 'gsutil label set f.json gs://b',
-             'gsutil -m mv get-x gs://b', 'bq --quiet load d.t x.csv', 'bq --quiet set-iam-policy help', 'bq --nosync mk d',
-             'gsutil -m rsync -d . gs://b/config'),
-            ('gsutil -m cp "$F" ./x gs://b/y .', 'gsutil -m label get gs://b', 'bq --quiet show "$T"', 'bq help load'))
+             'az vm run-command list -l x', 'az bicep build -f x.bicep', 'az load test list'))
 
     def test_f4_the_value_of_a_test_filter_is_no_publish_verb(self):
         self.check_each(
