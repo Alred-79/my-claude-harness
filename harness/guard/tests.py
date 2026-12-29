@@ -1015,6 +1015,31 @@ class Spawns(unittest.TestCase):
         self.assertIsNone(self.event('SubagentStop', 'c1'))
         self.assertFalse(self.denied(self.spawn()))
 
+    def told(self, sid=None):
+        """What a prompt adds for the model, '' when nothing."""
+        out = route.decide(dict(hook_event_name='UserPromptSubmit', session_id=sid or self.sid, prompt='and now?'))
+        return ((out or {}).get('hookSpecificOutput') or {}).get('additionalContext') or ''
+
+    def test_a_prompt_names_the_running_count_only_near_a_limit(self):
+        for _ in range(route.ORCHESTRATORS_AT_ONCE - 2):
+            self.assertIsNone(self.orchestrator(sid=self.sid + 'b'))
+        self.assertNotIn('orchestrators', self.told())
+        self.assertIsNone(self.orchestrator(sid=self.sid + 'b'))
+        logs = {n: os.stat(os.path.join(route.STATE, n)).st_mtime_ns for n in os.listdir(route.STATE) if n.startswith('spawns-')}
+        self.assertIn('5 of 6 orchestrators and 5 of 8 agents', self.told())   # it runs in another chat
+        self.assertIn('5 of 6 orchestrators and 5 of 8 agents', self.told(self.sid + 'b'))
+        self.assertEqual(logs, {n: os.stat(os.path.join(route.STATE, n)).st_mtime_ns for n in os.listdir(route.STATE)
+                                if n.startswith('spawns-')})   # looking does not make a log look fresh
+
+    def test_a_prompt_names_the_count_near_the_limit_for_all_agents(self):
+        for _ in range(route.MAIN_AGENTS_AT_ONCE - 2):
+            self.assertIsNone(self.spawn())
+        self.assertNotIn('of 8 agents', self.told())
+        self.assertIsNone(self.spawn())
+        self.assertIn('0 of 6 orchestrators and 7 of 8 agents', self.told())
+        with unittest.mock.patch.object(route, 'main_agents', side_effect=ValueError):
+            self.assertNotIn('of 8 agents', self.told())   # a failed count says nothing
+
     def test_one_save_gets_through_when_main_is_at_its_cap(self):
         def save(text='Save: typed entry', sid=None):
             args = {'subagent_type': 'worker-haiku', 'description': text, 'prompt': os.urandom(8).hex(), 'model': 'haiku'}
@@ -3726,6 +3751,71 @@ class Context(unittest.TestCase):
         with unittest.mock.patch.dict(os.environ, CLAUDE_UNATTENDED='read-only'):
             self.assertIsNone(self.compacted())
 
+    def rules_chat(self):
+        """A rules folder of its own and a chat's transcript. Returns (rules, write, start, prompt)."""
+        state, base = own_state(self), tempfile.mkdtemp(dir=TMP)
+        rules, chat = os.path.join(base, 'rules'), os.path.join(base, 'chat.jsonl')
+        os.makedirs(rules)
+        def write(name, text):
+            with open(os.path.join(rules, name), 'w') as f:
+                f.write(text)
+        for name in ('main.md', 'routing.md', 'subagent.md'):
+            write(name, name)
+        for p in (unittest.mock.patch.object(context, 'RULES', rules), unittest.mock.patch.object(context, 'STATE', state)):
+            p.start()
+            self.addCleanup(p.stop)
+        def start(**extra):
+            context.decide(dict(hook_event_name='SessionStart', session_id='c1', transcript_path=chat, **extra), rules)
+        def prompt(began=None):
+            if began:
+                stamp = datetime.datetime.fromtimestamp(began, datetime.timezone.utc).strftime('%Y-%m-%dT%H:%M:%S.000Z')
+                with open(chat, 'w') as f:
+                    f.write('{"type": "mode"}\n' + json.dumps({'type': 'user', 'timestamp': stamp}) + '\n')
+            out = route.decide(dict(hook_event_name='UserPromptSubmit', session_id='c1', transcript_path=chat, prompt='go on'))
+            return ((out or {}).get('hookSpecificOutput') or {}).get('additionalContext') or ''
+        return rules, write, start, prompt
+
+    def test_an_open_chat_is_told_once_that_its_rules_changed(self):
+        rules, write, start, prompt = self.rules_chat()
+        start(source='startup')
+        self.assertNotIn('rules changed', prompt())
+        write('main.md', 'main.md')   # install.py rewrites the files each time
+        write('subagent.md', 'new')   # no rule of the main chat
+        self.assertNotIn('rules changed', prompt())
+        for name in ('main.md', 'routing.md'):
+            write(name, 'new')
+            said = prompt()
+            for text in ('rules changed', '`Explore`', os.path.join(rules, 'main.md'), os.path.join(rules, 'routing.md'), 'next compaction'):
+                self.assertIn(text, said, name)
+            self.assertNotIn('rules changed', prompt(), name)
+        write('main.md', 'newer')
+        start(source='compact', agent_id='a1', agent_type='worker-sonnet')   # a subagent's compaction loads none of these
+        self.assertIn('rules changed', prompt())
+        write('main.md', 'newest')
+        start(source='compact')
+        self.assertNotIn('rules changed', prompt())
+
+    def test_a_chat_with_no_record_is_told_only_when_it_is_older_than_the_rules(self):
+        for began, told in ((time.time() - 9000, True), (time.time() + 60, False)):
+            rules, write, start, prompt = self.rules_chat()
+            self.assertEqual('rules changed' in prompt(began), told, told)
+            self.assertNotIn('rules changed', prompt())
+            write('routing.md', 'new')
+            self.assertIn('rules changed', prompt())
+        rules, write, start, prompt = self.rules_chat()
+        self.assertNotIn('rules changed', prompt())   # no transcript to tell its age from
+
+    def test_a_failed_rules_check_keeps_the_rules_and_the_prompt(self):
+        rules, write, start, prompt = self.rules_chat()
+        with unittest.mock.patch.object(context, 'STATE', os.path.join(rules, 'main.md')):   # a file, so nothing is written
+            out = context.decide(dict(hook_event_name='SessionStart', session_id='c1'), rules)
+            self.assertIn('main.md', out['hookSpecificOutput']['additionalContext'])
+        os.remove(os.path.join(rules, 'main.md'))
+        self.assertNotIn('rules changed', prompt(time.time() - 9000))
+        with unittest.mock.patch.dict(os.environ, CLAUDE_UNATTENDED='1'):
+            write('main.md', 'x')
+            self.assertNotIn('rules changed', prompt(time.time() - 9000))   # a queued run has other rules
+
     def test_lean_workers_and_other_events_get_nothing(self):
         self.assertIsNone(self.added('SubagentStart', agent_type='Explore'))
         self.assertIsNone(self.added('PreToolUse'))
@@ -6028,6 +6118,44 @@ class EditLock(unittest.TestCase):
         self.sub_stop('w2')
         self.assertEqual(self.held(), {})
         self.assertIsNone(self.write('B', os.path.join(self.repo, 'b')))
+
+    def agents_log(self, *records):
+        """Spawn records of started agents. `ended` is the last row of each one's transcript."""
+        spawns = []
+        for r in records:
+            path = os.path.join(self.base, r['child'] + '.jsonl')
+            with open(path, 'w') as f:
+                f.write(json.dumps(r.pop('ended')) + '\n')
+            os.utime(path, (time.time() - 30, time.time() - 30))
+            spawns.append(dict(dict(parent='main', type='worker-sonnet', prompt='x', t=time.time() - 60, log=path), **r))
+        with open(os.path.join(self.state, 'spawns-A.json'), 'w') as f:
+            json.dump({'spawns': spawns, 'counts': {}}, f)
+
+    def test_a_stopped_agent_frees_the_lock_when_the_main_chat_stops(self):
+        self.agents_log(dict(child='w1', ended=Spawns.STOPPED))
+        self.assertIsNone(self.write('A', os.path.join(self.repo, 'a'), agent_id='w1', agent_type='worker-sonnet'))
+        self.stop()
+        self.assertEqual(self.held(), {})
+
+    def test_a_stopped_agent_does_not_hold_the_lock_past_the_last_running_one(self):
+        self.agents_log(dict(child='w1', ended=Spawns.STOPPED), dict(child='w2', ended=Spawns.CALL))
+        self.assertIsNone(self.write('A', os.path.join(self.repo, 'a'), agent_id='w2', agent_type='worker-sonnet'))
+        self.stop(background_tasks=[{'type': 'local_agent'}])
+        self.assertTrue(self.held())
+        self.sub_stop('w2')
+        self.assertEqual(self.held(), {})
+
+    def test_a_resumed_agent_holds_the_lock_again(self):
+        self.agents_log(dict(child='w1', ended=Spawns.STOPPED, woke=time.time()))
+        self.assertIsNone(self.write('A', os.path.join(self.repo, 'a'), agent_id='w1', agent_type='worker-sonnet'))
+        self.stop()
+        self.assertTrue(self.held())
+
+    def test_a_running_child_of_a_stopped_agent_holds_the_lock(self):
+        self.agents_log(dict(child='w1', ended=Spawns.STOPPED), dict(child='x1', parent='w1', ended=Spawns.CALL))
+        self.assertIsNone(self.write('A', os.path.join(self.repo, 'a'), agent_id='x1', agent_type='worker-sonnet'))
+        self.stop()
+        self.assertTrue(self.held())
 
     def test_a_subagent_finishing_does_not_release_while_the_main_chat_is_still_in_its_turn(self):
         self.spawn_log('A', ('w1', False))

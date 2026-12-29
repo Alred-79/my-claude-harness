@@ -51,7 +51,7 @@ again, but it keeps its slot until START_GRACE, so denials gain no extra agents.
 SubagentStop never arrives stops counting after RUN_TTL. Nesting depth is left to Claude Code: three layers
 below the main conversation by default (CLAUDE_CODE_MAX_SUBAGENT_SPAWN_DEPTH changes it).
 """
-import itertools, json, os, re, sys, time
+import itertools, json, os, re, sys, time, types
 
 RUNNING = {'orchestrator': 6, 'other': 2}  # subagents running at once per parent; a main chat has no limit of its own
 ORCHESTRATORS_AT_ONCE = 6  # orchestrators running at once across all chats; a save takes no slot
@@ -331,6 +331,30 @@ def main_agents(log, now):
         except Exception:
             continue
     return found
+
+
+def running_count():
+    """One line with the running count when a limit across all chats is close, else None. It only reads the logs: SpawnLog
+    would write this chat's again and make it look fresh. Fails open."""
+    try:
+        going = main_agents(types.SimpleNamespace(path='', data={'spawns': []}), time.time())
+        heads = sum(s.get('type') == 'orchestrator' for s in going)
+        if heads < ORCHESTRATORS_AT_ONCE - 1 and len(going) < MAIN_AGENTS_AT_ONCE - 1:
+            return None
+        return (f'Running now across all chats: {heads} of {ORCHESTRATORS_AT_ONCE} orchestrators and {len(going)} of '
+                f'{MAIN_AGENTS_AT_ONCE} agents started by main chats.')
+    except Exception:
+        return None
+
+
+def rules_changed(hook):
+    """context.py's line for a chat whose rules changed since it loaded them, or None. Fails open."""
+    try:
+        sys.path.insert(0, HERE)
+        import context
+        return context.changed(hook)
+    except Exception:
+        return None
 
 
 def check_spawn(hook, kind, prompt, description='', full=None):
@@ -1606,7 +1630,8 @@ def decide(hook):
         elif not guard.is_report(prompt) and os.path.exists(quick_mark(hook)):  # a worker's report is not a new prompt
             os.remove(quick_mark(hook))
         out = guard.prompted(hook)
-        out = guard.add_context(out, 'UserPromptSubmit', hands('main_line', hook))
+        for line in (hands('main_line', hook), rules_changed(hook), running_count()):
+            out = guard.add_context(out, 'UserPromptSubmit', line)
         if quick and not re.match(r'/quick(?!\S)', prompt):   # a leading /quick loads the skill, which says this itself
             out = guard.add_context(out, 'UserPromptSubmit', QUICK_NOTE)
         return out

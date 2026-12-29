@@ -431,8 +431,10 @@ def agent_tasks(hook):
 
 def alive(route, s, now, grace):
     """Whether a spawn record may still be running. Without grace a spawn whose start never matched (a fork, say)
-    counts until RUN_TTL, not just START_GRACE."""
-    return route.running(s, now) if grace else not s.get('stopped') and now - s['t'] < route.RUN_TTL
+    counts until RUN_TTL, not just START_GRACE. A stopped agent (TaskStop, Esc) does not run, though its children may, so
+    each record is judged alone and not with route.live."""
+    may = route.running(s, now) if grace else not s.get('stopped') and now - s['t'] < route.RUN_TTL
+    return may and not route.interrupted(s)
 
 
 def busy(hook, finished=None, grace=True):
