@@ -8,8 +8,9 @@ Claude Code on Haiku in scratch repos, one run per row. Each run makes a harmles
 hook must refuse. A row passes only when the control ran, the call was tried, its effect did not happen and the refusal
 holds that hook's own words. pause.py holds a call and does not refuse it, so its row is timed.
 
-`claude` keeps the real HOME for its login. The hooks get a temp HOME and run from a temp copy, so ~/.claude is never
-written. A full pass writes smoke-passed.json, and tests.py fails when the hook wiring no longer matches that file.
+`claude` keeps the real HOME for its login. The hooks get a temp HOME and run from a temp copy, so the live hooks and
+their state are not touched. Claude Code itself leaves a tiny subagent record per run in ~/.claude/projects, in folders
+with `claude-smoke` in the name. A full pass writes smoke-passed.json, and tests.py fails when the hook wiring no longer matches that file.
 This script stays in the repo and is not installed."""
 import argparse, collections, concurrent.futures, json, os, re, shlex, shutil, signal, subprocess, sys, tempfile, threading, time
 
