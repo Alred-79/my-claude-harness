@@ -25,7 +25,9 @@
 6. A read-only queue run may start web-researcher only, and neither may change files. The run reads
    local files and the searcher opens the web, never both in one agent. This is not a seal: the run writes the searcher's
    brief, so a planted instruction could still pass file contents on in it.
-7. A prompt with /quick as its first or last word, or "quick question" in it, turns rules 2 and 5 off until the next prompt, and refuses subagents other than a save.
+7. A message with /quick as its first or last word, or "quick question" in it, lifts rules 2 and 5 for the reply to this
+   message and no other, and refuses subagents other than a save. The reply is known by its prompt_id: a call without
+   one keeps the limits. /quick alone is answered here and lifts nothing.
 8. A typed /pause or /unpause is answered here (pause.py), and while paused a main chat's Agent, Task or Workflow call
    is refused. A subagent's spawn is held by pause.py's own hook instead. Spawn logs drop no entry for age while paused.
 9. The hands on / hands off level (handslevel.py): a typed /handsoff or /handson is recorded here, typed prompts and
@@ -680,13 +682,26 @@ QUICK = re.compile(r'\A\s*/quick[.,!?;:]*(?!\S)|(?<!\S)/quick[.,!?;:]*\s*\Z|(?<!
 # cannot change effort, so the phrase runs at the chat's normal effort.
 QUICK_NOTE = (
     'The user asked for quick in this message. Follow the quick skill:\n'
-    'Do it yourself in as few steps as it takes. Your tool limit is off for this prompt and subagents are off. '
+    'Do it yourself in as few steps as it takes. Your tool limit is off for this message and subagents are off. '
     'Take the plain reading of the request. Skip scouting, planning, review rounds, skills and the wrap-up; run a check only if there is an obvious quick one.\n'
     'Reply with the answer or what you changed, in a few lines. If you changed something risky (stored data, sign-in, deployment, deletion), say in one line that nobody reviewed it.')
 
 
 def quick_mark(hook):
     return os.path.join(STATE, 'quick-' + re.sub(r'[^\w-]', '', str(hook.get('session_id') or 'x'))[:100])
+
+
+def quick_on(hook):
+    """Whether this call belongs to the reply to a /quick message, whose prompt_id the mark holds. A new id always starts
+    after a reply ends, so an old mark lifts nothing. A call with no id, or a mark that cannot be read, is not quick."""
+    pid = hook.get('prompt_id')
+    if not pid or not isinstance(pid, str):
+        return False
+    try:
+        with open(quick_mark(hook), encoding='utf-8') as f:
+            return f.read() == pid
+    except (OSError, ValueError):
+        return False
 
 
 # Rule 10: an orchestrator does not open the web from Bash. The command is split into simple commands by a small
@@ -1650,19 +1665,27 @@ def decide(hook):
                                                    'Only the user can, by typing /pause or /unpause in a chat.'}
         if command:   # answered here like /agentview
             return {'decision': 'block', 'reason': typed_pause(command.group(1))}
+        if re.fullmatch(r'/quick[\s.,!?;:]*', prompt, re.I):   # no request in it, so there is nothing to lift the limits for
+            if os.path.exists(quick_mark(hook)):
+                os.remove(quick_mark(hook))
+            return {'decision': 'block', 'reason': '/quick holds for one message, so type the request in the same message, '
+                                                   'like `/quick what is in README.md?`. Nothing was lifted.'}
         burst.typed(hook)
         hands('typed', hook)
-        # a queue run never starts quick mode: its prompt or the data it reads could carry the words
+        # /quick counts for this message only, and never in a queue run: its prompt or the data it reads could carry the words
         quick = not guard.is_report(prompt) and not os.environ.get('CLAUDE_UNATTENDED') and QUICK.search(prompt)
         if quick:
             os.makedirs(STATE, exist_ok=True)
-            open(quick_mark(hook), 'w').close()
+            pid = hook.get('prompt_id')
+            pid = pid if isinstance(pid, str) else ''   # with no id the mark stays empty and lifts nothing
+            with open(quick_mark(hook), 'w', encoding='utf-8') as f:
+                f.write(pid)
         elif not guard.is_report(prompt) and os.path.exists(quick_mark(hook)):  # a worker's report is not a new prompt
             os.remove(quick_mark(hook))
         out = guard.prompted(hook)
         for line in (hands('main_line', hook), rules_changed(hook), running_count()):
             out = guard.add_context(out, 'UserPromptSubmit', line)
-        if quick and not re.match(r'/quick(?!\S)', prompt):   # a leading /quick loads the skill, which says this itself
+        if quick and pid and not re.match(r'/quick(?!\S)', prompt):   # a leading /quick loads the skill, which says this itself
             out = guard.add_context(out, 'UserPromptSubmit', QUICK_NOTE)
         return out
     event = hook.get('hook_event_name')
@@ -1709,9 +1732,9 @@ def decide(hook):
     if (tool in ('Agent', 'Task') and agent_type(args.get('subagent_type')) == 'web-fetch'
             and (not hook.get('agent_id') or orchestrator)):   # rule 11, even under /quick
         return deny(WEB_FETCH_REASON)
-    if not hook.get('agent_id') and os.path.exists(quick_mark(hook)):
+    if not hook.get('agent_id') and quick_on(hook):
         if tool in ('Agent', 'Task', 'Workflow') and not str(args.get('description')).startswith('Save:'):
-            return deny('The user asked for quick (/quick or "quick question"): do this yourself, without subagents. Your tool limit is off for this prompt.')
+            return deny('The user asked for quick (/quick or "quick question"): do this yourself, without subagents. Your tool limit is off for this message.')
         if tool not in ('Agent', 'Task'):
             return None
     if not hook.get('agent_id'):

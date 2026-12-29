@@ -24,7 +24,7 @@ MAIN_CHAT = {
     'brainstorming': 'Before designing something new. It needs your answers.',
     'save': 'When you type /save, for what needs you. Clear decisions are recorded in the background without it. The main chat suggests it in one line when items pile up.',
     'adr': 'Only when you type /adr: records an invariant as a decision record that no level changes without you.',
-    'quick': 'Only when you type /quick or say "quick question": the main chat does this one prompt itself, without subagents. Low effort only when /quick starts the prompt.',
+    'quick': 'Only when you type /quick or say "quick question": the main chat does the request in this message itself, without subagents. Low effort only when /quick starts the message.',
     'think': 'Only when you type /think: three different directions at once, compared, one recommended.',
     'agentview': 'Only when you type /agentview: one screen of every running agent, with warnings and what to cut.',
     'pause': 'Only when you type /pause: holds every subagent in every chat at its next tool call and starts no new agent.',

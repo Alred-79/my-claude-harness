@@ -643,9 +643,9 @@ class Route(unittest.TestCase):
     def test_quick_lifts_the_limit_for_one_prompt(self):
         opus = self.transcript('claude-opus-5-5')
         def prompt(text):
-            route.decide({'hook_event_name': 'UserPromptSubmit', 'session_id': 'quick', 'prompt': text})
+            route.decide({'hook_event_name': 'UserPromptSubmit', 'session_id': 'quick', 'prompt': text, 'prompt_id': 'p1'})
         def refused(tool, **args):
-            return bool(route.decide(pre(tool, 'quick', tool_input=args, transcript_path=opus)))
+            return bool(route.decide(pre(tool, 'quick', tool_input=args, transcript_path=opus, prompt_id='p1')))
         self.assertTrue(refused('Bash'))
         prompt('/quick what is in README.md?')
         self.assertEqual([refused(t) for t in ('Bash', 'Read', 'Edit', 'WebSearch')], [False] * 4)
@@ -655,6 +655,107 @@ class Route(unittest.TestCase):
         self.assertFalse(refused('Bash'))
         prompt('/quickly, please')
         self.assertTrue(refused('Bash'))
+
+    # /quick holds for one message: R1 to R5 of the switches
+    REPORT = '<task-notification>a worker is back</task-notification>'
+
+    def typed(self, text, pid='p1'):
+        """What the hook answers to a message, or to a notification, that starts or joins the reply `pid`."""
+        return route.decide({'hook_event_name': 'UserPromptSubmit', 'session_id': 'q', 'prompt': text, 'prompt_id': pid}) or {}
+
+    def held(self, pid='p1', tool='Bash'):
+        """Whether the main chat's limits refuse a call of the reply `pid` (None: a call without a prompt_id)."""
+        hook = pre(tool, 'q', tool_input={}, transcript_path=self.transcript('claude-opus-5-5'))
+        return bool(route.decide(dict(hook, prompt_id=pid) if pid else hook))
+
+    def session_start(self, source, pid):
+        route.decide({'hook_event_name': 'SessionStart', 'source': source, 'session_id': 'q', 'prompt_id': pid})
+
+    def test_r1_quick_lifts_every_call_of_its_own_reply(self):
+        for n, text in enumerate(('/quick what is X?', 'what is X? /quick', 'also quick question, what is X?')):
+            with self.subTest(text):
+                pid = f'p{n}'
+                self.typed(text, pid)
+                self.assertEqual([self.held(pid, t) for t in ('Bash', 'Read', 'Edit', 'WebSearch', 'Monitor')], [False] * 5)
+                self.assertTrue(self.held(pid, 'Agent'))
+                self.session_start('compact', pid)   # an automatic compaction
+                self.assertFalse(self.held(pid))
+                self.typed(self.REPORT, pid)   # a notification inside the reply
+                self.assertFalse(self.held(pid))
+
+    def test_r2_nothing_after_the_reply_inherits_quick(self):
+        def stop():
+            route.decide({'hook_event_name': 'Stop', 'session_id': 'q', 'prompt_id': 'p1'})
+        for name, events, pid in (   # what comes after the reply p1, and the id its calls carry
+                ('a notification after Stop', (stop, lambda: self.typed(self.REPORT, 'p2')), 'p2'),
+                ('a notification after Esc', (lambda: self.typed(self.REPORT, 'p2'),), 'p2'),   # Esc fires no hook
+                ('a notification after resume', (lambda: self.session_start('resume', 'p2'),
+                                                 lambda: self.typed(self.REPORT, 'p2')), 'p2'),
+                ('a manual compaction', (lambda: self.session_start('compact', 'p2'),), 'p2'),
+                ('a queued plain message', (lambda: self.typed('and fix Y', 'p1'),), 'p1'),   # it joins the running reply
+                ('a new message', (lambda: self.typed('fix Y', 'p2'),), 'p2')):
+            with self.subTest(name):
+                self.typed('/quick what is X?')
+                self.assertFalse(self.held())
+                for event in events:
+                    event()
+                self.assertEqual([self.held(pid, t) for t in ('Bash', 'Read', 'Edit', 'WebSearch')], [True] * 4)
+
+    def test_r3_quick_alone_is_answered_and_lifts_nothing(self):
+        for text in ('/quick', '  /quick\n', '/quick.', '/quick !', '/QUICK'):
+            with self.subTest(text):
+                out = self.typed(text)
+                self.assertEqual(out.get('decision'), 'block')
+                self.assertIn('same message', out['reason'])
+                self.assertNotIn('\n', out['reason'])
+                self.assertTrue(self.held())
+        self.typed('/quick what is X?')
+        self.typed('/quick')   # typed while that reply runs
+        self.assertTrue(self.held())
+
+    def test_r4_no_prompt_id_keeps_the_limits(self):
+        for pid in (None, ''):
+            with self.subTest(pid):
+                said = self.typed('what is X? /quick', pid).get('hookSpecificOutput', {}).get('additionalContext', '')
+                self.assertNotIn('tool limit is off', said)
+                self.assertEqual([self.held(None), self.held()], [True] * 2)
+        self.typed('what is X? /quick')
+        self.assertEqual([self.held(None), self.held()], [True, False])
+        open(route.quick_mark({'session_id': 'q'}), 'w').close()   # a mark left by the version before this one
+        self.assertEqual([self.held(None), self.held()], [True] * 2)
+
+    def test_r5_quick_text_speaks_of_this_message(self):
+        texts = {'the note': route.QUICK_NOTE, 'the bare answer': self.typed('/quick').get('reason', '')}
+        self.typed('/quick what is X?')
+        call = pre('Agent', 'q', tool_input={'subagent_type': 'worker-haiku', 'model': 'haiku', 'prompt': 'x'}, prompt_id='p1')
+        texts['the refusal'] = route.decide(call)['hookSpecificOutput']['permissionDecisionReason']
+        path = os.path.join(ROOT, 'skills', 'quick', 'SKILL.md')
+        if os.path.exists(path):   # an installed copy has no repo beside it
+            sys.path.insert(0, os.path.join(ROOT, 'harness'))
+            import skills_doc
+            with open(path) as f:
+                texts['the skill'] = f.read()
+            texts['the skill list'] = skills_doc.MAIN_CHAT['quick']
+        for name, text in texts.items():
+            with self.subTest(name):
+                self.assertRegex(text, r'(?i)\b(?:this|same|that) message\b')
+                self.assertNotRegex(text, r'(?i)quick mode|quick is (?:on|off)|turn(?:s|ed)? (?:on|off)|\bprompt\b|until')
+
+    def test_r1_r2_the_real_path_of_a_typed_quick(self):
+        """route.py as Claude Code runs it, one process for each event with its JSON on stdin."""
+        state = tempfile.mkdtemp(dir=TMP)
+        env = {k: v for k, v in os.environ.items() if not k.startswith('CLAUDE')}
+        env.update(CLAUDE_GUARD_STATE=state, CLAUDE_GUARD_PS=os.devnull, CLAUDE_CONFIG_DIR=tempfile.mkdtemp(dir=TMP))
+        def hook(event, **fields):
+            return run_hooks(env, [('route.py', dict(fields, hook_event_name=event, session_id='real', cwd=state))])[0]
+        def bash(**ids):
+            return hook('PreToolUse', tool_name='Bash', tool_input={'command': 'ls'}, **ids)
+        hook('UserPromptSubmit', prompt='/quick what is in README.md?', prompt_id='p1')
+        self.assertEqual(bash(prompt_id='p1'), '')
+        self.assertIn('"deny"', bash(prompt_id='p2'))
+        self.assertIn('"deny"', bash())
+        self.assertIn('"block"', hook('UserPromptSubmit', prompt='/quick', prompt_id='p3'))
+        self.assertIn('"deny"', bash(prompt_id='p3'))
 
     def quick_is_on(self, text):
         sid = 'trig-' + str(abs(hash(text)))
@@ -667,7 +768,7 @@ class Route(unittest.TestCase):
             self.assertTrue(self.quick_is_on(text), text)
 
     def test_slash_quick_counts_as_the_first_or_last_word(self):
-        for text in ('/quick', '  /quick\n', '/quick what is X?', '/quick, what is X?', '/quick\nwhat is X?',
+        for text in ('/quick what is X?', '/quick, what is X?', '/quick\nwhat is X?',
                      'what is in README.md? /quick', 'fix this /quick.', 'fix this /quick!\n\n', 'fix this\n/quick  '):
             self.assertTrue(self.quick_is_on(text), text)
 
@@ -720,7 +821,7 @@ class Route(unittest.TestCase):
 
     def quick_added(self, text):
         sid = 'ctx-' + str(abs(hash(text)))
-        out = route.decide({'hook_event_name': 'UserPromptSubmit', 'session_id': sid, 'prompt': text})
+        out = route.decide({'hook_event_name': 'UserPromptSubmit', 'session_id': sid, 'prompt': text, 'prompt_id': 'p1'})
         return ((out or {}).get('hookSpecificOutput') or {}).get('additionalContext', '')
 
     def test_the_phrase_and_a_mid_message_slash_quick_add_the_quick_skills_instructions(self):

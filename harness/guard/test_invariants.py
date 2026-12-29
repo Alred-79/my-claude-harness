@@ -1830,11 +1830,22 @@ class Unread(unittest.TestCase):
                 self.assertIn(words, reason, command)
         import route
         quick = route.quick_mark({'session_id': 's-quick'})
-        open(quick, 'w').close()
+        with open(quick, 'w') as f:
+            f.write('p1')
         self.addCleanup(os.remove, quick)
-        self.assertEqual(decide(payload(sid='s-quick', command=self.BUILT))[0], 'deny')
+        call = dict(payload(sid='s-quick', command=self.BUILT), prompt_id='p1')
+        self.assertEqual(decide(call)[0], 'deny')
         with unittest.mock.patch.dict(sys.modules, route=None):   # any failure means not quick
-            self.assertEqual(decide(payload(sid='s-quick', command=self.BUILT))[0], 'ask')
+            self.assertEqual(decide(call)[0], 'ask')
+
+    def test_r4_safety_hook_agrees(self):
+        import route
+        route.decide({'hook_event_name': 'UserPromptSubmit', 'session_id': 's-quick', 'prompt': '/quick x', 'prompt_id': 'p1'})
+        self.addCleanup(os.remove, route.quick_mark({'session_id': 's-quick'}))
+        for ids, want in (({'prompt_id': 'p1'}, 'deny'), ({'prompt_id': 'p2'}, 'ask'), ({'prompt_id': ''}, 'ask'), ({}, 'ask')):
+            call = dict(payload(sid='s-quick', command=self.BUILT), **ids)
+            self.assertEqual(decide(call)[0], want, ids)
+            self.assertEqual(route.quick_on(call), want == 'deny', ids)
 
     def test_a_real_step_is_held_as_before(self):
         for command in ('git push', 'npm publish', 'git push && ssh h ls', 'eval "$x"; terraform apply'):

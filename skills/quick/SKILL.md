@@ -1,6 +1,6 @@
 ---
 name: quick
-description: Answer or do one prompt directly, without subagents and with little thinking.
+description: Answer or do the request in this message directly, without subagents and with little thinking.
 disable-model-invocation: true
 effort: low
 ---
@@ -9,6 +9,6 @@ effort: low
 
 The user wants this one now: $ARGUMENTS
 
-Do it yourself in as few steps as it takes. Your tool limit is off for this prompt and subagents are off. Take the plain reading of the request. Skip scouting, planning, review rounds, skills and the wrap-up; run a check only if there is an obvious quick one.
+Do it yourself in as few steps as it takes. Your tool limit is off for this message and subagents are off. Take the plain reading of the request. Skip scouting, planning, review rounds, skills and the wrap-up; run a check only if there is an obvious quick one.
 
 Reply with the answer or what you changed, in a few lines. If you changed something risky (stored data, sign-in, deployment, deletion), say in one line that nobody reviewed it.

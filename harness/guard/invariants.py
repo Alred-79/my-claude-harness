@@ -1994,10 +1994,10 @@ def level_blocks(hook):
 
 
 def quick_on(hook):
-    """Whether /quick is on in this chat. Any failure means it is not."""
+    """Whether this call belongs to the reply to a /quick message. Any failure means it does not."""
     try:
         import route
-        return os.path.exists(route.quick_mark(hook))
+        return route.quick_on(hook)
     except Exception:
         return False
 
