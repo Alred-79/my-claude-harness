@@ -1638,6 +1638,59 @@ class DryRun(unittest.TestCase):
             surfaces(self, c, 'git push')
 
 
+class DryRunOfTools(unittest.TestCase):
+    """--dry-run of the other tools: read up to --, the last word wins, and a form that may not be one is held."""
+
+    def test_a_dry_run_passes(self):
+        allows(self, 'npm publish --dry-run', 'npm publish --dry-run=true', 'npm publish --no-dry-run --dry-run',
+               'npm publish --dry-run --access public', 'pnpm publish --dry-run', 'yarn publish --dry-run',
+               'cargo publish --dry-run', 'python3 deploy.py --dry-run', 'python3 deploy.py --mode --dry-run', 'make deploy -n',
+               'make --dry-run deploy', 'aws s3 sync . s3://b --dryrun', 'aws ec2 run-instances --dry-run',
+               'gcloud storage rsync d gs://b --dry-run')
+
+    def test_a_dry_run_of_kubectl_helm_wrangler_and_semantic_release_passes(self):
+        allows(self, 'kubectl apply -f x.yaml --dry-run=client', 'kubectl apply --dry-run=server -f x.yaml',
+               'kubectl apply --server-side --dry-run=server -f x.yaml', 'kubectl -n web delete pod x --dry-run=client',
+               'kubectl create deployment x --image=y --dry-run=client -o yaml', 'kubectl apply -f x.yaml --dry-run',
+               'helm install a ./c --dry-run', 'helm upgrade a ./c --install --dry-run=server', 'helm uninstall a --dry-run',
+               'helm rollback a 1 --dry-run --debug', 'helm upgrade a ./c --debug --dry-run', 'wrangler deploy --dry-run',
+               'npx wrangler deploy --dry-run --outdir dist', 'semantic-release --dry-run', 'npx semantic-release --dry-run',
+               'npx -y semantic-release@24 --dry-run --no-ci')
+
+    def test_a_dry_run_that_is_off_or_may_not_be_one_is_held(self):
+        for tool, verb in (('npm', 'publish'), ('pnpm', 'publish'), ('yarn', 'publish'), ('cargo', 'publish'), ('make', 'deploy'),
+                           ('python3', 'deploy.py'), ('python3', 'manage.py deploy'), ('aws', 'ec2 run-instances'),
+                           ('gcloud', 'storage rsync d gs://b'), ('kubectl', 'apply -f x.yaml'), ('helm', 'install a ./c'),
+                           ('wrangler', 'deploy'), ('semantic-release', ''), ('npx semantic-release', ''), ('npx wrangler', 'deploy')):
+            for dry in ('--dry-run false', '--dry-run 0', '--dry-run no', '--dry-run none', '--dry-run=false', '--dry-run=',
+                        '--dry-run=$X', '--dry-run=maybe', '--dry-run --no-dry-run', '--dry-run --dry-run=false', '--dryRun',
+                        '--dry-run --dryRun=false', '--dry-run --no-dry', '-- --dry-run', '--no-dry-run'):
+                decision, _ = decide(payload(command=f'{tool} {verb} {dry}'))
+                self.assertEqual(decision, 'ask', (tool, verb, dry))
+        for command in ('npm publish --dry-run $X', 'yarn publish --dry-run "$X"', 'kubectl apply -f x --dry-run $X',
+                        'helm install a ./c --dry-run $X', 'semantic-release --dry-run $X', 'npm publish --dryrun',
+                        'npm publish --dry-run=client', 'kubectl apply -f x --dry-run=none',
+                        'helm install a ./c --set --dry-run', 'kubectl apply -f --dry-run=client', 'wrangler deploy --name --dry-run',
+                        'semantic-release --branches --dry-run'):
+            self.assertEqual(decide(payload(command=command))[0], 'ask', command)
+
+    def test_a_tool_or_verb_whose_dry_run_is_not_known_is_held(self):
+        for command in ('wrangler pages deploy dist --dry-run', 'npx wrangler pages deploy dist --dry-run',
+                        'wrangler versions deploy --dry-run', 'wrangler delete --dry-run', 'kubectl edit pod x --dry-run=client',
+                        'kubectl plug delete x --dry-run=client', 'kubectl run x --image=y exec --dry-run=client',
+                        'helm push a oci://x --dry-run', 'lerna publish --dry-run', 'changeset publish --dry-run',
+                        'sst deploy --dry-run', 'np --dry-run', 'gh-pages -d dist --dry-run', 'npx np --dry-run',
+                        'npx lerna publish --dry-run', 'npx gh-pages -d dist --dry-run', 'npx -p x semantic-release --dry-run',
+                        'npx deploy-it --dry-run', 'vercel deploy --dry-run', 'terraform apply --dry-run',
+                        'semantic-release --dry-run && semantic-release', 'npm run deploy --dry-run'):
+            self.assertEqual(decide(payload(command=command))[0], 'ask', command)
+
+    def test_a_git_dry_run_that_is_turned_off_does_not_count(self):
+        for command in ('git push --dry-run=false origin main', 'git push --dry-run false', 'git push --dry-run=0'):
+            surfaces(self, command, 'git push')
+        denies(self, 'git add --dry-run=no .')
+
+
 class Messages(unittest.TestCase):
     """What the agent is told: how to carry on for a form that is not read, to leave a real step waiting."""
 
@@ -1775,7 +1828,7 @@ class Regressions(unittest.TestCase):
                         'npx lerna publish', 'npx @changesets/cli publish', 'npx sst deploy --stage prod', 'pnpm sst deploy',
                         'npx convex deploy', 'npx eas-cli submit', 'npx supabase functions deploy f', 'npx gh-pages -d dist',
                         'yarn gh-pages -d dist', 'npx semantic-release', 'npx np', 'supabase functions deploy f',
-                        'npx semantic-release --dry-run'):
+                        'npx semantic-release --dry-run false'):
             surfaces(self, command, '')
         allows(self, 'npx sst dev', 'npx convex dev', 'npx changeset', 'npx changeset version', 'npx lerna run build',
                'npx supabase start', 'npx eas-cli build', 'npx gh-pages --help')

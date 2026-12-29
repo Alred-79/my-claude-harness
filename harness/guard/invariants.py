@@ -187,6 +187,12 @@ SHIP_FILE = re.compile(r'(?:.*/)?(?:deploy|publish|release)(?:\.\w+)?$', re.I | 
 TEST_FILE = re.compile(r'\.(?:test|spec)\.\w+(?::\d+)*$', re.I)   # deploy.test.ts, deploy.spec.ts:12
 DATA_OPTIONS = {'--name', '--mode', '--env', '--grep', '--testNamePattern'}   # the word after one names no script or tool
 MAKES = {'make', 'gmake', 'just', 'rake'}
+# Tools and first verbs a dry run lets through (rehearsal()), and tools that have no --dry-run or are held with one.
+REHEARSE = {'kubectl': {'apply', 'create', 'delete', 'replace', 'patch', 'annotate', 'label', 'taint', 'set', 'scale',
+                        'autoscale', 'expose', 'run', 'drain', 'cordon', 'uncordon'},
+            'helm': {'install', 'upgrade', 'uninstall', 'rollback'}, 'wrangler': {'deploy'}, 'semantic-release': None}
+NO_DRY = {'lerna', 'changeset', 'sst', 'np', 'gh-pages'}
+FALSE = {'false', '0', 'no', 'none'}
 DROPS = re.compile(r'\bdrop\s+(?:database|schema)\b', re.I)
 # Forced database and push commands: the tool and the words that together are guarded, wherever they sit.
 FORCED = [('prisma', 'migrate', 'deploy'), ('prisma', 'migrate', 'reset'), ('prisma', '--force-reset'),
@@ -714,8 +720,40 @@ def naming_words(args):
     return out
 
 
+def is_dry(args, name=''):
+    """Whether --dry-run is on for a command of the tool `name`: read up to --, the last word on it wins. One that is
+    turned off, misspelt, or followed by a value that is false or not known here does not count."""
+    dry, prev, args = False, '', args[:args.index('--')] if '--' in args else args
+    for a, after in zip(args, [*args[1:], '']):
+        key, eq, value = a.partition('=')
+        if key == '--dry-run' or (key == '--dryrun' and name == 'aws'):
+            if eq:
+                on = value == 'true' or (name in ('kubectl', 'helm') and value in ('client', 'server'))
+            else:
+                on = after.lower() not in FALSE and not (
+                    '$' in after and (name in REHEARSE or name in ('npm', 'pnpm', 'yarn', 'bun')))
+            taken = name in REHEARSE and prev[:1] == '-' and '=' not in prev and \
+                prev not in ('--install', '--server-side', '--debug')   # it may be the value of the option before it
+            dry = on and (dry or not taken)
+        elif re.match(r'--?(?:no-?)?dry', key, re.I):   # --no-dry-run, --dryRun=false, npm's short --no-dry
+            dry = False
+        prev = a
+    return dry and name not in NO_DRY
+
+
+def rehearsal(name, args):
+    """Whether a tool of REHEARSE only shows what one of its known verbs would do."""
+    if name not in REHEARSE or not is_dry(args, name):
+        return False
+    verb = next((w for w, sure in verb_words(args, 1, marked=True) if sure), None)
+    return REHEARSE[name] is None or (verb in REHEARSE[name] and not {'exec', 'pages'} & set(args))
+
+
 def ship_words(name, args, ctx):
     """A package runner's command is guarded by any naming word that says it ships."""
+    at = next((j for j, a in enumerate(args) if a not in ('-y', '--yes', '--no-install')), len(args))
+    if name in RUNNERS and rehearsal(*(runner(args[at:at + 1], ctx, 0) or ['']), args[at + 1:]):
+        return
     word = next((a for a in naming_words(args) if SHIPS.search(a)), None)
     if word:
         real(ctx, f'{name} {word[:40]}')
@@ -910,7 +948,7 @@ def read_code(code, name, ctx):
 
 def manage(args, ctx):
     """A Django manage.py command named exactly deploy, publish or release."""
-    if args and SHIP_FILE.match(args[0]) and not {'--dry-run', '--help'} & set(args):
+    if args and SHIP_FILE.match(args[0]) and '--help' not in args and not is_dry(args):
         real(ctx, f'manage.py {args[0]}')
 
 
@@ -1081,7 +1119,7 @@ def simple(words, redirects, bodies, ctx, depth, piped=None, fed=False):
     if INTERPRETERS.match(name):
         mode, code = interpreter_mode(name, args)
         path = unmark(code).replace('.', '/') if mode == 'module' else unmark(code)   # -m scripts.deploy is scripts/deploy.py
-        if mode != 'inline' and SHIP_FILE.match(path) and not {'--dry-run', '--help'} & set(args):
+        if mode != 'inline' and SHIP_FILE.match(path) and '--help' not in args and not is_dry(args):
             real(ctx, f'{name} {os.path.basename(path)}')
         if mode == 'module' and code in PUBLISH:   # python -m twine upload is twine upload
             at = next(j for j, a in enumerate(args) if a == code or (short(a) and a.endswith('m' + code)))
@@ -1150,7 +1188,7 @@ def simple(words, redirects, bodies, ctx, depth, piped=None, fed=False):
             opaque(ctx, f'{name} {held[:40]}, a verb built when it runs')
     if name in ('npm', 'pnpm', 'yarn', 'bun'):
         install = next((a for a in args if not a.startswith('-')), '') in INSTALL_VERBS
-        dry = '--dry-run' in args and verb_words(args, 1)[:1] == ['publish'] and \
+        dry = is_dry(args, name) and verb_words(args, 1)[:1] == ['publish'] and \
             [a for a in args if SHIPS.search(a)] == ['publish']   # a publish that only shows what it would do
         if not (install or dry):
             ship_words(name, args, ctx)
@@ -1170,7 +1208,7 @@ def simple(words, redirects, bodies, ctx, depth, piped=None, fed=False):
         tool = plain[2 if plain[0] == 'workspace' else 0:][:1] if plain else []
         if tool and tool[0] in {*CLOUD, *RUNNER_BIN, *DEPLOYERS, *BARE_PUBLISHERS}:
             return simple(runner(args[args.index(tool[0]):], ctx, depth), [], bodies, ctx, depth + 1)
-    if name in MAKES and not {'-n', '--dry-run'} & set(args):
+    if name in MAKES and '-n' not in args and not is_dry(args):
         target = next((a for a, before in zip(args, ['', *args]) if SHIPS.search(a) and '=' not in a and
                        not a.startswith('-') and before not in ('-C', '-f', '-I', '--directory', '--file')), None)
         if target:
@@ -1189,13 +1227,13 @@ def simple(words, redirects, bodies, ctx, depth, piped=None, fed=False):
         verb = next((a for a in verb_words(args, 2) if a in PUBLISH[name]), None)
         if verb is None and name == 'npm' and any(len(a) >= 2 and 'publish'.startswith(a) for a in verb_words(args, 1)):
             verb = 'publish'   # npm takes an abbreviated verb
-        if verb and '--dry-run' not in args:
+        if verb and not is_dry(args, name):
             real(ctx, f'{name} {verb}')
     elif name in BARE_PUBLISHERS:
-        if not {'--dry-run', '--help', '--version'} & set(args):
+        if not {'--help', '--version'} & set(args) and not rehearsal(name, args):
             real(ctx, name)
     elif name == 'yarn':
-        if 'publish' in own_words(name, args) and '--dry-run' not in args:
+        if 'publish' in own_words(name, args) and not is_dry(args, name):
             real(ctx, 'yarn publish')
     elif name in ('docker', 'podman'):
         if 'push' in verb_words(args, 2) or ({'buildx', 'build'} & set(verb_words(args, 1)) and '--push' in args):
@@ -1379,11 +1417,12 @@ def dry_run(rest, valued):
     """Whether a git verb only shows what it would do: -n or --dry-run, the last word winning, read letter by letter
     up to a letter that takes a value (valued) and up to --."""
     dry = skip = False
-    for a in rest[:rest.index('--')] if '--' in rest else rest:
+    rest = rest[:rest.index('--')] if '--' in rest else rest
+    for a, after in zip(rest, [*rest[1:], '']):
         if skip:   # the value of the option before
             skip = False
         elif lopt(a, '--dry-run', '--no-dry-run'):
-            dry = not lopt(a, '--no-dry-run')
+            dry = not lopt(a, '--no-dry-run') and (a.partition('=')[2] or after).lower() not in FALSE
         elif short(a):
             letters = re.match(f'[^{valued}]*', a[1:]).group()
             dry, skip = dry or 'n' in letters, len(letters) == len(a) - 2
@@ -1642,6 +1681,8 @@ def to_bucket(args):
 
 
 def cloud(name, args, ctx):
+    if rehearsal(name, args):
+        return
     words = [a for a in args if not a.startswith('-')][:4]
     if name == 'vercel':
         if args[:1] in (['--help'], ['-h'], ['--version'], ['-v']):
@@ -1654,8 +1695,7 @@ def cloud(name, args, ctx):
     if name == 'aws':   # aws <service> <verb>
         sure = [w.lower() for w, ok in verb_words([a for a in args if not a.startswith('--no-') and a != '--debug'], 2,
                                                   marked=True) if ok]
-        if len(sure) > 1 and sure[0] not in AWS_LOCAL and not AWS_READ.match(sure[1]) and \
-                not {'--dry-run', '--dryrun'} & set(args):
+        if len(sure) > 1 and sure[0] not in AWS_LOCAL and not AWS_READ.match(sure[1]) and not is_dry(args, name):
             real(ctx, f'aws {sure[0]} {sure[1]}')
         return
     marked = verb_words(args, 4, marked=True)
@@ -1667,7 +1707,7 @@ def cloud(name, args, ctx):
     if name == 'firebase' and words[:1] and words[0].startswith('emulators:'):
         return
     if name == 'gcloud' and ('storage', 'rsync') in zip(words, words[1:]):
-        if to_bucket(args[args.index('rsync') + 1:]) and '--dry-run' not in args:
+        if to_bucket(args[args.index('rsync') + 1:]) and not is_dry(args, name):
             real(ctx, 'gcloud storage rsync')
         return
     first = next((k for k, (w, sure) in enumerate(marked) if sure), None)
