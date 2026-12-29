@@ -767,10 +767,29 @@ class Route(unittest.TestCase):
             with open(path) as f:
                 texts['the skill'] = f.read()
             texts['the skill list'] = skills_doc.MAIN_CHAT['quick']
+        never = r'(?i)quick mode|quick is (?:on|off)|turn(?:s|ed)? (?:on|off)|\bprompt\b|until'
         for name, text in texts.items():
             with self.subTest(name):
                 self.assertRegex(text, r'(?i)\b(?:this|same|that) message\b')
-                self.assertNotRegex(text, r'(?i)quick mode|quick is (?:on|off)|turn(?:s|ed)? (?:on|off)|\bprompt\b|until')
+                self.assertNotRegex(text, never)
+        # In a doc only the lines that name /quick count, and all of a section headed with it
+        for doc in ('README.md', 'docs/HARNESS.md', 'docs/ACCURACY.md', 'docs/STATE.md', 'docs/notes/harness-rules.md',
+                    'docs/specs/save-and-specs.md'):
+            path = os.path.join(ROOT, doc)
+            if not os.path.exists(path):
+                continue
+            with open(path, encoding='utf-8') as f:
+                lines, inside, about = f.read().split('\n'), False, []
+            for line in lines:
+                if line.startswith('#'):
+                    inside = '/quick' in line
+                if inside or re.search(r'(?i)/quick\b|quick mode|quick question', line):
+                    about.append(line)
+            with self.subTest(doc):
+                for line in about:
+                    self.assertNotRegex(line, never)
+                if doc in ('README.md', 'docs/HARNESS.md'):
+                    self.assertRegex('\n'.join(about), r'(?i)\b(?:this|same|that) message\b')
 
     def test_r1_r2_the_real_path_of_a_typed_quick(self):
         """route.py as Claude Code runs it, one process for each event with its JSON on stdin."""

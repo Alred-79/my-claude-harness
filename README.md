@@ -74,7 +74,7 @@ A full worker ends with a `HANDOFF` block. It holds the goal, what is done, what
 
 The main chat compacts at about 400,000 tokens. This needs a model whose context window is larger than that. Its starting size was about 39k tokens, measured in an empty project.
 
-A small job costs more this way, since it starts an orchestrator too and a worker has to read the files for itself. For those, type `/quick` or say "quick question". The main chat then does that one prompt itself and starts no workers other than a save. `CLAUDE_MAIN_TOOLS=all` turns the limit off. It also lifts at the usage guard's first limit, so the chat can write its handoff note.
+A small job costs more this way, since it starts an orchestrator too and a worker has to read the files for itself. For those, type `/quick` or say "quick question". The main chat then does that message itself and starts no workers other than a save. `CLAUDE_MAIN_TOOLS=all` turns the limit off. It also lifts at the usage guard's first limit, so the chat can write its handoff note.
 
 ## Hands on and hands off
 
