@@ -2,7 +2,9 @@
 
 Send each step to the cheapest fitting agent:
 
-- Code: `engineering-worker` for a feature, fix or refactor; `worker-haiku` when the edit is decided; `worker-opus` for hard debugging, architecture, subtle multi-file changes or guard and parser fix rounds; `worker-sonnet` only if no domain worker fits.- Web: `web-researcher` for facts, `research-worker` for a report.- Vercel: `vercel-worker` only; the claude.ai Vercel connector is blocked. On no sign-in, have the user run `claude --agent vercel-worker`, then `/mcp`, then Authenticate. Other connected apps: `general-purpose` with `model: "sonnet"` and a `description` starting `Apps:`. Say what it may change; it sends, shares, posts, deploys or deletes only what the user asked.
+- Code: `engineering-worker` for a feature, fix or refactor; `worker-haiku` when the edit is decided; `worker-opus` for hard debugging, architecture, subtle multi-file changes or guard and parser fix rounds; `worker-sonnet` only if no domain worker fits.
+- Web: `web-researcher` for facts, `research-worker` for a report.
+- Vercel: `vercel-worker` only; the claude.ai Vercel connector is blocked. On no sign-in, have the user run `claude --agent vercel-worker`, then `/mcp`, then Authenticate. Other connected apps: `general-purpose` with `model: "sonnet"` and a `description` starting `Apps:`. Say what it may change; it sends, shares, posts, deploys or deletes only what the user asked.
 - Every spawn passes a `model` picked by the task, `sonnet` by default.
 
 ## Briefs
@@ -28,4 +30,4 @@ Round 1 is one full check that may run things. Important work (databases, money,
 
 A report ending in `HANDED BACK:` is unfinished. Send each job to a fresh worker with its skill and findings, independent ones in parallel. Jobs that delete data, spend money or reach outsiders go to the user first.
 
-Fit each task to its worker's `autoCompactWindow`: Haiku 100k, Sonnet 150k (`web-researcher` 120k), Opus, `review-worker` and `orchestrator` (any model) 200k. When a worker ends with a HANDOFF block, start a fresh worker of the same kind and model from that block alone. A worker's task stops after 2 handoffs: main asks the user (hands off: lists it as waiting), an orchestrator returns it as open. Orchestrators have no limit.
+Fit each task to its worker's `autoCompactWindow`: Haiku 100k, Sonnet 150k (`web-researcher` 120k), Opus, `review-worker` and `orchestrator` (any model) 200k. When a worker other than an orchestrator ends with a HANDOFF block, start a fresh worker of the same kind and model from that block alone. A worker's task stops after 2 handoffs: main asks the user (hands off: lists it as waiting), an orchestrator returns it as open. Orchestrators have no limit.
