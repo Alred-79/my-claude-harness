@@ -1710,7 +1710,9 @@ class TestFilters(unittest.TestCase):
                         'npm test -- deploy', 'npm test -- -r deploy', 'npx -p jest deploy', 'npx --package=x jest deploy',
                         'npx deploy -t jest', 'npx deploy', 'npx vitest run publish && npm publish', 'npm -t publish',
                         'npm -g publish', 'npm --prefix test publish', 'yarn -t publish', 'uv run --with pytest publish',
-                        'npx vitest-publish run', 'npx vercel deploy -t vitest'):
+                        'npx mocha --grep a deploy', 'npx mocha --grep=a deploy', 'npx mocha -g a deploy',
+                        'npx jest --testNamePattern=x deploy.js', 'npx jest --testNamePattern x deploy.js',
+                        'npm test -- --grep a deploy', 'npx vitest-publish run', 'npx vercel deploy -t vitest'):
             self.assertEqual(decide(payload(command=command))[0], 'ask', command)
         for command in ('for i in 1 2; do git push; done', 'for i in 1 2; do npm -k publish; done',
                         'for i in 1 2; do python3 x.py -k push; done'):

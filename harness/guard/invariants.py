@@ -779,10 +779,12 @@ def less_filters(name, args):
     for a in args[at:]:
         key, eq, value = a.partition('=')
         if key in picks and eq and not RUN_BY_NAME.fullmatch(value):
-            a = key
-        elif a[:1] == '-':
+            continue
+        if a[:1] == '-':
             plain = plain and (bool(eq) or a in picks or a in TESTER_FLAGS)
         elif not RUN_BY_NAME.fullmatch(a) and '$' not in a and (prev in picks or plain):
+            if prev in picks:
+                out.pop()   # the option goes with its value, or the word after them would read as the value
             prev = ''
             continue
         out.append(a)
