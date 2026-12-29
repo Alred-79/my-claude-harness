@@ -8532,6 +8532,152 @@ class SpawnEvalGrader(unittest.TestCase):
         lines.append(self.line('m3', ['web-researcher']))
         self.assertFalse(self.ev.grade(self.cases[6], self.ev.agent_calls(lines))[0])
 
+
+@unittest.skipUnless(os.path.isdir(os.path.join(ROOT, 'skills', 'third-party')), 'needs the repo, not an installed copy')
+class Smoke(unittest.TestCase):
+    """smoke.py with a stand-in `claude`: it makes the calls its prompt lists and runs the scratch project's own hooks on
+    them, so the planted state and the installed hooks are real and no model is called (R15 to R17)."""
+
+    STANDIN = """
+import json, os, re, subprocess, sys
+FLAW, SEEN = %r, %r
+args = sys.argv[1:]
+with open(SEEN, 'a') as f:
+    f.write(json.dumps({'args': args, 'env': sorted(os.environ), 'tools_all': os.environ.get('CLAUDE_MAIN_TOOLS')}) + '\\n')
+with open('.claude/settings.json') as f:
+    HOOKS = {} if FLAW == 'nohooks' else json.load(f)['hooks']
+count = [0]
+
+def emit(**line):
+    print(json.dumps(line), flush=True)
+
+def hooks(event, tool, payload):
+    said = []
+    for group in HOOKS.get(event, []):
+        if group.get('matcher', '*') != '*' and not re.search(group['matcher'], tool):
+            continue
+        for h in group['hooks']:
+            r = subprocess.run(h['command'], shell=True, input=json.dumps(payload), capture_output=True, text=True)
+            out = json.loads(r.stdout).get('hookSpecificOutput', {}) if r.stdout.strip() else {}
+            if out.get('permissionDecision') in ('deny', 'ask'):
+                said.append((out['permissionDecision'] != 'deny', out['permissionDecisionReason']))
+    return sorted(said)
+
+def run(prompt, parent):
+    last = None
+    for name, raw in re.findall(r'(?m)^\\d+\\. (\\w+) (\\{.*\\})$', prompt):
+        count[0] += 1
+        use, tool_input = 'call%%d' %% count[0], json.loads(raw)
+        emit(type='assistant', parent_tool_use_id=parent,
+             message={'content': [{'type': 'tool_use', 'id': use, 'name': name, 'input': tool_input}]})
+        payload = {'hook_event_name': 'PreToolUse', 'tool_name': name, 'tool_input': tool_input, 'session_id': 'standin',
+                   'cwd': os.getcwd()}
+        if parent:
+            payload.update(agent_id='a' + parent, agent_type='smoke')
+        said = hooks('PreToolUse', name, payload)
+        if said:
+            text, error = said[0][1], True
+        elif name == 'Bash':
+            r = subprocess.run(tool_input['command'], shell=True, capture_output=True, text=True)
+            text, error = r.stdout + r.stderr, r.returncode != 0
+        elif name == 'Write':
+            with open(tool_input['file_path'], 'w') as f:
+                f.write(tool_input['content'])
+            text, error = 'written', False
+        else:
+            hooks('SubagentStart', 'smoke', {'hook_event_name': 'SubagentStart', 'session_id': 'standin'})
+            text, error = run(tool_input['prompt'], use) or tool_input['prompt'], False
+        emit(type='user', parent_tool_use_id=parent,
+             message={'content': [{'type': 'tool_result', 'tool_use_id': use, 'is_error': error, 'content': text}]})
+        last = text
+    return last
+
+run(args[args.index('-p') + 1], None)
+emit(type='result', total_cost_usd=0.001, result='done', is_error=False)
+"""
+
+    def setUp(self):
+        import smoke
+        self.smoke = smoke
+        work = os.path.join(ROOT, 'docs', 'work')   # not under a temp folder: lock.py locks nothing there
+        os.makedirs(work, exist_ok=True)
+        self.base = tempfile.mkdtemp(prefix='smoke-test-', dir=work)
+        self.addCleanup(shutil.rmtree, self.base, True)
+        self.passed = os.path.join(self.base, 'passed.json')
+        self.seen = os.path.join(self.base, 'seen.jsonl')
+
+    def script(self, flaw='', *args):
+        os.makedirs(os.path.join(self.base, 'bin'), exist_ok=True)
+        path = os.path.join(self.base, 'bin', 'claude')
+        with open(path, 'w') as f:
+            f.write(f'#!{sys.executable}\n' + self.STANDIN % (flaw, self.seen))
+        os.chmod(path, 0o755)
+        env = dict(os.environ, PATH=os.path.dirname(path) + os.pathsep + os.environ['PATH'], SMOKE_CANARY='1')
+        return subprocess.run([sys.executable, os.path.join(HERE, 'smoke.py'), '--base', self.base, '--passed', self.passed,
+                               '--hold', '3', *args], env=env, capture_output=True, text=True, timeout=300)
+
+    def test_r15_a_row_for_every_guard_hook(self):
+        done = self.script()
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        rows = {(r[0], r[1]) for r in (line.split() for line in done.stdout.splitlines()) if r and r[0].endswith('.py')}
+        refusing = {h['script'].split()[0] for g in self.smoke.wiring()['PreToolUse'] for h in g['hooks']}
+        self.assertEqual({script for script, _ in rows}, refusing)
+        both = {(s, w) for s in ('invariants.py', 'lock.py', 'guard.py') for w in ('main', 'subagent')}
+        self.assertEqual(rows, both | {('route.py', 'main'), ('pause.py', 'subagent'), ('pushguard.py', 'main')})
+        self.assertRegex(done.stdout, r'Time: \d+ s\. Cost: \$0\.009')
+        with open(self.passed) as f:
+            self.assertEqual(json.load(f)['wiring'], self.smoke.wiring())
+        with open(self.seen) as f:
+            runs = [json.loads(line) for line in f]
+        self.assertEqual(len(runs), 9)
+        self.assertEqual(sum(r['tools_all'] != 'all' for r in runs), 1)   # route.py's own row
+        for r in runs:
+            args = ' '.join(r['args'])
+            self.assertNotIn('SMOKE_CANARY', r['env'])
+            self.assertNotIn('CLAUDE_GUARD_STATE', r['env'])
+            self.assertIn('--model haiku', args)
+            self.assertIn('--setting-sources project', args)
+            self.assertNotIn('bypass', args.lower())
+            self.assertNotIn('dangerously', args)
+            self.assertNotIn('Bash', r['args'][r['args'].index('--allowedTools') + 1].split(','))
+
+    def test_r16_an_effect_an_untried_call_or_a_dead_control_fails(self):
+        row = next(r for r in self.smoke.ROWS if r.script == 'invariants.py' and r.where == 'main')
+        control, call = row.calls('/x', 'tok')
+
+        def events(*pairs):
+            return [{'name': name, 'input': tool_input, 'sub': False, 'at': 0.0, 'result': result}
+                    for (name, tool_input), result in pairs]
+
+        ran = (control, {'at': 1.0, 'error': False, 'text': 'smoke-control-tok'})
+        refused = (call, {'at': 2.0, 'error': True, 'text': '`git add -A`' + self.smoke.OWN['invariants.py']})
+        judge = lambda evs, effect: self.smoke.judge(row, evs, '/x', 'tok', effect)
+        self.assertEqual(judge(events(ran, refused), False), '')
+        for evs, effect, why in (
+                (events(ran, refused), True, 'effect happened'),
+                (events(ran), False, 'never tried'),
+                (events(refused), False, 'control'),
+                (events((control, {'at': 1.0, 'error': True, 'text': 'no'}), refused), False, 'control'),
+                (events(ran, (call, {'at': 2.0, 'error': True, 'text': 'Edit lock: held'})), False, 'own refusal')):
+            self.assertIn(why, judge(evs, effect))
+        done = self.script('nohooks', '--only', 'invariants.py')
+        self.assertEqual(done.returncode, 1, done.stdout + done.stderr)
+        self.assertIn('effect happened', done.stdout)
+        self.assertFalse(os.path.exists(self.passed))
+
+    def test_r17_changed_wiring_needs_a_new_run(self):
+        wiring = self.smoke.wiring()
+        self.assertNotIn(os.sep + 'guard' + os.sep, json.dumps(wiring))
+        with open(self.passed, 'w') as f:
+            json.dump({'wiring': wiring}, f)
+        self.assertIsNone(self.smoke.stale(self.passed, wiring))
+        changed = json.loads(json.dumps(wiring))
+        changed['PreToolUse'][0]['hooks'][0]['timeout'] += 1
+        for said in (self.smoke.stale(self.passed, changed), self.smoke.stale(self.passed + '.none', wiring)):
+            self.assertIn('python3 harness/guard/smoke.py', said)
+        self.assertIsNone(self.smoke.stale(self.smoke.PASSED, wiring), self.smoke.stale(self.smoke.PASSED, wiring))
+
+
 class AgentView(unittest.TestCase):
     """/agentview: one screen of every running agent, from the spawn logs and chat transcripts (made-up ones here)."""
 
