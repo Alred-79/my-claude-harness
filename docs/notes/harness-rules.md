@@ -33,6 +33,7 @@ Decision lines moved out of PROJECT.md.
 - The hands level reaches subagents by a hook line at start and after compaction, so only new agents get it and running ones get a SendMessage. Agents cannot set the level. (assumed, 2026-12-24)
 - The project's always ask line is passed on only for trusted projects. Assumed choices go to the save worker for review at `/save`. (assumed, 2026-12-24)
 - At most 8 orchestrators and 8 main agents run at once, with 6 subagents per orchestrator. Not: the older caps of 4 and 6 orchestrators. (you, 2026-12-29)
+- `/heavy` runs orchestrators and the workers who design, build, research or review on Opus at high effort until the window resets, and picks nothing weaker to save usage. Not: only lifting the limits. (you, 2026-12-29)
 - Tasks whose files overlap run one after another. `/agentview` shows Tasks and Overlaps. (you, 2026-12-25)
 - An edit lock held by another chat is reported at once, not waited on. Text edits and small fixes outside guard code go to Sonnet or Haiku. A HANDOFF names no model. (you, 2026-12-25)
 - The 6 and the 8 count across all chats, and one chat may use them all. A handoff chain counts as one agent. An agent quiet for an hour still stops counting. (assumed, 2026-12-28)
