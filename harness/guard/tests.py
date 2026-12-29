@@ -1712,9 +1712,9 @@ class FolderNote(unittest.TestCase):
             self.assertEqual(self.note(f'Work in {self.other}.'), 'HANDS')
 
     def test_a_long_brief_full_of_slashes_is_read_quickly(self):
-        began = time.time()
+        began = cpu()
         self.assertEqual(self.note('/a b c d e f g h ' * 20_000), '')
-        self.assertLess(time.time() - began, 3)
+        self.assertLess(cpu() - began, 3)
 
 
 class OrchestratorHandoff(unittest.TestCase):
@@ -1881,11 +1881,13 @@ class OrchestratorWeb(unittest.TestCase):
         self.assertFalse(self.refused(self.spawn_web_fetch(agent_id='w1', agent_type='worker-sonnet')))
         self.assertIsNone(route.decide(pre('WebFetch', self.sid, agent_id='w1', agent_type='worker-sonnet')))
 
-    TIMED = ('import sys, time; sys.path.insert(0, sys.argv[1]); import route; c = sys.stdin.read(); t = time.time(); '
-             'out = route.orchestrator_net(c); print(int(bool(out)), time.time() - t)')
+    TIMED = ('import sys, time; sys.path.insert(0, sys.argv[1]); import route; route.NET_BUDGET = 1e9; c = sys.stdin.read(); '
+             't = time.process_time(); out = route.orchestrator_net(c); print(int(bool(out)), time.process_time() - t)')
 
     def timed(self, command):
-        """orchestrator_net() in its own process, so that a runaway pattern fails the test instead of hanging it."""
+        """orchestrator_net() in its own process, so that a runaway pattern fails the test instead of hanging it.
+        Timed in CPU seconds with the check's own time budget off: the budget counts wall seconds, so on a busy machine
+        it would end a slow check before its CPU time passed the bound."""
         p = subprocess.run([sys.executable, '-c', self.TIMED, HERE], input=command, capture_output=True, text=True,
                            timeout=20, check=True)
         out, took = p.stdout.split()
@@ -7282,8 +7284,8 @@ class HandsLevel(unittest.TestCase):
                            ('Agent', {'prompt': 'write docs for /handsoff'})):
             self.assertFalse(handslevel.forges(tool, args), (tool, args))
 
-    TIMED = ('import sys, time; sys.path.insert(0, sys.argv[1]); import handslevel; c = sys.stdin.read(); t = time.time(); '
-             'out = handslevel.forges("Bash", {"command": c}); print(int(out), time.time() - t)')
+    TIMED = ('import sys, time; sys.path.insert(0, sys.argv[1]); import handslevel; c = sys.stdin.read(); t = time.process_time(); '
+             'out = handslevel.forges("Bash", {"command": c}); print(int(out), time.process_time() - t)')
 
     def timed(self, command):
         """forges() in its own process, so that a runaway pattern fails the test instead of hanging it."""
@@ -8531,9 +8533,9 @@ class AgentView(unittest.TestCase):
         with open(ps, 'w') as f:
             f.write(f'4242 03:00 claude -p do the thing\n')
         with unittest.mock.patch.dict(os.environ, {'CLAUDE_GUARD_PS': ps}):
-            start = time.time()
+            start = cpu()
             out = self.view()
-            took = time.time() - start
+            took = cpu() - start
         self.assertIn('8/20', out)
         self.assertEqual(len([l for l in out.splitlines() if 'Task ' in l]), 7)
         self.assertIn('headless', out)
@@ -9292,16 +9294,16 @@ class AgentViewTasks(unittest.TestCase):
                              agentview.BRACE_CAP)
         self.assertLessEqual(len(agentview.owned(text)[0]), agentview.OWN_CAP)
         self.orch('o1', 'Big', plan=plan)
-        began = time.monotonic()
+        began = cpu()
         self.section('Overlaps')
-        self.assertLess(time.monotonic() - began, 1)
+        self.assertLess(cpu() - began, 1)
 
     def test_two_huge_plans_finish_under_the_deadline_and_say_cut_short(self):
         self.orch('o1', 'One', plan=self.huge('docs/plans/a.md', 16))
         self.orch('o2', 'Two', plan=self.huge('docs/plans/b.md', 16))
-        began = time.monotonic()
+        began = cpu()
         lines = self.section('Overlaps')
-        self.assertLess(time.monotonic() - began, 1)
+        self.assertLess(cpu() - began, 1)
         self.assertTrue(any('owned twice' in l for l in lines), lines)
         with unittest.mock.patch.object(agentview, 'WALK_WAIT', -1):
             lines = self.section('Overlaps')
@@ -9335,9 +9337,9 @@ class AgentViewTasks(unittest.TestCase):
     def two(self, a_text, b_text='## Owns\n- `src/shared.py`\n'):
         self.orch('o1', 'One', plan=self.put('docs/plans/a.md', a_text))
         self.orch('o2', 'Two', plan=self.put('docs/plans/b.md', b_text))
-        began = time.monotonic()
+        began = cpu()
         out = self.overlaps()
-        return out, time.monotonic() - began
+        return out, cpu() - began
 
     def test_the_control_pair_says_owned_twice_and_not_cut_short(self):
         out, _ = self.two('## Owns\n- `src/shared.py`\n')
@@ -9362,9 +9364,9 @@ class AgentViewTasks(unittest.TestCase):
         token = 'src/{' + ','.join(f'a{i}' for i in range(5000)) + '}' + 'b' * 20_000 + ' x'
         tracemalloc.start()
         try:
-            began = time.monotonic()
+            began = cpu()
             found, cut = agentview.braces(token)
-            took = time.monotonic() - began
+            took = cpu() - began
             peak = tracemalloc.get_traced_memory()[1]
         finally:
             tracemalloc.stop()
@@ -9407,7 +9409,9 @@ class AgentViewTasks(unittest.TestCase):
     def test_the_pair_check_stops_at_the_deadline_inside_one_entry(self):   # F3
         many = '## Owns\n- ' + ' '.join(f'`src/b{i}.py`' for i in range(400)) + '\n'
         with self.slow_covers():
-            out, took = self.two('## Owns\n- `src/x.py`\n', many)
+            began = time.monotonic()   # wall clock: the sleeps are what is timed, and two() counts CPU
+            out, _ = self.two('## Owns\n- `src/x.py`\n', many)
+            took = time.monotonic() - began
         self.assertLess(took, 3)
         self.assertTrue(any('owned twice' in l and 'cut short' in l for l in out.splitlines()), out)
 
