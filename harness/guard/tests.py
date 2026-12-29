@@ -205,7 +205,7 @@ class Burst(unittest.TestCase):
 
     def test_a_refused_spawn_does_not_count_after_heavy(self):
         self.used((20, 10), (0, 50))
-        for _ in range(route.OTHER_AGENTS_AT_ONCE + 1):
+        for _ in range(route.AGENTS_AT_ONCE + 1):
             self.assertIn('40% of the 5-hour window', self.spawn(prompt='the same brief'))
         burst.typed({'prompt': '/heavy'})
         self.assertIsNone(self.spawn(prompt='the same brief'))
@@ -220,21 +220,22 @@ class Burst(unittest.TestCase):
         self.assertIsNone(self.spawn(prompt='/heavy'))
         self.assertEqual(len(burst.subagents()), 1)
 
-    def test_exactly_twenty_start_across_chats(self):
+    def test_exactly_thirty_six_start_across_chats(self):
         self.running('1 00:10 claude -p a')
-        # two under each worker, since main chats may start only OTHER_AGENTS_AT_ONCE themselves
-        self.assertEqual([self.spawn(w, parent=w) is None for w in 'aabbccddeeffgghhiijjk'], [True] * 19 + [False] * 2)
-        self.assertIn('20 subagents and background runs', self.spawn('h'))
+        # two under each worker, since a main chat may start only AGENTS_AT_ONCE itself
+        self.assertEqual([self.spawn(w, parent=w) is None for w in 'abcdefghijklmnopqrs' for _ in range(2)],
+                         [True] * 35 + [False] * 3)
+        self.assertIn('36 subagents and background runs', self.spawn('h'))
         burst.typed({'prompt': '/heavy'})
         self.assertIsNone(self.spawn('h'))
 
-    def test_at_twenty_an_orchestrator_waits_and_carries_on_and_main_asks(self):
+    def test_at_thirty_six_an_orchestrator_waits_and_carries_on_and_main_asks(self):
         self.running('1 00:10 claude -p a')
-        for w in 'aabbccddeeffgghhii':
+        for w in 'abcdefghijklmnopq' * 2:
             self.assertIsNone(self.spawn(w, parent=w, description=f'Part {w}'))
         self.assertIsNone(self.spawn('o', parent='o1', parent_type='orchestrator'))   # the last free slot
         reason = self.spawn('o', parent='o1', parent_type='orchestrator')
-        for part in ('20 subagents and background runs', 'the limit is 20', 'Part a', '1 background run',
+        for part in ('36 subagents and background runs', 'the limit is 36', 'Part a', '1 background run',
                      'one of your own running agents', 'carry on', 'do not ask the user'):
             self.assertIn(part, reason)
         self.assertNotIn('/heavy', reason)
@@ -243,7 +244,7 @@ class Burst(unittest.TestCase):
         self.assertIn('carry on', shell)   # the same for a run it starts from Bash
         self.assertNotIn('/heavy', shell)
         for main in (self.spawn('m'), self.gate('Bash', tool_input={'command': 'claude -p go'})):
-            self.assertIn('the limit is 20', main)
+            self.assertIn('the limit is 36', main)
             self.assertIn('/heavy', main)
 
     def test_an_orchestrator_is_not_told_to_wait_out_a_fast_window(self):
@@ -253,8 +254,8 @@ class Burst(unittest.TestCase):
     def test_a_broken_burst_check_leaves_the_caps_in_place(self):
         with unittest.mock.patch.object(burst, 'refusal', side_effect=ValueError), \
                 unittest.mock.patch.object(burst, 'headless', side_effect=OSError), unittest.mock.patch('sys.stderr'):
-            self.assertEqual([self.spawn() is None for _ in range(route.OTHER_AGENTS_AT_ONCE + 1)],
-                             [True] * route.OTHER_AGENTS_AT_ONCE + [False])
+            self.assertEqual([self.spawn() is None for _ in range(route.AGENTS_AT_ONCE + 1)],
+                             [True] * route.AGENTS_AT_ONCE + [False])
 
     def test_a_spawn_waits_for_a_check_already_running(self):
         """guard.py runs the check for the same call, and what it finds must stop this spawn too."""
@@ -461,14 +462,14 @@ class Burst(unittest.TestCase):
         self.assertIn("run the grep or the git commit -m '...' on its own, or write the text with the Write or Edit tool", bash)
         self.assertNotIn('Write or Edit', self.gate('Agent', tool_input={'prompt': '/heavy'}))
 
-    def test_the_twenty_first_at_once_needs_the_user(self):
-        for chat in 'abcdef':
+    def test_the_thirty_seventh_at_once_needs_the_user(self):
+        for chat in 'ab':
             burst.write(f'spawns-{chat}.json', {'spawns': [{'parent': 'main', 'type': 'x', 'prompt': str(n), 't': time.time()}
-                                                             for n in range(3)]})
+                                                             for n in range(17)]})
         self.running('1 00:10 claude -p a')
         self.assertIsNone(self.gate())
         self.running('1 00:10 claude -p a', '2 00:10 claude --model haiku -p b')
-        self.assertIn('20 subagents and background runs', self.gate())
+        self.assertIn('36 subagents and background runs', self.gate())
         self.assertIsNone(self.gate('Read'))
         burst.typed({'prompt': '/heavy'})
         self.assertIsNone(self.gate())
@@ -530,7 +531,7 @@ class Burst(unittest.TestCase):
 
 
 class BothHooks(unittest.TestCase):
-    def test_parallel_agent_calls_start_exactly_up_to_twenty(self):
+    def test_parallel_agent_calls_start_exactly_up_to_thirty_six(self):
         """guard.py and route.py as Claude Code runs them: two processes per call, all at the same moment."""
         state = tempfile.mkdtemp(dir=TMP)
         ps = os.path.join(state, 'ps')
@@ -543,14 +544,14 @@ class BothHooks(unittest.TestCase):
         def call(n, hooks=('guard.py', 'route.py')):
             hook = json.dumps(pre('Agent', f'chat{n % 10}', tool_input={'subagent_type': 'worker-haiku', 'model': 'haiku',
                                                                    'prompt': f'task {n}'},
-                                  agent_id=f'o{n % 10}', agent_type='orchestrator'))   # main chats stop at three
+                                  agent_id=f'o{n % 10}', agent_type='orchestrator'))   # a main chat stops at six
             runs = [subprocess.Popen([sys.executable, os.path.join(HERE, h)], env=env, text=True, stdin=subprocess.PIPE,
                                      stdout=subprocess.PIPE, stderr=subprocess.PIPE) for h in hooks]
             for r in runs:
                 r.stdin.write(hook)
                 r.stdin.close()
             return runs
-        calls = [call(n) for n in range(30)]
+        calls = [call(n) for n in range(45)]
         started = 0
         for runs in calls:
             out = [r.stdout.read() for r in runs]
@@ -558,7 +559,7 @@ class BothHooks(unittest.TestCase):
             for r in runs:
                 r.wait(), r.stdout.close(), r.stderr.close()
             started += not any('"deny"' in o for o in out)
-        self.assertEqual(started, 18)
+        self.assertEqual(started, 34)
 
 class Autosave(unittest.TestCase):
     def setUp(self):
@@ -998,7 +999,7 @@ class Route(unittest.TestCase):
 
     def test_a_harness_agent_starts_only_with_a_model_picked_for_the_task(self):
         for kind in self.harness_agents():
-            own_state(self)  # each allowed call counts towards burst.py's 20 across all chats
+            own_state(self)  # each allowed call counts towards burst.py's 36 across all chats
             web = kind in ('web-researcher', 'research-worker')
             for i, model in enumerate((self.OMIT, '', '  ', None, 5, ['opus'], {'model': 'opus'})):
                 args = {} if model is self.OMIT else {'model': model}
@@ -1163,7 +1164,7 @@ class Spawns(unittest.TestCase):
         return out['hookSpecificOutput']['permissionDecisionReason']
 
     def test_main_cap_and_a_finished_one_frees_a_slot(self):
-        for _ in range(route.OTHER_AGENTS_AT_ONCE):
+        for _ in range(route.AGENTS_AT_ONCE):
             self.assertFalse(self.denied(self.spawn()))
         out = self.spawn()
         self.assertTrue(self.denied(out))
@@ -1179,32 +1180,31 @@ class Spawns(unittest.TestCase):
 
     def test_a_prompt_names_the_running_count_only_near_a_limit(self):
         for _ in range(route.ORCHESTRATORS_AT_ONCE - 2):
-            self.assertIsNone(self.orchestrator(sid=self.sid + 'b'))
-        self.assertNotIn('orchestrators', self.told())
-        self.assertIsNone(self.orchestrator(sid=self.sid + 'b'))
+            self.assertIsNone(self.orchestrator())
+        self.assertNotIn('Running now', self.told())
+        self.assertIsNone(self.orchestrator())
         logs = {n: os.stat(os.path.join(route.STATE, n)).st_mtime_ns for n in os.listdir(route.STATE) if n.startswith('spawns-')}
-        line = 'Running now across all chats: 9 of 10 orchestrators and 0 of 3 other agents started by main chats.'
-        self.assertIn(line, self.told())   # it runs in another chat
-        self.assertIn(line, self.told(self.sid + 'b'))
+        line = 'Running now in this chat: 3 of 4 orchestrators and 3 of 6 agents, those orchestrators included.'
+        self.assertIn(line, self.told())
+        self.assertNotIn('Running now', self.told(self.sid + 'b'))   # another chat has its own count
         self.assertEqual(logs, {n: os.stat(os.path.join(route.STATE, n)).st_mtime_ns for n in os.listdir(route.STATE)
                                 if n.startswith('spawns-')})   # looking does not make a log look fresh
 
-    def test_a_prompt_names_the_count_near_the_limit_for_other_agents(self):
-        for _ in range(route.OTHER_AGENTS_AT_ONCE):   # orchestrators do not bring this limit closer
-            self.assertIsNone(self.orchestrator())
-        for _ in range(route.OTHER_AGENTS_AT_ONCE - 2):
+    def test_a_prompt_names_the_count_near_the_limit_for_all_its_agents(self):
+        self.assertIsNone(self.orchestrator())
+        for _ in range(route.AGENTS_AT_ONCE - 3):
             self.assertIsNone(self.spawn())
-        self.assertNotIn('other agents started', self.told())
+        self.assertNotIn('Running now', self.told())
         self.assertIsNone(self.spawn())
-        self.assertIn('3 of 10 orchestrators and 2 of 3 other agents started by main chats.', self.told())
+        self.assertIn('1 of 4 orchestrators and 5 of 6 agents, those orchestrators included.', self.told())
         with unittest.mock.patch.object(route, 'main_agents', side_effect=ValueError):
-            self.assertNotIn('other agents started', self.told())   # a failed count says nothing
+            self.assertNotIn('Running now', self.told())   # a failed count says nothing
 
     def test_one_save_gets_through_when_main_is_at_its_cap(self):
         def save(text='Save: typed entry', sid=None):
             args = {'subagent_type': 'worker-haiku', 'description': text, 'prompt': os.urandom(8).hex(), 'model': 'haiku'}
             return route.decide(pre('Agent', sid or self.sid, tool_input=args))
-        for _ in range(route.OTHER_AGENTS_AT_ONCE):
+        for _ in range(route.AGENTS_AT_ONCE):
             self.assertFalse(self.denied(self.spawn()))
         self.assertTrue(self.denied(self.spawn()))
         self.assertTrue(self.denied(save('Build the form')))  # only a save is let through
@@ -1212,8 +1212,8 @@ class Spawns(unittest.TestCase):
         out = save()
         self.assertTrue(self.denied(out))  # one at a time
         self.assertIn('save', self.reason(out).lower())
-        own_state(self)  # else the first chat's agents count towards the limits across all chats
-        other = self.sid + 'b'  # a save below the cap takes no slot from the orchestrators
+        own_state(self)  # else the first chat's agents count towards the limit across all chats
+        other = self.sid + 'b'  # a save below the cap takes no slot
         for _ in range(route.ORCHESTRATORS_AT_ONCE - 1):
             self.assertFalse(self.denied(self.spawn('orchestrator', sid=other)))
         self.assertFalse(self.denied(save(sid=other)))
@@ -1230,14 +1230,14 @@ class Spawns(unittest.TestCase):
         self.assertFalse(self.denied(self.spawn(sid=self.sid + 'b')))  # and so does another session
 
     def test_a_spawn_that_never_starts_stops_counting(self):
-        for _ in range(route.OTHER_AGENTS_AT_ONCE):
+        for _ in range(route.AGENTS_AT_ONCE):
             self.spawn()
         later = time.time() + route.START_GRACE + 1
         with unittest.mock.patch('time.time', return_value=later):
             self.assertFalse(self.denied(self.spawn()))
 
     def test_started_child_counts_until_it_stops_or_times_out(self):
-        for i in range(route.OTHER_AGENTS_AT_ONCE):
+        for i in range(route.AGENTS_AT_ONCE):
             self.spawn()
             self.event('SubagentStart', f'c{i}')
         later = time.time() + route.START_GRACE + 1
@@ -1309,7 +1309,7 @@ class Spawns(unittest.TestCase):
     def test_denied_starts_give_no_extra_workers(self):
         for parent, kind in ((None, None), ('o1', 'orchestrator'), ('w1', 'engineering-worker')):
             own_state(self)
-            cap = route.RUNNING[kind if kind == 'orchestrator' else 'other'] if kind else route.OTHER_AGENTS_AT_ONCE
+            cap = route.RUNNING[kind if kind == 'orchestrator' else 'other'] if kind else route.AGENTS_AT_ONCE
             passed = sum(not self.denied(self.spawn(prompt='one brief', parent=parent, parent_type=kind))
                          for _ in range(cap + 3))
             self.assertEqual(passed, cap)  # each counts as running until START_GRACE, started or not
@@ -1321,7 +1321,7 @@ class Spawns(unittest.TestCase):
         self.assertEqual(passed, route.ORCHESTRATOR_SPAWNS)
 
     def test_without_a_session_nothing_is_tracked(self):
-        for _ in range(route.OTHER_AGENTS_AT_ONCE + 2):
+        for _ in range(route.AGENTS_AT_ONCE + 2):
             self.assertIsNone(route.decide(dict(hook_event_name='PreToolUse', tool_name='Agent',
                                                 tool_input={'subagent_type': 'worker-haiku', 'prompt': 'p',
                                                             'model': 'haiku'})))
@@ -1329,73 +1329,70 @@ class Spawns(unittest.TestCase):
     def orchestrator(self, sid=None, prompt=None):
         return self.spawn('orchestrator', prompt=prompt, sid=sid)
 
-    def test_ten_orchestrators_at_once_across_all_chats(self):
-        cap = 10
-        for i in range(cap):
-            self.assertFalse(self.denied(self.orchestrator(sid=self.sid + 'ab'[i % 2])), i)  # split across two chats
-        for sid in (self.sid + 'a', self.sid + 'c'):
-            out = self.orchestrator(sid=sid)
-            self.assertTrue(self.denied(out), sid)
-            self.assertIn(f'{cap} orchestrators are already running across all chats', self.reason(out))
-            self.assertIn('the limit is 10', self.reason(out))
-            self.assertIn('some may run in other chats', self.reason(out))
-            self.assertIn('send it again later', self.reason(out))
-        retry = self.orchestrator(sid=self.sid + 'c', prompt='Retry: build the form')
-        self.assertTrue(self.denied(retry))  # "Retry:" lifts only the duplicate check
+    def test_four_orchestrators_at_once_per_chat(self):
+        for sid in (self.sid, self.sid + 'b'):   # the second chat is not held back by the first
+            for i in range(4):
+                self.assertIsNone(self.spawn('orchestrator', sid=sid, description=f'Build {i}'), (sid, i))
+            reason = self.reason(self.orchestrator(sid=sid))
+            for part in ('this chat already runs 4 orchestrators', 'the limit is 4 per chat', 'Build 0, Build 1, Build 2, Build 3.',
+                         'send it again'):
+                self.assertIn(part, reason)
+        self.assertTrue(self.denied(self.orchestrator(prompt='Retry: build the form')))  # it lifts only the duplicate check
+        self.event('SubagentStart', 'o1', 'orchestrator')
+        self.event('SubagentStop', 'o1', 'orchestrator')
+        self.assertIsNone(self.orchestrator())   # the freed slot
+        self.assertTrue(self.denied(self.orchestrator()))
 
-    def test_ten_orchestrators_leave_room_for_three_others_and_a_save(self):
-        for i in range(10):
-            self.assertIsNone(self.spawn('orchestrator', sid=self.sid + 'ab'[i % 2], description=f'Build {i}'), i)
-        for i in range(3):
-            self.assertIsNone(self.spawn(sid=self.sid + 'c', description=f'Look up {i}'), i)
-        for sid in (self.sid + 'a', self.sid + 'c'):
-            self.assertIn('3 other agents started by main chats', self.reason(self.spawn(sid=sid)))
-        self.assertIsNone(self.save(sid=self.sid + 'a'))   # with both limits full
-        self.assertIn('the limit is 10', self.reason(self.orchestrator(sid=self.sid + 'c')))
+    def test_four_orchestrators_leave_room_for_two_others_and_a_save(self):
+        for i in range(4):
+            self.assertIsNone(self.spawn('orchestrator', description=f'Build {i}'), i)
+        for i in range(2):
+            self.assertIsNone(self.spawn(description=f'Look up {i}'), i)
+        for out in (self.spawn(), self.spawn('Explore')):
+            for part in ('this chat already runs 6 agents', 'the limit is 6 per chat, orchestrators included', 'Build 0', 'Look up 1'):
+                self.assertIn(part, self.reason(out))
+        self.assertIn('the limit is 4 per chat', self.reason(self.orchestrator()))   # the nearer limit is named
+        self.assertIsNone(self.save())   # with both limits full
 
     def test_the_limits_the_user_set(self):
-        self.assertEqual((route.ORCHESTRATORS_AT_ONCE, route.OTHER_AGENTS_AT_ONCE, route.RUNNING, burst.AT_ONCE),
-                         (10, 3, {'orchestrator': 10, 'other': 2}, 20))
+        self.assertEqual((route.ORCHESTRATORS_AT_ONCE, route.AGENTS_AT_ONCE, route.RUNNING, burst.AT_ONCE),
+                         (4, 6, {'orchestrator': 10, 'other': 2}, 36))
 
     def save(self, sid=None):
         args = {'subagent_type': 'worker-haiku', 'description': 'Save: typed entry', 'prompt': 'save it', 'model': 'haiku'}
         return route.decide(pre('Agent', sid or self.sid, tool_input=args))
 
-    def test_three_other_agents_at_once_across_all_chats(self):
-        """Only agents a main chat started that are no orchestrator take the three. Orchestrators, workers under any
-        agent and a save take none."""
-        a, b, c = (self.sid + x for x in 'abc')
-        for i in range(6):
-            self.assertFalse(self.denied(self.spawn('orchestrator', sid=(a, b)[i % 2], description=f'Build {i}')), i)
+    def test_six_agents_of_its_own_at_once_per_chat(self):
+        """What the main chat started itself takes the six. Workers under its agents, a save and other chats take none."""
+        a, b = self.sid + 'a', self.sid + 'b'
+        self.assertIsNone(self.spawn('orchestrator', sid=a, description='Build the form'))
         self.event('SubagentStart', 'o1', 'orchestrator', sid=a)
-        for _ in range(3):
-            self.assertFalse(self.denied(self.spawn(parent='o1', parent_type='orchestrator', sid=a)))
-        self.assertFalse(self.denied(self.save(sid=b)))
-        self.assertFalse(self.denied(self.spawn(sid=a, description='Fix the typo')))
-        self.assertFalse(self.denied(self.spawn(sid=b, description='Look up the port')))
-        self.assertFalse(self.denied(self.spawn('Explore', sid=c, description='Find the file')))  # the third
-        for sid in (a, b, c, self.sid + 'd'):
-            out = self.spawn(sid=sid)
-            self.assertTrue(self.denied(out), sid)
-            for part in ('3 other agents started by main chats', 'the limit is 3', 'Fix the typo', 'Look up the port',
-                         'Find the file', 'Orchestrators are counted apart', 'some may run in other chats'):
-                self.assertIn(part, self.reason(out))
-            self.assertNotIn('Build', self.reason(out))   # no orchestrator is named as holding one of the three
-        self.assertFalse(self.denied(self.orchestrator(sid=c)))   # and the three hold no orchestrator back
-        self.assertFalse(self.denied(self.save(sid=c)))
-        self.assertFalse(self.denied(self.spawn(parent='o1', parent_type='orchestrator', sid=a)))  # no main agent
-        self.event('SubagentStart', 'x1', 'Explore', sid=c)
-        self.event('SubagentStop', 'x1', 'Explore', sid=c)
-        self.assertFalse(self.denied(self.spawn(sid=a)))
-        self.assertIn('the limit is 3', self.reason(self.spawn(sid=a)))
-
-    def test_one_chat_may_use_all_three_and_all_ten(self):
-        for i in range(3):
-            self.assertFalse(self.denied(self.spawn()), i)
-        self.assertIn('the limit is 3', self.reason(self.spawn()))
         for i in range(10):
-            self.assertFalse(self.denied(self.orchestrator()), i)
-        self.assertIn('the limit is 10', self.reason(self.orchestrator()))
+            self.assertIsNone(self.spawn(parent='o1', parent_type='orchestrator', sid=a, description=f'Step {i}'), i)
+        self.assertIsNone(self.save(sid=a))
+        self.assertIsNone(self.spawn('Explore', sid=a, description='Find the file'))
+        for i in range(4):
+            self.assertIsNone(self.spawn(sid=a, description=f'Fix {i}'), i)
+        for out in (self.spawn(sid=a), self.orchestrator(sid=a)):   # the seventh, whatever its type
+            for part in ('this chat already runs 6 agents', 'the limit is 6 per chat', 'Build the form', 'Find the file', 'Fix 3'):
+                self.assertIn(part, self.reason(out))
+            self.assertNotIn('Step', self.reason(out))   # no worker of the orchestrator is named as holding a slot
+        for i in range(6):   # the other chat has its own six
+            self.assertIsNone(self.spawn(sid=b), i)
+        self.assertIn('the limit is 6 per chat', self.reason(self.spawn(sid=b)))
+        self.event('SubagentStart', 'x1', 'Explore', sid=a)
+        self.event('SubagentStop', 'x1', 'Explore', sid=a)
+        self.assertIsNone(self.spawn(sid=a))   # the freed slot
+        self.assertTrue(self.denied(self.spawn(sid=a)))
+        self.assertTrue(self.denied(self.spawn(sid=b)))   # freed in the other chat only
+
+    def test_a_chat_already_over_a_new_limit_keeps_its_agents_and_starts_no_more(self):
+        with open(os.path.join(route.STATE, f'spawns-{self.sid}.json'), 'w') as f:
+            json.dump({'spawns': [{'parent': 'main', 'type': 'orchestrator', 'prompt': str(i), 't': time.time(), 'desc': f'Old {i}'}
+                                  for i in range(8)], 'counts': {}}, f)
+        self.assertIn('this chat already runs 8 orchestrators', self.reason(self.orchestrator()))
+        self.assertIn('this chat already runs 8 agents', self.reason(self.spawn()))
+        self.assertEqual(len(burst.subagents()), 8)
 
     def test_ten_subagents_at_once_per_orchestrator_and_the_refusal_names_them(self):
         for i in range(10):
@@ -1406,13 +1403,13 @@ class Spawns(unittest.TestCase):
         for i in range(10):   # a second orchestrator has its own ten
             self.assertFalse(self.denied(self.spawn(parent='o2', parent_type='orchestrator')), i)
         self.assertIn('the limit is 10', self.reason(self.spawn(parent='o2', parent_type='orchestrator')))
-        self.assertIn('the limit is 20', self.reason(self.spawn(parent='o3', parent_type='orchestrator')))   # all chats
+        self.assertIsNone(self.spawn(parent='o3', parent_type='orchestrator'))   # 21 across all chats
 
     def test_an_orchestrator_refusal_names_what_runs_and_stays_short(self):
-        for i in range(10):
-            self.spawn('orchestrator', sid=self.sid + 'ab'[i % 2], description=f'Task {i} ' + 'long\nwords ' * 40)
-        reason = self.reason(self.spawn('orchestrator', sid=self.sid + 'c'))
-        for part in ('10 orchestrators are already running', 'the limit is 10', 'Task 0 long words'):
+        for i in range(4):
+            self.spawn('orchestrator', description=f'Task {i} ' + 'long\nwords ' * 40)
+        reason = self.reason(self.spawn('orchestrator'))
+        for part in ('already runs 4 orchestrators', 'the limit is 4', 'Task 0 long words'):
             self.assertIn(part, reason)
         self.assertLess(len(reason), 700)
         self.assertNotIn('\n', reason)
@@ -1424,18 +1421,18 @@ class Spawns(unittest.TestCase):
 
     def test_a_finished_or_stale_orchestrator_frees_a_slot_and_a_refused_one_takes_none(self):
         for i in range(route.ORCHESTRATORS_AT_ONCE):
-            self.orchestrator(sid=self.sid + 'ab'[i % 2])
+            self.orchestrator()
         for _ in range(3):
-            self.assertTrue(self.denied(self.orchestrator(sid=self.sid + 'c')))  # refused, so not recorded
-        self.event('SubagentStart', 'o1', 'orchestrator', sid=self.sid + 'b')
-        self.event('SubagentStop', 'o1', 'orchestrator', sid=self.sid + 'b')
-        self.assertFalse(self.denied(self.orchestrator(sid=self.sid + 'c')))
-        self.assertTrue(self.denied(self.orchestrator(sid=self.sid + 'c')))
+            self.assertTrue(self.denied(self.orchestrator()))  # refused, so not recorded
+        self.event('SubagentStart', 'o1', 'orchestrator')
+        self.event('SubagentStop', 'o1', 'orchestrator')
+        self.assertFalse(self.denied(self.orchestrator()))
+        self.assertTrue(self.denied(self.orchestrator()))
         with unittest.mock.patch('time.time', return_value=time.time() + route.START_GRACE + 1):
-            self.assertFalse(self.denied(self.orchestrator(sid=self.sid + 'c')))  # none of them ever started
+            self.assertFalse(self.denied(self.orchestrator()))  # none of them ever started
 
     def test_a_broken_or_unreadable_log_of_another_chat_is_skipped(self):
-        """Like the at-once count in burst.py, an odd spawn log fails open: it counts no orchestrator."""
+        """An odd spawn log of another chat fails open: it counts nothing and breaks no limit of this chat."""
         state = own_state(self)
         for name, text in (('broken', '{"spawns": ['), ('list', '[1, 2]'), ('odd', json.dumps({'spawns': [
                 {'type': 'orchestrator'}, 'x', {'type': 'orchestrator', 't': 'soon', 'parent': 'main'}]}))):
@@ -1448,8 +1445,9 @@ class Spawns(unittest.TestCase):
         self.addCleanup(os.chmod, locked, 0o600)
         unreadable = not os.access(locked, os.R_OK)
         for i in range(route.ORCHESTRATORS_AT_ONCE):
-            self.assertFalse(self.denied(self.orchestrator(sid=self.sid + 'ab'[i % 2])), (i, unreadable))
-        self.assertTrue(self.denied(self.orchestrator(sid=self.sid + 'c')))
+            self.assertFalse(self.denied(self.orchestrator()), (i, unreadable))
+        self.assertTrue(self.denied(self.orchestrator()))
+        self.assertEqual(len(burst.subagents()), route.ORCHESTRATORS_AT_ONCE + (0 if unreadable else 4))
 
     def started(self, child, sid, kind='orchestrator', parent=None):
         """SubagentStart for `child` with its own transcript written now. Returns that transcript's path."""
@@ -1466,12 +1464,10 @@ class Spawns(unittest.TestCase):
         """Seen live: orchestrators run 75 to 175 minutes, so the cap must outlast RUN_TTL while they work."""
         logs = []
         for i in range(route.ORCHESTRATORS_AT_ONCE):
-            sid = self.sid + 'ab'[i % 2]
-            self.assertFalse(self.denied(self.orchestrator(sid=sid)))
-            logs.append(self.started(f'o{i}', sid))
-        self.assertFalse(self.denied(self.spawn('worker-sonnet', parent='o0', parent_type='orchestrator',
-                                                sid=self.sid + 'a')))
-        worker = self.started('w0', self.sid + 'a', kind='worker-sonnet')
+            self.assertFalse(self.denied(self.orchestrator()))
+            logs.append(self.started(f'o{i}', self.sid))
+        self.assertFalse(self.denied(self.spawn('worker-sonnet', parent='o0', parent_type='orchestrator')))
+        worker = self.started('w0', self.sid, kind='worker-sonnet')
         for minutes in (61, 175):
             later = time.time() + minutes * 60
             for path in logs[1:] + [worker]:  # o0 itself is quiet, waiting on its worker
@@ -1480,18 +1476,17 @@ class Spawns(unittest.TestCase):
                 if name.endswith('.json'):
                     os.utime(os.path.join(route.STATE, name), (later - 7000, later - 7000))
             with unittest.mock.patch('time.time', return_value=later):
-                out = self.orchestrator(sid=self.sid + 'c')
-                self.assertTrue(self.denied(out), minutes)
-                self.assertFalse(self.denied(self.spawn('worker-sonnet', sid=self.sid + 'a')))  # a write in chat a
-                self.assertTrue(self.denied(self.orchestrator(sid=self.sid + 'c')), minutes)  # kept past KEEP
+                self.assertTrue(self.denied(self.orchestrator()), minutes)
+                self.assertFalse(self.denied(self.spawn('worker-sonnet')))  # a write of the log
+                self.assertTrue(self.denied(self.orchestrator()), minutes)  # kept past KEEP
         later = time.time() + 175 * 60 + route.RUN_TTL  # all quiet for RUN_TTL: dead, so the slots free
         with unittest.mock.patch('time.time', return_value=later):
-            self.assertFalse(self.denied(self.orchestrator(sid=self.sid + 'c')))
+            self.assertFalse(self.denied(self.orchestrator()))
 
     def test_a_worker_that_writes_for_over_an_hour_keeps_its_place_in_every_limit(self):
-        """The limit per parent and the limit of 20 across all chats, as the two limits on main agents already do."""
+        """The limit per parent and the limit of 36 across all chats, as the two limits per chat already do."""
         logs = []
-        for head, workers in (('o0', 10), ('o1', 3), ('o2', 3)):   # with their heads 19 agents
+        for head, workers in (('o0', 10), ('o1', 10), ('o2', 10), ('o3', 1)):   # with their heads 35 agents
             self.assertIsNone(self.orchestrator(sid=self.sid + head))
             logs.append(self.started(head, self.sid + head))
             for i in range(workers):
@@ -1503,23 +1498,23 @@ class Spawns(unittest.TestCase):
         for name in os.listdir(route.STATE):   # no spawn event for a long time
             os.utime(os.path.join(route.STATE, name), (later - 3900, later - 3900))
         with unittest.mock.patch('time.time', return_value=later):
-            self.assertEqual(len(burst.subagents()), 19)
+            self.assertEqual(len(burst.subagents()), 35)
             out = self.spawn(parent='o0', parent_type='orchestrator', sid=self.sid + 'o0')
             self.assertIn('10 subagents running and the limit is 10', self.reason(out))
-            self.assertIsNone(self.spawn(parent='o2', parent_type='orchestrator', sid=self.sid + 'o2'))   # the twentieth
-            out = self.spawn(parent='o2', parent_type='orchestrator', sid=self.sid + 'o2')
-            self.assertIn('the limit is 20', self.reason(out))
+            self.assertIsNone(self.spawn(parent='o3', parent_type='orchestrator', sid=self.sid + 'o3'))   # number 36
+            out = self.spawn(parent='o3', parent_type='orchestrator', sid=self.sid + 'o3')
+            self.assertIn('the limit is 36', self.reason(out))
         with unittest.mock.patch('time.time', return_value=later + route.RUN_TTL + 1):   # all quiet for over an hour
             self.assertEqual(burst.subagents(), [])
             self.assertIsNone(self.spawn(parent='o0', parent_type='orchestrator', sid=self.sid + 'o0'))
 
     def test_a_started_orchestrator_with_no_transcript_still_ages_out(self):
         for i in range(route.ORCHESTRATORS_AT_ONCE):
-            self.orchestrator(sid=self.sid + 'a')
-            self.event('SubagentStart', f'o{i}', 'orchestrator', sid=self.sid + 'a')  # no transcript_path
-        self.assertTrue(self.denied(self.orchestrator(sid=self.sid + 'c')))
+            self.orchestrator()
+            self.event('SubagentStart', f'o{i}', 'orchestrator')  # no transcript_path
+        self.assertTrue(self.denied(self.orchestrator()))
         with unittest.mock.patch('time.time', return_value=time.time() + route.RUN_TTL + 1):
-            self.assertFalse(self.denied(self.orchestrator(sid=self.sid + 'c')))
+            self.assertFalse(self.denied(self.orchestrator()))
 
     STOPPED = {'type': 'user', 'message': {'role': 'user', 'content': [
         {'type': 'text', 'text': '[Request interrupted by user for tool use]'}]}}   # the last row TaskStop leaves
@@ -1553,17 +1548,51 @@ class Spawns(unittest.TestCase):
         return path
 
     def test_a_stopped_head_frees_its_slot_and_everything_under_it(self):
-        path = self.head_with_workers(self.sid + 'a')
+        path = self.head_with_workers()
         for _ in range(route.ORCHESTRATORS_AT_ONCE - 1):
-            self.assertIsNone(self.orchestrator(sid=self.sid + 'b'))
-        self.assertEqual(len(burst.subagents()), 13)
+            self.assertIsNone(self.orchestrator())
+        self.assertEqual(len(burst.subagents()), 7)
         self.assertEqual(len(burst.subagents(route.KEEP)), 3)   # the started ones
-        self.assertTrue(self.denied(self.orchestrator(sid=self.sid + 'c')))
+        self.assertTrue(self.denied(self.orchestrator()))
         self.says(path, self.STOPPED)
-        self.assertEqual(len(burst.subagents()), 9)
+        self.assertEqual(len(burst.subagents()), 3)
         self.assertEqual(burst.subagents(route.KEEP), [])
-        self.assertFalse(self.denied(self.orchestrator(sid=self.sid + 'c')))
-        self.assertTrue(self.denied(self.orchestrator(sid=self.sid + 'a')))   # one slot, in its own chat too
+        self.assertFalse(self.denied(self.orchestrator()))
+        self.assertTrue(self.denied(self.orchestrator()))   # one slot
+
+    @staticmethod
+    def api_error(kind):
+        """The last row of an agent that an API error ended, as Claude Code writes it."""
+        return {'type': 'assistant', 'isApiErrorMessage': True, 'error': kind, 'message': {
+            'role': 'assistant', 'model': '<synthetic>', 'content': [{'type': 'text', 'text': "You've hit your 5-hour limit"}]}}
+
+    def test_an_agent_that_ended_on_a_usage_limit_frees_its_slot_until_it_is_resumed(self):
+        """Seen live: no SubagentStop arrives for it, and it held a slot for an hour."""
+        path = self.head_with_workers()
+        for _ in range(route.ORCHESTRATORS_AT_ONCE - 1):
+            self.assertIsNone(self.orchestrator())
+        self.says(path, self.api_error('server_error'))   # an agent may carry on after this one by itself
+        self.assertEqual(len(burst.subagents()), 7)
+        self.assertTrue(self.denied(self.orchestrator()))
+        self.says(path, self.api_error('rate_limit'))
+        self.assertEqual(len(burst.subagents()), 3)   # its workers went with it
+        self.assertFalse(route.interrupted({'child': 'o0', 'log': path}))   # the edit lock still sees no stop
+        self.assertIsNone(self.orchestrator())
+        self.assertTrue(self.denied(self.orchestrator()))
+        time.sleep(.05)   # so that the resume is later than the end on a coarse file clock too
+        self.started('o0', self.sid)
+        self.assertIn('o0', [s.get('child') for s in burst.subagents()])
+        self.says(path, self.WOKEN)
+        self.assertIn('already runs 5 orchestrators', self.reason(self.orchestrator()))   # it stays, over the limit
+
+    def test_a_worker_that_ended_on_a_usage_limit_frees_its_parents_slot(self):
+        brief = 'Fix the failing test in src/app.py.'
+        for prompt in (brief, 'Another part.'):
+            self.assertIsNone(self.spawn(prompt=prompt, parent='w1', parent_type='engineering-worker'))
+        path = self.started('c0', self.sid, 'worker-sonnet')
+        self.assertTrue(self.denied(self.spawn(parent='w1', parent_type='engineering-worker')))
+        self.says(path, self.api_error('rate_limit'))
+        self.assertIsNone(self.spawn(prompt=brief, parent='w1', parent_type='engineering-worker'))
 
     def test_a_child_that_works_on_after_its_heads_stop_still_counts(self):
         path = self.head_with_workers()
@@ -1590,7 +1619,7 @@ class Spawns(unittest.TestCase):
         self.assertEqual([s['child'] for s in burst.subagents()], ['y0'])   # started after the stop
 
     def test_any_stopped_main_agent_frees_its_slot(self):
-        for _ in range(route.OTHER_AGENTS_AT_ONCE):
+        for _ in range(route.AGENTS_AT_ONCE):
             self.assertIsNone(self.spawn())
         path = self.started('c0', self.sid, 'worker-sonnet')
         self.assertTrue(self.denied(self.spawn()))
@@ -1713,22 +1742,23 @@ class Spawns(unittest.TestCase):
         for odd in ({'child': ['c1']}, {'child': {'id': 'c1'}}, {'parent': ['main']}, {'t': 'soon'}, {'t': None}):
             own_state(self)
             other = self.sid + 'b'
-            for _ in range(route.OTHER_AGENTS_AT_ONCE):
+            for _ in range(route.AGENTS_AT_ONCE):
                 self.assertIsNone(self.spawn(sid=other))
             self.started('c0', other, 'worker-sonnet')
             log = self.record(other)
             log['spawns'].insert(0, dict({'parent': 'main', 'type': 'worker-sonnet', 't': time.time()}, **odd))
             with open(os.path.join(route.STATE, f'spawns-{other}.json'), 'w') as f:
                 json.dump(log, f)
-            self.assertEqual(len(burst.subagents()), route.OTHER_AGENTS_AT_ONCE, odd)
-            self.assertTrue(self.denied(self.spawn()), odd)
+            self.assertEqual(len(burst.subagents()), route.AGENTS_AT_ONCE, odd)
+            with unittest.mock.patch.object(burst, 'AT_ONCE', route.AGENTS_AT_ONCE):
+                self.assertTrue(self.denied(self.spawn()), odd)
 
     def test_a_chat_whose_own_log_is_no_object_is_still_limited(self):
         for text in ('[1, 2]', '{"spawns": 5}', '{"spawns": []}'):
             own_state(self)
             with open(os.path.join(route.STATE, f'spawns-{self.sid}.json'), 'w') as f:
                 f.write(text)
-            for _ in range(route.OTHER_AGENTS_AT_ONCE):
+            for _ in range(route.AGENTS_AT_ONCE):
                 self.assertIsNone(self.spawn())
             self.assertTrue(self.denied(self.spawn()), text)
 
@@ -2314,9 +2344,14 @@ class HandBack(unittest.TestCase):
 
     def test_the_rules_give_the_limits_the_hook_holds(self):
         main = self.text('harness/rules/main.md')
-        self.assertIn(f'at most {route.ORCHESTRATORS_AT_ONCE} orchestrators and {route.OTHER_AGENTS_AT_ONCE} other agents '
-                      'started by main chats at once', main)
-        self.assertNotIn('orchestrators at 4', main)
+        self.assertIn(f'each main chat at most {route.ORCHESTRATORS_AT_ONCE} orchestrators and {route.AGENTS_AT_ONCE} agents of '
+                      f'its own at once, those orchestrators included, and {burst.AT_ONCE} agents and test runs at once across '
+                      'all chats', main)
+        for name, text in (('harness/rules/main.md', 'more than {} subagents and test runs at once'),
+                           ('skills/heavy/SKILL.md', 'more than {} subagents and test runs at once'),
+                           ('harness/rules/shared.md', 'more than {} agents at once'),
+                           ('agents/orchestrator.md', 'the list, {} agents at once')):
+            self.assertIn(text.format(burst.AT_ONCE), self.text(name), name)
         self.assertIn(f'at most {route.RUNNING["orchestrator"]} subagents running at once', self.text('agents/orchestrator.md'))
         self.assertIn(f'at most {route.ORCHESTRATOR_SPAWNS} spawns', self.text('agents/orchestrator.md'))
         self.assertIn(f'at most {route.RUNNING["other"]} subagents at once (an orchestrator {route.RUNNING["orchestrator"]})',
@@ -2423,10 +2458,10 @@ class Queue(QueueCase):
         self.cq('tick')
         self.assertEqual((self.status('held'), self.calls()), ('waiting', []))
 
-    def test_twenty_already_going_hold_queued_jobs(self):
+    def test_thirty_six_already_going_hold_queued_jobs(self):
         state = self.env['CLAUDE_GUARD_STATE']
         with open(os.path.join(state, 'spawns-a.json'), 'w') as f:
-            json.dump({'spawns': [{'parent': 'main', 'type': 'x', 'prompt': str(n), 't': time.time()} for n in range(20)]}, f)
+            json.dump({'spawns': [{'parent': 'main', 'type': 'x', 'prompt': str(n), 't': time.time()} for n in range(36)]}, f)
         self.cq('add', 'held', '--then', 'x', '--cwd', TMP)
         self.cq('tick')
         self.assertEqual((self.status('held'), self.calls()), ('waiting', []))
@@ -8833,7 +8868,7 @@ class AgentView(unittest.TestCase):
             start = cpu()
             out = self.view()
             took = cpu() - start
-        self.assertIn('8/20', out)
+        self.assertIn('8/36', out)
         self.assertEqual(len([l for l in out.splitlines() if 'Task ' in l]), 7)
         self.assertIn('headless', out)
         self.assertLess(took, 1)
@@ -8845,7 +8880,7 @@ class AgentView(unittest.TestCase):
 
     def test_r1_nothing_running_says_so(self):
         out = self.view()
-        self.assertIn('0/20', out)
+        self.assertIn('0/36', out)
         self.assertIn('No agents running', out)
 
     # R2
@@ -8899,7 +8934,7 @@ class AgentView(unittest.TestCase):
         self.log('s1aaaaaa', 'w1', age=route.START_GRACE + 60, child=False)
         self.log('s1aaaaaa', 'w2', age=route.START_GRACE - 60, child=False)
         out = self.view()
-        self.assertIn('Slots 1/20', out.splitlines()[0])
+        self.assertIn('Slots 1/36', out.splitlines()[0])
         self.assertEqual(len(self.warnings(out)), 1)   # the long wait is still reported
 
     # R4
@@ -9058,7 +9093,7 @@ class AgentView(unittest.TestCase):
             out = self.prompt('/agentview')
         self.assertEqual(out['decision'], 'block')   # the prompt never reaches the model
         self.assertIn('Fix the lock', out['reason'])
-        self.assertIn('Slots 1/20', out['reason'].splitlines()[0])
+        self.assertIn('Slots 1/36', out['reason'].splitlines()[0])
         for other in ('/agentviewer', 'go on', 'what does /agentview do'):
             self.assertNotEqual((self.prompt(other) or {}).get('decision'), 'block', other)
 
@@ -10414,7 +10449,7 @@ class UsageHold(unittest.TestCase):
                      {'since': self.now, 'reason': 'usage', 'until': True}, {'since': self.now, 'reason': 'usage', 'until': self.now - 9},
                      {'since': self.now, 'reason': 'usage', 'until': self.now + 3 * 86400}, {'since': self.now, 'reason': 'other'},
                      {'since': self.now, 'reason': None}, {'since': self.now, 'reason': 5}):
-            self.state = own_state(self)   # each flag alone, since main chats may start only 3 agents at once
+            self.state = own_state(self)   # each flag alone, since a main chat may start only 6 agents at once
             self.write_flag(flag)
             self.assertIsNone(pause.since(), flag)
             pause.hold(self.sub(), sleep=self.never)

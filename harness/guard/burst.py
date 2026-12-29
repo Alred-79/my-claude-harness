@@ -20,7 +20,7 @@ import usage
 
 BURST, BURST_FABLE = 30, 40   # percentage points of the 5-hour window
 SPAN = 1800                   # seconds
-AT_ONCE = 20
+AT_ONCE = 36
 LONG = 5400                   # seconds
 WINDOW = 5 * 3600
 CHECK_EVERY = 30              # seconds between checks made from hooks
@@ -183,8 +183,8 @@ def same(a, b):
 
 def subagents(within=None):
     """Running subagents of every chat, from the router's spawn logs (route.active). With `within` seconds, every started one not yet
-    stopped and no older than that, which may be past the age at which it still counts as running. An interrupted one and
-    what stopped with it (route.live) count in neither. A log that makes no sense counts none, and the others still count."""
+    stopped and no older than that, which may be past the age at which it still counts as running. One that was interrupted
+    or ended on a usage limit, and what stopped with it (route.live), count in neither. A log that makes no sense counts none, and the others still count."""
     import route
     now, found = time.time(), []
     for path in glob.glob(state_file('spawns-*.json')):

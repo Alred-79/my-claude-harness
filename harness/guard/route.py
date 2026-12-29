@@ -11,14 +11,14 @@
    verdict on a changed one and the agent does not start.
 4. Agent calls are capped: subagents running at once per parent (RUNNING), spawns per orchestrator task
    (ORCHESTRATOR_SPAWNS), no orchestrator inside an orchestrator, and no second copy of a brief whose agent is running.
-   At most ORCHESTRATORS_AT_ONCE `orchestrator` subagents, and OTHER_AGENTS_AT_ONCE other agents that main chats started
-   themselves, run at once across all chats, "Retry:" included. The two are counted apart: neither takes the other's
-   slots. A save takes no slot. A started one keeps its slot past RUN_TTL while its transcript or a child's
-   still changes within RUN_TTL. An interrupted one (TaskStop) and what stopped with it stop counting at once: no hook
-   fires for that, so the end of its transcript is read. A child that works on after that stop still counts (live()).
+   One main chat runs at most ORCHESTRATORS_AT_ONCE `orchestrator` subagents at once and at most AGENTS_AT_ONCE agents that
+   it started itself, those orchestrators included, "Retry:" included. Each chat is counted alone, and what its agents
+   start counts toward neither. A save takes no slot. A started one keeps its slot past RUN_TTL while its transcript or a child's
+   still changes within RUN_TTL. One that was interrupted (TaskStop) or ended on a usage limit, and what stopped with
+   it, stop counting at once: no hook fires for that, so the end of its transcript is read. A child that works on after that stop still counts (live()).
    Only the main chat starts an orchestrator. One near its limit ends on a block that opens `HANDOFF: <plan path>`, and
    the main chat starts the next one from it, so a chain is one running agent and one slot.
-   burst.py's limits across all chats are applied here too, so that only a call that may start is recorded.
+   burst.py's limit across all chats (AT_ONCE) and its burst check are applied here too, so that only a call that may start is recorded.
 5. The main conversation discusses and commissions: it may use only MAIN_TOOLS, plus reading a skill's files
    and reading and writing plan-mode plans. Any other tool is refused with the worker to send it to. At the usage guard's soft limit,
    where no subagent may start, the limit is lifted so main can write its handoff note and queue the rest. CLAUDE_MAIN_TOOLS=all lifts this (rule 2 still applies); queue runs (CLAUDE_UNATTENDED) are exempt.
@@ -53,11 +53,11 @@ again, but it keeps its slot until START_GRACE, so denials gain no extra agents.
 SubagentStop never arrives stops counting after RUN_TTL. Nesting depth is left to Claude Code: three layers
 below the main conversation by default (CLAUDE_CODE_MAX_SUBAGENT_SPAWN_DEPTH changes it).
 """
-import itertools, json, os, re, sys, time, types
+import itertools, json, os, re, sys, time
 
-RUNNING = {'orchestrator': 10, 'other': 2}  # subagents running at once per parent; a main chat has no limit of its own
-ORCHESTRATORS_AT_ONCE = 10  # orchestrators running at once across all chats
-OTHER_AGENTS_AT_ONCE = 3  # agents started by main chats, other than orchestrators and saves, at once across all chats
+RUNNING = {'orchestrator': 10, 'other': 2}  # subagents running at once per parent; a main chat's limits are the next two
+ORCHESTRATORS_AT_ONCE = 4  # orchestrators one main chat runs at once
+AGENTS_AT_ONCE = 6  # agents one main chat started itself, orchestrators included and saves not, at once
 ORCHESTRATOR_SPAWNS = 15  # spawns per orchestrator task: helpers, builders, up to 4 review rounds and their fixes
 DUPLICATE_WINDOW = 600  # seconds a running identical spawn counts as a duplicate (bounds a missed SubagentStop)
 START_GRACE = 300  # seconds an allowed spawn counts as running before its SubagentStart arrives
@@ -214,9 +214,11 @@ def running(s, now):
     return not s.get('stopped') and now - s['t'] < (RUN_TTL if s.get('child') else START_GRACE)
 
 
-def interrupted(s):
+def interrupted(s, limits=False):
     """Whether a started agent was stopped (TaskStop, Esc), for which no SubagentStop arrives: the last user or assistant
-    row of its transcript is the interrupt marker, written after its last resume. When that cannot be told, it was not."""
+    row of its transcript is the interrupt marker, written after its last resume. When that cannot be told, it was not.
+    With `limits`, one that ended on a usage limit counts too, as no SubagentStop arrives for that either. Another API
+    error does not, since an agent may carry on after one by itself."""
     log = s.get('log')
     if not (s.get('child') and isinstance(log, str) and log):
         return False
@@ -233,6 +235,8 @@ def interrupted(s):
                 continue
             row = json.loads(line)
             if row.get('type') in ('user', 'assistant'):
+                if limits and row.get('isApiErrorMessage') is True and row.get('error') == 'rate_limit':
+                    return True
                 content = row['message']['content']
                 return (row['type'] == 'user' and isinstance(content, list) and bool(content)
                         and all(c.get('type') == 'text' for c in content) and content[0]['text'].startswith(INTERRUPTED))
@@ -256,11 +260,11 @@ def written(s):
 
 
 def live(spawns):
-    """The spawn records without the interrupted agents and what stopped with them, spawns still waiting to start too. An
-    agent under a stopped one works on, and counts with all under it, when its transcript changed or it was started after
+    """The spawn records without the agents that were interrupted or ended on a usage limit and what stopped with them,
+    spawns still waiting to start too. An agent under a stopped one works on, and counts with all under it, when its transcript changed or it was started after
     that stop. One that works on but writes nothing, as in a long command, is missed until its next row."""
     spawns = sound(spawns)
-    gone = {s['child']: written(s) for s in spawns if interrupted(s)}   # each stopped agent and when it stopped
+    gone = {s['child']: written(s) for s in spawns if interrupted(s, limits=True)}   # each stopped agent and when it stopped
 
     def ended(s):
         stop = gone.get(s.get('parent'))
@@ -312,11 +316,10 @@ def agent_type(name):
     return str(name or '').strip().lower()
 
 
-ORCHESTRATORS_FULL = ('Not started: {n} orchestrators are already running across all chats and the limit is {cap}. Running: '
-                      '{what}. They count together, and some may run in other chats. Tell the user and send it again later.')
-OTHER_AGENTS_FULL = ('Not started: {n} other agents started by main chats are already running and the limit is {cap}. Running: '
-                     '{what}. Orchestrators are counted apart. These count together, and some may run in other chats. Wait '
-                     'until one of yours finishes, then send it again. If none is yours, tell the user and send it again later.')
+ORCHESTRATORS_FULL = ('Not started: this chat already runs {n} orchestrators and the limit is {cap} per chat. Running: {what}. '
+                      'Wait until one finishes, then send it again.')
+AGENTS_FULL = ('Not started: this chat already runs {n} agents that it started itself and the limit is {cap} per chat, '
+               'orchestrators included. Running: {what}. Wait until one finishes, then send it again.')
 IDLE_LOG = 86400  # seconds after which another chat's unwritten spawn log is skipped unread
 NAMED, NAME_LENGTH = 6, 40  # a refusal names at most this many running agents, each cut to this many characters
 
@@ -336,44 +339,23 @@ def is_main_agent(s, now, spawns=()):
             and isinstance(s.get('t'), (int, float)) and active(s, spawns, now))
 
 
-def main_agents(log, now):
-    """The running agents that main chats started, in this chat's log and in every other chat's. Called under
-    start_spawn's lock for all chats. Another chat's log that cannot be read or parsed counts none (fails open, like
-    SpawnLog's own read), and one not written within IDLE_LOG is skipped unread. A long orchestrator can run past RUN_TTL
-    with no spawn event, so the log's age alone does not end it."""
-    found = [s for s in live(log.data['spawns']) if is_main_agent(s, now, log.data['spawns'])]
-    try:
-        files = os.listdir(STATE)
-    except OSError:
-        return found
-    for name in files:
-        path = os.path.join(STATE, name)
-        if not (name.startswith('spawns-') and name.endswith('.json')) or path == log.path:
-            continue
-        try:
-            if now - os.path.getmtime(path) >= IDLE_LOG:
-                continue
-            with open(path) as f:
-                spawns = json.load(f).get('spawns')
-            if isinstance(spawns, list):
-                spawns = sound(spawns)
-                found += [s for s in live(spawns) if is_main_agent(s, now, spawns)]
-        except Exception:
-            continue
-    return found
+def main_agents(spawns, now):
+    """The running agents that a main chat started itself, from the spawn records of its own log."""
+    spawns = sound(spawns)
+    return [s for s in live(spawns) if is_main_agent(s, now, spawns)]
 
 
-def running_count():
-    """One line with the running count when a limit across all chats is close, else None. It only reads the logs: SpawnLog
-    would write this chat's again and make it look fresh. Fails open."""
+def running_count(hook):
+    """One line with this chat's running count when one of its limits is close, else None. It only reads the log: SpawnLog
+    would write it again and make it look fresh. Fails open."""
     try:
-        going = main_agents(types.SimpleNamespace(path='', data={'spawns': []}), time.time())
+        with open(SpawnLog(hook.get('session_id')).path) as f:
+            going = main_agents(json.load(f)['spawns'], time.time())
         heads = sum(s.get('type') == 'orchestrator' for s in going)
-        others = len(going) - heads
-        if heads < ORCHESTRATORS_AT_ONCE - 1 and others < OTHER_AGENTS_AT_ONCE - 1:
+        if heads < ORCHESTRATORS_AT_ONCE - 1 and len(going) < AGENTS_AT_ONCE - 1:
             return None
-        return (f'Running now across all chats: {heads} of {ORCHESTRATORS_AT_ONCE} orchestrators and {others} of '
-                f'{OTHER_AGENTS_AT_ONCE} other agents started by main chats.')
+        return (f'Running now in this chat: {heads} of {ORCHESTRATORS_AT_ONCE} orchestrators and {len(going)} of '
+                f'{AGENTS_AT_ONCE} agents, those orchestrators included.')
     except Exception:
         return None
 
@@ -404,7 +386,8 @@ def check_spawn(hook, kind, prompt, description='', full=None):
     with SpawnLog(session) as log:
         # An agent's own children count against its own limit whatever became of the agents above it.
         spawns = sound(log.data['spawns'])
-        mine = [s for s in spawns if s.get('parent') == parent and active(s, spawns, now) and not interrupted(s)]
+        mine = [s for s in spawns if s.get('parent') == parent and active(s, spawns, now)
+                and not interrupted(s, limits=True)]
         if tier == 'orchestrator':
             left = ORCHESTRATOR_SPAWNS - log.data['counts'].get(parent, 0)
             if left <= 0:
@@ -424,11 +407,12 @@ def check_spawn(hook, kind, prompt, description='', full=None):
             return (f'You already have {len(mine)} subagents running and the limit is {RUNNING[tier]}. Running: {names(mine)}. '
                     'Wait until one reports back, then spawn this one, or add it to the brief of a later worker.')
         if tier == 'main' and not save:
-            head = kind == 'orchestrator'   # orchestrators and other agents are counted apart
-            going = [s for s in main_agents(log, now) if (s.get('type') == 'orchestrator') == head]
-            cap, said = (ORCHESTRATORS_AT_ONCE, ORCHESTRATORS_FULL) if head else (OTHER_AGENTS_AT_ONCE, OTHER_AGENTS_FULL)
-            if len(going) >= cap:
-                return said.format(n=len(going), cap=cap, what=names(going))
+            going = main_agents(spawns, now)
+            heads = [s for s in going if s.get('type') == 'orchestrator']
+            if kind == 'orchestrator' and len(heads) >= ORCHESTRATORS_AT_ONCE:
+                return ORCHESTRATORS_FULL.format(n=len(heads), cap=ORCHESTRATORS_AT_ONCE, what=names(heads))
+            if len(going) >= AGENTS_AT_ONCE:
+                return AGENTS_FULL.format(n=len(going), cap=AGENTS_AT_ONCE, what=names(going))
         if full:
             return full
         log.data['spawns'].append({'parent': parent, 'type': kind, 'prompt': text, 't': now, 'save': save,
@@ -438,7 +422,7 @@ def check_spawn(hook, kind, prompt, description='', full=None):
 
 
 def start_spawn(hook, kind, args):
-    """check_spawn with the limits across all chats, under one lock for all chats: calls made at the same moment then
+    """check_spawn with the limit across all chats, under one lock for all chats: calls made at the same moment then
     count each other, and a refused one is not recorded."""
     runs = []
     try:
@@ -1683,7 +1667,7 @@ def decide(hook):
         elif not guard.is_report(prompt) and os.path.exists(quick_mark(hook)):  # a worker's report is not a new prompt
             os.remove(quick_mark(hook))
         out = guard.prompted(hook)
-        for line in (hands('main_line', hook), rules_changed(hook), running_count()):
+        for line in (hands('main_line', hook), rules_changed(hook), running_count(hook)):
             out = guard.add_context(out, 'UserPromptSubmit', line)
         if quick and pid and not re.match(r'/quick(?!\S)', prompt):   # a leading /quick loads the skill, which says this itself
             out = guard.add_context(out, 'UserPromptSubmit', QUICK_NOTE)
