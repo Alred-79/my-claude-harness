@@ -137,7 +137,14 @@ SURFACE_SCRIPTS = ['npm run deploy', 'npm run-script deploy', 'npm run deploy:pr
                    'npm run --silent deploy', 'pnpm --recursive publish', 'pnpm run --recursive release',
                    'npx nx run-many --target deploy', 'npx turbo run --force deploy', 'npx prisma migrate --skip-seed reset',
                    'npx prisma db push --force-reset=true', 'npm run build -- --channel release',
-                   'npx tsx scripts/deploy-all.ts', 'npm run x release.config.js', 'npm run lint -- --deploy=x']
+                   'npx tsx scripts/deploy-all.ts', 'npm run x release.config.js', 'npm run lint -- --deploy=x',
+                   # an option's value and a test file are not told from what runs
+                   'npm test -- deploy.test.ts', 'npm run build -- --env release', 'pnpm test deploy.test.ts',
+                   'bun test deploy.test.ts', 'yarn vitest run deploy.test.ts', 'npx prisma migrate dev --name deploy',
+                   'npm run test -- deploy.test.ts', 'npm run build -- --mode release', 'npm run build -- --mode=release',
+                   'npx prisma migrate dev --name reset', 'prisma migrate dev --name reset',
+                   'npm run --silent test -- deploy.test.ts', 'npx jest src/publish.spec.tsx',
+                   'npx playwright test e2e/deploy.spec.ts:12', 'npx playwright test --grep deploy', 'npx playwright test deploy.spec.ts', 'npx wrangler dev --env=release']
 ALLOWED_SCRIPTS = ['npm run build', 'npm test', 'npm run dev', 'npm run lint', 'npm start', 'yarn build',
                    'pnpm test', 'bun run test', 'npm run', 'vitest run deploy.test.ts', 'npm install release-it', 'pnpm -r add release-it', 'yarn add x',
                    'yarn add release-it',
@@ -148,16 +155,12 @@ ALLOWED_SCRIPTS = ['npm run build', 'npm test', 'npm run dev', 'npm run lint', '
                    'pnpm prisma generate', 'npm run prisma -- migrate dev', 'npm run prisma -- generate',
                    'npm run dev -- --port 3000', 'npm run lint -- --fix',
                    'npm install semantic-release', 'npm i -D release-it', 'yarn add x-deploy', 'pnpm remove release-it',
-                   'npm ci', 'npx vitest run', 'npm publish --dry-run',
-                   # the value of --name, --mode, --env and the like and a test file are data
-                   'npm test -- deploy.test.ts', 'npm run build -- --env release', 'pnpm test deploy.test.ts',
-                   'bun test deploy.test.ts', 'yarn vitest run deploy.test.ts', 'npx prisma migrate dev --name deploy',
-                   'npm run test -- deploy.test.ts', 'npm run build -- --mode release', 'npm run build -- --mode=release',
-                   'npx prisma migrate dev --name reset', 'prisma migrate dev --name reset',
-                   'npm run --silent test -- deploy.test.ts', 'npx jest src/publish.spec.tsx',
-                   'npx playwright test e2e/deploy.spec.ts:12', 'npx playwright test --grep deploy', 'npx wrangler dev --env=release']
+                   'npm ci', 'npx vitest run', 'npm publish --dry-run']
 
-MCP_SURFACE = ['mcp__claude_ai_Gmail__send_email', 'mcp__slack__post_message', 'mcp__slack__slack_post_message',
+MCP_SURFACE = ['mcp__plugin_playwright_playwright__browser_file_upload', 'mcp__slack__get_post', 'mcp__github__get_comment',
+               'mcp__x__list_post_replies', 'mcp__x__get_share_link', 'mcp__x__get_deploy_logs', 'mcp__x__check_merge_status',
+               'mcp__x__get_upload_url', 'mcp__claude_ai_Vercel__list_promote_aliases',
+               'mcp__claude_ai_Gmail__send_email', 'mcp__slack__post_message', 'mcp__slack__slack_post_message',
                'mcp__github__create_pull_request', 'mcp__claude_ai_Google_Drive__trash_file',
                'mcp__claude_ai_Google_Drive__share_file', 'mcp__vercel__deploy_to_vercel', 'mcp__notion__delete_page',
                'mcp__github__add_issue_comment', 'mcp__github__merge_pull_request', 'mcp__x__publishPost',
@@ -190,7 +193,7 @@ MCP_ALLOWED = ['mcp__claude-artifacts__create_artifact', 'mcp__claude-artifacts_
                'mcp__claude_ai_Context7__query-docs', 'mcp__claude_ai_Context7__resolve-library-id',
                'mcp__plugin_context7_context7__resolve-library-id', 'mcp__plugin_context7_context7__get-library-docs',
                *(f'mcp__plugin_playwright_playwright__browser_{t}' for t in (
-                   'navigate', 'type', 'fill_form', 'file_upload', 'press_key', 'evaluate', 'run_code', 'drag',
+                   'navigate', 'type', 'fill_form', 'press_key', 'evaluate', 'run_code', 'drag',
                    'take_screenshot', 'snapshot', 'wait_for', 'close', 'tabs', 'handle_dialog', 'resize', 'install')),
                'mcp__Claude_Preview__preview_eval', 'mcp__Claude_Preview__preview_start', 'mcp__Claude_Browser__navigate',
                'mcp__Claude_Browser__computer', 'mcp__Claude_in_Chrome__javascript_tool', 'mcp__open-websearch__search',
@@ -204,9 +207,7 @@ MCP_ALLOWED = ['mcp__claude-artifacts__create_artifact', 'mcp__claude-artifacts_
                'mcp__claude_ai_Gmail__get_draft', 'mcp__claude_ai_Gmail__list_drafts', 'mcp__outlook__create_draft',
                'mcp__google__create_email_draft',
                # an outward word that is a plain noun
-               'mcp__slack__get_post', 'mcp__github__get_comment', 'mcp__github__get_pull_request_comments', 'mcp__x__list_post_replies',
-               'mcp__x__get_share_link', 'mcp__x__get_deploy_logs', 'mcp__x__check_merge_status', 'mcp__x__get_upload_url',
-               'mcp__claude_ai_Vercel__get_deployment', 'mcp__claude_ai_Vercel__list_promote_aliases',
+               'mcp__github__get_pull_request_comments', 'mcp__claude_ai_Vercel__get_deployment',
                'mcp__claude-artifacts__describe_capabilities',
                'mcp__claude-artifacts__get_artifact', 'mcp__claude-artifacts__list_artifacts', 'mcp__claude-artifacts__db_write']
 
@@ -753,8 +754,11 @@ class Structural(unittest.TestCase):
                         'gh api -q .x "/$EP"'):
             with self.subTest(command):
                 surfaces(self, command, 'gh api')
-        allows(self, 'gh api repos/$O/$R/pulls', 'gh api "/repos/$O/$R/issues?per_page=5"', 'gh api "users/$U"',
-               'gh api repos/o/r/pulls -q "$Q"', 'gh api "repos/$(basename "$PWD")/x"')
+        for command in ('gh api repos/$O/$R/pulls', 'gh api "/repos/$O/$R/issues?per_page=5"', 'gh api "users/$U"',
+                        'gh api "repos/$(basename "$PWD")/x"', 'gh api "repos/$r"'):
+            with self.subTest(command):
+                surfaces(self, command, 'a verb built when it runs')
+        allows(self, 'gh api repos/o/r/pulls -q "$Q"')
 
 
 class Mcp(unittest.TestCase):
@@ -1407,9 +1411,9 @@ class Review8(unittest.TestCase):
 EVERYDAY = [
     # guarded words as data
     'git add a.py && git commit -m "deploy: release v2, publish docs"', 'git add a.py\ngit commit -m "Drop database reset, push later"',
-    'npm test -- deploy.test.ts', 'npm run build -- --mode release', 'npx prisma migrate dev --name reset', 'pytest tests/test_deploy.py',
+    'pytest tests/test_deploy.py',
     'pytest -k deploy', 'aws s3 ls', 'aws sts get-caller-identity', 'gcloud config list', 'az account show', 'make build', 'node server.js',
-    'npm ci && npm run build', 'npx playwright test deploy.spec.ts', 'docker compose up -d', 'psql -c "select 1"', 'npm run lint',
+    'npm ci && npm run build', 'docker compose up -d', 'psql -c "select 1"', 'npm run lint',
     'cat Makefile | grep deploy', 'terraform validate', 'kubectl logs deploy/web',
     # tests and builds
     'pytest', 'pytest -q 2>&1 | tail -20', 'npm test', 'npm test 2>&1 | tail -20', 'python3 a.py', 'python3 a.py 2>&1 | tail -20',
@@ -1660,23 +1664,27 @@ class DryRunOfTools(unittest.TestCase):
 class HeldAsBefore(unittest.TestCase):
     """Commands an earlier version held and a false alarm fix let through by accident."""
 
-    def test_an_option_value_is_data_only_after_a_word_that_names_what_runs(self):
+    def test_an_option_value_that_says_it_ships_is_held(self):
         for command in ('npx --name deploy', 'npx --env deploy', 'npx -p x --env deploy', 'npm run --env deploy', 'npm run --mode deploy',
                         'npm --prefix web run --env deploy', 'yarn --mode deploy', 'yarn workspace web --mode deploy',
                         'pnpm --filter web --mode deploy', 'pnpm --mode deploy', 'npx deploy.test.ts', 'npm run deploy.spec.js',
                         'npx supabase --env db push', 'npx prisma --name migrate reset', 'npx prisma migrate --name reset',
-                        'npx drizzle-kit push --name --force'):
+                        'npx drizzle-kit push --name --force', 'npx vite build --mode release', 'npm start -- --mode release',
+                        'npx --yes prisma migrate dev --name reset', 'yarn workspace web build --mode release',
+                        'npm run --silent build -- --mode release'):
             self.assertEqual(decide(payload(command=command))[0], 'ask', command)
-        allows(self, 'npx vite build --mode release', 'npm start -- --mode release', 'npx --yes prisma migrate dev --name reset',
-               'yarn workspace web build --mode release', 'npm run --silent build -- --mode release')
 
     def test_an_aws_verb_after_an_option_that_may_take_no_value_is_held(self):
         for command in ('aws --cli-auto-prompt lambda delete-function --function-name x', 'aws --cli-auto-prompt s3 cp ls s3://b',
                         'aws lambda --cli-auto-prompt delete-function --function-name x', 'aws --cli-auto-prompt sns publish --message x',
-                        'aws --cli-auto-prompt s3 rm help'):
+                        'aws --cli-auto-prompt s3 rm help', 'aws deploy list-deployments', 'aws sso create-instance',
+                        'aws sts get-caller-identity --profile deploy', 'aws logs start-query --log-group-name g',
+                        'aws eks update-kubeconfig --name c', 'az account set --subscription s',
+                        'gcloud compute instances describe create', 'gcloud run services describe deploy',
+                        'az vm show delete', 'npm install -- publish', 'yarn test -- publish'):
             self.assertEqual(decide(payload(command=command))[0], 'ask', command)
         allows(self, 'aws --output json s3 ls', 'aws --profile p sts get-caller-identity', 'aws --profile p configure list',
-               'aws --no-cli-pager lambda list-functions --max-items 5', 'aws deploy list-deployments')
+               'aws --no-cli-pager lambda list-functions --max-items 5')
 
     def test_a_changing_word_in_a_gcloud_rsync_is_held(self):
         for command in ('gcloud storage rsync gs://a rm', 'gcloud storage rsync cp ./x'):
@@ -1684,15 +1692,20 @@ class HeldAsBefore(unittest.TestCase):
 
 
 class TestFilters(unittest.TestCase):
-    """A word that only picks tests by name ships nothing. A word a test runner may run stays held."""
+    """A word that only picks tests is not told from one a test runner may run, so both are held."""
 
-    def test_a_word_that_picks_tests_passes(self):
-        allows(self, 'npx vitest run publish', 'npx vitest run --coverage publish', 'npx jest deploy', 'npx -y jest@29 -t "publishes a post"',
-               'npx jest --testPathPattern release', 'npx jest --testPathPatterns=release', 'npx mocha -g deploy',
-               'npx playwright test publish', 'npx playwright test -g "deploy page"', 'npm test -- -t publish',
-               'npm test -- --testNamePattern=publish', 'npm test -- -g deploy', 'yarn test -t publish', 'pnpm vitest run publish',
-               'pnpm test -t deploy', 'npx vitest --reporter=dot publish', 'for i in 1 2; do npx vitest run publish; done',
-               'for i in 1 2; do python3 -m pytest -k push; done', 'for i in 1 2; do pytest -q -k deploy; done')
+    def test_a_word_that_picks_tests_is_held(self):
+        for command in ('npx vitest run publish', 'npx vitest run --coverage publish', 'npx jest deploy', 'npx -y jest@29 -t "publishes a post"',
+                        'npx jest --testPathPattern release', 'npx jest --testPathPatterns=release', 'npx mocha -g deploy',
+                        'npx playwright test publish', 'npx playwright test -g "deploy page"', 'npm test -- -t publish',
+                        'npm test -- --testNamePattern=publish', 'npm test -- -g deploy', 'yarn test -t publish', 'pnpm vitest run publish',
+                        'pnpm test -t deploy', 'npx vitest --reporter=dot publish', 'npx mocha --name -g a deploy',
+                        'npm test -- -k --grep=a deploy'):
+            self.assertEqual(decide(payload(command=command))[0], 'ask', command)
+        for command in ('for i in 1 2; do npx vitest run publish; done', 'for i in 1 2; do python3 -m pytest -k push; done',
+                        'for i in 1 2; do pytest -q -k deploy; done'):
+            self.assertEqual(decide(payload(command=command))[0], 'deny', command)
+        allows(self, 'npx vitest run -t login', 'python3 -m pytest -q -k push', 'pytest -k deploy')
 
     def test_a_word_a_test_runner_may_run_is_held(self):
         for command in ('npx vitest run deploy.js', 'npx jest -t deploy.js', 'npx mocha deploy', 'npx mocha deploy.js',
@@ -1712,14 +1725,25 @@ class TestFilters(unittest.TestCase):
 
 
 class Help(unittest.TestCase):
-    """--help as the last word of a known command only prints. Any form that might not stays held."""
+    """A command that is only a known tool, its verb and --help prints. Anything more on the line is held."""
 
     def test_help_passes(self):
-        allows(self, 'gh pr create --help', 'gh release create --help 2>&1 | head -20', 'gh pr -R a/b create --help', 'npm publish --help',
-               'pnpm publish --help', 'yarn publish --help', 'cargo publish --help', 'twine upload --help', 'gem push --help',
-               'poetry publish --help', 'uv publish --help', 'docker push --help', 'kubectl apply --help', 'kubectl delete pod --help',
-               'helm upgrade --help', 'wrangler deploy --help', 'terraform apply --help', 'vercel deploy --help', 'git push --help',
-               'git stash --help', 'git add --help')
+        allows(self, 'gh pr create --help', 'npm publish --help', 'pnpm publish --help', 'yarn publish --help', 'cargo publish --help',
+               'twine upload --help', 'gem push --help', 'poetry publish --help', 'uv publish --help', 'docker push --help',
+               'kubectl apply --help', 'kubectl delete pod --help', 'helm upgrade --help', 'wrangler deploy --help',
+               'terraform apply --help', 'vercel deploy --help', 'git push --help', 'git stash --help', 'git add --help')
+
+    def test_help_with_anything_more_on_the_line_is_held(self):
+        for command in ("MANPAGER='git push' git push --help", 'MANPAGER=x git push --help', 'env MANPAGER=x git push --help',
+                        'export PAGER=x; git push --help', "GIT_PAGER='npm publish' git push --help", 'sudo git push --help',
+                        'git -c help.browser=x push --help', 'git -p push --help', 'git push  --help', 'git push\t--help',
+                        'git push\n--help', 'git push \\\n--help', 'git push --help\ngit push', 'git push --help ', ' git push --help',
+                        'git push "--help"', "git 'push' --help", 'git push --help=x', 'git push -- --help', 'git push --HELP',
+                        'git push --help 2>&1', 'git push --help | sh', 'git push --help &', 'git push --help; git push',
+                        'git push --help && ls', 'sh -c "git push --help"', '/tmp/git push --help', './gh pr create --help',
+                        'gh pr create --help 2>&1 | head -20', 'gh release create v1 --help', 'gh pr -R a/b create --help',
+                        'gh pr create {--title,--help}', 'gh pr create $X --help', 'npm publish x y --help', 'kubectl delete pod x --help'):
+            self.assertIsNotNone(decide(payload(command=command))[0], command)
 
     def test_help_that_may_not_only_print_is_held(self):
         for command in ('gh pr create --title --help', 'gh pr create -t --help', 'gh pr create --title "$X" --help',
@@ -1735,11 +1759,17 @@ class Help(unittest.TestCase):
 
 
 class EnvFiles(unittest.TestCase):
-    def test_sourcing_a_settings_file_passes_and_a_script_is_held(self):
-        allows(self, 'source deploy.env', '. ./release.env && ls', 'source config/publish.env')
+    def test_sourcing_one_settings_file_passes(self):
+        allows(self, 'source deploy.env', '. ./release.env', 'source config/publish.env')
+
+    def test_any_other_form_of_sourcing_is_held(self):
         for command in ('source deploy.sh', '. ./release', 'bash deploy.env', 'source deploy.env.sh', 'source deploy.env && ./deploy.sh',
-                        'source publish.envrc'):
-            self.assertEqual(decide(payload(command=command))[0], 'ask', command)
+                        'source publish.envrc', '. ./release.env && ls', "echo 'git push' > deploy.env; . deploy.env", 'source deploy.env x',
+                        'source "deploy.env"', "source 'deploy.env'", 'source $D/deploy.env', 'source ~/deploy.env', 'source  deploy.env',
+                        'source\tdeploy.env', 'source deploy.env\n./deploy.sh', 'source -- deploy.env', 'source deploy.ENV', 'X=1 source deploy.env',
+                        'source deploy.sh .env', 'source deploy.{sh,env}', 'source deploy*.env', 'source deploy.env < x', 'command source deploy.env',
+                        'sh -c "source deploy.env"', 'source deploy.env &', '. deploy.env | cat', 'sh deploy.env', 'builtin . deploy.env'):
+            self.assertIsNotNone(decide(payload(command=command))[0], command)
 
 
 class Messages(unittest.TestCase):
@@ -1862,7 +1892,16 @@ class Unread(unittest.TestCase):
                         "python3 -c 'import os; os.popen(\"`git push`\")'", "perl -e '`git push`'", "ruby -e '`git push`'",
                         "node -e 'x(`git push`)'", "php -r '`git push`;'"):
             surfaces(self, command, 'inline code')
-        surfaces(self, 'python3 -c "`git push`"', 'git push')   # the shell runs this one
+        for command in ('python3 -c "`git push`"', 'python3 -c "print(1) # `git push`"', 'python3 - <<EOF\n`git push`\nEOF',
+                        'python3 - <<< "`git push`"', "python3 -c 'print(1)'`git push`", 'bash -c "python3 -c \\"\\`git push\\`\\""',
+                        "bash -c 'python3 -c \"`git push`\"'"):   # the shell runs these
+            with self.subTest(command):
+                surfaces(self, command, 'git push')
+        for command in ("python2 -c 'print(\"`git push`\")'", "python -c 'print(\"`git push`\")'", "python2.7 -c 'x = `git.push`'",
+                        "pypy -c 'print(\"`git push`\")'", "python2 - <<'EOF'\ns = '`git commit`'\nEOF",
+                        "python3 -c 'exec(\"`git push`\")'"):
+            with self.subTest(command):
+                surfaces(self, command, 'inline code')
 
 
 class Regressions(unittest.TestCase):
@@ -1934,19 +1973,18 @@ CLOUD_CHANGES = [
     'aws configservice put-config-rule --config-rule file://r', 'aws auth create-x']
 CLOUD_READS = [
     'aws s3 ls', 'aws s3 ls s3://b --recursive', 'aws --no-cli-pager s3 ls s3://b', 'aws sts get-caller-identity',
-    'aws sts get-caller-identity --profile deploy', 'aws ec2 describe-instances --region r', 'aws logs tail /aws/lambda/f --follow',
-    'aws logs filter-log-events --log-group-name g', 'aws logs start-query --log-group-name g', 'aws dynamodb scan --table-name t',
+    'aws ec2 describe-instances --region r', 'aws logs tail /aws/lambda/f --follow',
+    'aws logs filter-log-events --log-group-name g', 'aws dynamodb scan --table-name t',
     'aws dynamodb batch-get-item --request-items file://x', 'aws s3api head-object --bucket b --key k',
-    'gh api "repos/$O/$R/pulls"',
     'aws s3api list-buckets', 'aws s3 presign s3://b/k', 'aws cloudformation wait stack-create-complete --stack-name s',
     'aws cloudformation validate-template --template-body file://t', 'aws configure list', 'aws sso login', 'aws help',
     'aws ec2 help', 'aws --version', 'aws ecr get-login-password | docker login -u AWS --password-stdin x',
     'aws configure', 'aws configure set region us-east-1', 'aws sso logout', 'aws logout', 'aws configservice describe-config-rules',
-    'aws eks update-kubeconfig --name c', 'aws lambda list-functions', 'aws cloudtrail lookup-events', 'aws s3 help',
+    'aws lambda list-functions', 'aws cloudtrail lookup-events', 'aws s3 help',
     'gcloud config list', 'gcloud config set project p', 'gcloud auth login', 'gcloud projects list', 'gcloud info',
     'gcloud run services list', 'gcloud run services describe update-svc', 'gcloud logging read "severity>=ERROR"',
     'gcloud compute instances list', 'gcloud container clusters get-credentials c', 'gcloud builds list',
-    'gcloud services list --enabled', 'az account show', 'az account set --subscription s', 'az vm list', 'az login',
+    'gcloud services list --enabled', 'az account show', 'az vm list', 'az login',
     'az group show -n x', 'kubectl get pods', 'terraform plan']
 
 
@@ -1960,7 +1998,7 @@ class Gaps(unittest.TestCase):
     def test_everyday_monitors_pass(self):
         for tool_input in (
                 {'command': 'tail -f run.log | grep -E --line-buffered "Traceback|deploy|FAILED"'},
-                {'command': 'while true; do gh api "repos/o/r/issues/1/comments?since=$last" --jq ".[].body"; sleep 30; done'},
+                {'command': 'while true; do gh api repos/o/r/issues/1/comments --jq ".[].body"; sleep 30; done'},
                 {'command': 'prev=""\nwhile true; do\n  s=$(gh pr checks 123 --json name,bucket)\n  cur=$(grep -v pending <<<"$s")\n'
                             '  comm -13 <(echo "$prev") <(echo "$cur")\n  prev=$cur\n  sleep 30\ndone'},
                 {'ws': {'url': 'wss://x/deploy'}, 'description': 'deploy events'}):
@@ -2125,19 +2163,26 @@ class HandsOffReview(unittest.TestCase):
              'az pipelines runs list', 'az pipelines show --name prod', 'az webapp deployment source show -n a -g g',
              'az vm run-command list -l x', 'az bicep build -f x.bicep', 'az load test list'))
 
-    def test_f4_the_value_of_a_test_filter_is_no_publish_verb(self):
+    def test_f4_a_publish_verb_is_held_wherever_it_sits(self):
         self.check_each(
             ('npm publish', 'npm publish --tag next', 'npm --silent publish', 'npm --env publish', 'npm -- publish',
              'npm --loglevel silent -- publ', 'npm test && npm publish', 'npm run -- publish', 'npm exec -- npm publish',
-             'npm publish -- --grep x', 'pnpm publish', 'yarn publish'),
-            ('npm test -- --testNamePattern publish', 'npm test -- --grep publish', 'npm run test -- --grep publish',
-             'npm test -- --grep=publish', 'pnpm test -- --grep publish', 'yarn test -- --testNamePattern publish'))
+             'npm publish -- --grep x', 'pnpm publish', 'yarn publish', 'npm test -- --testNamePattern publish', 'npm test -- --grep publish', 'npm run test -- --grep publish',
+             'npm test -- --grep=publish', 'pnpm test -- --grep publish', 'yarn test -- --testNamePattern publish',
+             'npm test -- --grep db:drop', 'npx jest --testNamePattern db:reset'), ('npm test -- --grep x',))
 
     def test_a_commit_by_path_of_a_staged_delete_passes(self):
         repo = make_repo(self)
         self.git('rm', '-q', 'a.py')
         allows(self, 'git commit -m x -- a.py', 'git commit -m x a.py', cwd=repo)
+        allows(self, f'git -C {repo} commit -q -m "take a out" -- a.py', "git commit -qm 'x y' -- a.py", cwd=repo)
         denies(self, 'git commit -m x -- nope.py', repo, 'matches no file git knows')
+        for command in ('python3 gen.py && git commit -m x -- a.py', 'ls; git commit -m x a.py', 'git commit -m "$(date)" -- a.py',
+                        'git commit -m x -- a.py\nls', 'X=1 git commit -m x -- a.py', 'sudo git commit -m x -- a.py',
+                        'git commit -m x --only a.py', 'git commit -m "drop the deploy step" -- a.py', 'git commit -m x -- a.py | cat',
+                        "sh -c 'git commit -m x -- a.py'", 'git commit -m x -- "$F"', 'git add a.py && git commit -m x'):
+            with self.subTest(command):
+                self.assertIsNotNone(decide(payload(cwd=repo, command=command))[0], command)
         write(repo, 'b.py', FAKE['aws'])
         denies(self, 'git commit -m x -- a.py b.py', repo, 'secret')
 
@@ -2177,8 +2222,7 @@ class HandsOffReview(unittest.TestCase):
              'docker compose exec web rails db:drop', 'docker compose run --rm web bin/rails db:reset', '"$RAILS" db:drop',
              'npm run db:reset', 'pnpm db:drop', 'npx foo db:drop', 'spring rails db:drop', 'rails db:{drop,create}',
              'heroku run rails db:drop', 'rake test db:drop:primary', 'bash -c "rails db:drop"', 'dotenv -- rails db:drop'),
-            ('grep -rn db:drop lib', 'echo db:drop', 'git log --grep db:reset', 'git grep db:drop', 'npm test -- --grep db:drop',
-             'npx jest --testNamePattern db:reset', 'rails db:migrate', 'rails db:rollback', 'npm run db:seed',
+            ('grep -rn db:drop lib', 'echo db:drop', 'git log --grep db:reset', 'git grep db:drop', 'rails db:migrate', 'rails db:rollback', 'npm run db:seed',
              'rg db:reset', 'git commit -m "explain db:drop"', '[ "$t" = db:drop ] && echo no'))
         self.assertEqual(run(json.dumps(payload(command="rails db:drop 'x")))[0], 2)   # a text that cannot be split
 
@@ -2187,7 +2231,7 @@ class HandsOffReview(unittest.TestCase):
             ('rails db:migrate:reset', 'bundle exec rake db:migrate:reset:primary', 'rake app:db:drop', 'rake app:db:migrate:reset',
              'rake my-engine:app:db:reset', 'rails db:purge', 'rails db:truncate_all', 'rake app:db:truncate_all'),
             ('rails db:migrate', 'rails db:seed', 'rails db:rollback', 'rake app:db:migrate', 'rails db:migrate:status',
-             'rails db:migrate:redo', 'rails db:test:prepare', 'grep -rn app:db:drop lib', 'npm test -- --grep db:migrate:reset'))
+             'rails db:migrate:redo', 'rails db:test:prepare', 'grep -rn app:db:drop lib'))
 
 
 class Install(unittest.TestCase):

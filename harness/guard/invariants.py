@@ -29,12 +29,12 @@ Known limits. A command built only from variables passes. Text given to a shell 
 here-string is read less strictly than eval: a variable that starts it is not refused. A command name built from braces or
 a glob inside a compound command is not read. A HOME or PWD set again in the same command is read as the real one. Script
 files are not read: a package runner command is guarded when any word holds deploy, publish or release or when its words
-hold a whole FORCED entry, save the value of a DATA_OPTIONS option and a test file (deploy.test.ts). A make target is
+hold a whole FORCED entry, a test file (deploy.test.ts) and a test filter included. A make target is
 judged by the same three words, a shell script by its name and a Python or Node script, module or manage.py command only when
 it is named exactly deploy, publish or release. So a deploy inside a script with another name passes, and npx eslint src/deploy.ts is refused.
 PowerShell is read with Unix shell rules.
 The word --dry-run passes npm, yarn, cargo, semantic-release, lerna and the like even when a later word (false, -d=false)
-turns it off. gsutil and bq are not judged.
+turns it off. gsutil and bq are not judged. Inline code that builds the name of its call from parts passes.
 MCP tools are judged by name: a server's tool that starts with a read verb and still changes something passes. So do
 shell, git and gh aliases and git config set elsewhere, a deploy tool not listed here, SQL from a file or a pipe, gcloud
 and az verbs not listed, a command run in a container (docker compose exec), curl and wget, git apply or
@@ -188,14 +188,6 @@ BARE_PUBLISHERS = {'gh-pages', 'semantic-release', 'np'}   # they publish with n
 # A word that says something ships. Only the word is matched: no script or file is read.
 SHIPS = re.compile(r'deploy|publish|release', re.I)
 SHIP_FILE = re.compile(r'(?:.*/)?(?:deploy|publish|release)(?:\.\w+)?$', re.I | re.S)   # a script with exactly that name
-TEST_FILE = re.compile(r'\.(?:test|spec)\.\w+(?::\d+)*$', re.I)   # deploy.test.ts, deploy.spec.ts:12
-DATA_OPTIONS = {'--name', '--mode', '--env', '--grep', '--testNamePattern'}   # the word after one names no script or tool
-RUN_WORDS = {'run', 'run-script', 'exec', 'x', 'dlx', 'workspace', 'workspaces', 'foreach', 'recursive'}   # these name no script
-# Test runners: the options whose value picks tests by name, and flags of theirs that take no value.
-TESTERS = {'vitest': {'-t', '--testNamePattern'}, 'mocha': {'-g', '--grep'}, 'playwright': {'-g', '--grep'}, 'pytest': {'-k'},
-           'jest': {'-t', '--testNamePattern', '--testPathPattern', '--testPathPatterns'}}
-TESTER_FLAGS = {'--', '--run', '--coverage', '--verbose', '--silent', '--ci', '--runInBand', '--headed', '-q', '-v', '-x', '-s'}
-RUN_BY_NAME = re.compile(r'\S+\.(?:[cm]?[jt]sx?|py|sh|rb)', re.I)   # deploy.js: a test runner runs a file it is given
 MAKES = {'make', 'gmake', 'just', 'rake'}
 DROPS = re.compile(r'\bdrop\s+(?:database|schema)\b', re.I)
 # Forced database and push commands: the tool and the words that together are guarded, wherever they sit.
@@ -222,13 +214,18 @@ GH = {'pr': {'create', 'new', 'merge', 'comment', 'review', 'close', 'edit', 're
       'project': {'create', 'delete', 'edit', 'close', 'copy', 'link', 'item-add', 'item-create', 'item-edit',
                   'item-delete', 'item-archive', 'field-create', 'field-delete', 'unlink', 'mark-template'}}
 GH_THIRD = {('codespace', 'ports'): {'visibility'}}   # gh codespace ports visibility 80:public makes a port public
-# Tools whose --help as the last word only prints, and the first words it is known for.
+# Tools whose --help only prints, and the first words it is known for.
 HELPS = {**{tool: PUBLISH[tool] for tool in ('npm', 'pnpm', 'twine', 'cargo', 'gem', 'poetry', 'uv')}, 'yarn': {'publish'},
          'docker': {'push'}, 'gh': set(GH), 'kubectl': {
              'apply', 'create', 'delete', 'replace', 'patch', 'annotate', 'label', 'taint', 'set', 'scale', 'autoscale', 'expose',
              'run', 'drain', 'cordon', 'uncordon', 'edit', 'rollout'},
          'helm': {'install', 'upgrade', 'uninstall', 'rollback', 'push'}, 'wrangler': {'deploy', 'publish', 'delete'}, 'terraform': {'apply', 'destroy'},
          'vercel': {'deploy', 'redeploy', 'promote', 'rollback', 'remove', 'rm'}}
+# The closed forms: each matches the whole command as typed, so no option, quote, variable or second step fits in.
+HELP_LINE = re.compile(r'(?:(git) [a-z][a-z-]*|([a-z]+) ([a-z][a-z-]*)(?: [a-z][a-z-]*)?) --help')
+ENV_LINE = re.compile(r'(?:source|\.) (?!-)[A-Za-z0-9_./-]+\.env')
+PLAIN_WORD = r"""(?:[A-Za-z0-9_@%+:,./-]+|'[^'$`]*'|"[^"$`\\!]*")"""
+COMMIT_LINE = re.compile(rf'git(?: -C {PLAIN_WORD})? commit(?: -q| -q?m {PLAIN_WORD})+(?: --)?(?: (?![\'"]?-){PLAIN_WORD})+')
 # Verbs that can sweep: a word of theirs the hook cannot tell is not read. A commit is read on its own terms.
 GIT_SWEEPERS = {'add', 'checkout', 'restore', 'reset', 'switch', 'stash', 'clean', 'rm', 'worktree', 'checkout-index',
                 'read-tree'}
@@ -236,9 +233,12 @@ GIT_OUTWARD = {'push', 'send-email', 'send-pack', 'http-push', 'imap-send'}
 MCP_OUTWARD = {'send', 'post', 'publish', 'deploy', 'delete', 'remove', 'trash', 'share', 'unshare', 'comment', 'reply',
                'forward', 'merge', 'upload', 'invite', 'tweet', 'transfer', 'push', 'redeploy', 'rollback', 'promote',
                'destroy', 'purge', 'revoke', 'submit'}
-# Servers that drive a local or throwaway browser: nothing they do is judged.
+MCP_CREATE_OUTWARD = {'pull', 'issue', 'release', 'repository', 'repo', 'gist', 'deployment', 'webhook', 'message',
+                      'invite', 'event', 'events', 'page', 'pages'}
+MCP_SCHEDULED = {'message', 'messages', 'email', 'post', 'tweet', 'send'}   # with schedule: sent later
+# The words above surface on any server. Servers that drive a local or throwaway browser: nothing else they do is judged.
 MCP_BROWSERS = ('playwright', 'puppeteer', 'claude_preview', 'claude_browser', 'chrome_devtools')
-# Servers that act on this machine or on the user's private pages: only an MCP_OUTWARD word surfaces.
+# Servers that act on this machine or on the user's private pages: the same.
 MCP_PRIVATE = ('claude_docs', 'claude_in_chrome', 'computer_use', 'context7', 'codegraph', 'websearch', 'ccd_', 'claude_vscode',
                'visualize', 'easel', 'mcp_registry', 'scheduled_tasks', 'filesystem', 'memory', 'thinking')
 # On any other server a tool surfaces unless its name says it reads.
@@ -717,82 +717,22 @@ def runner(rest, ctx, depth):
     return rest
 
 
-def naming_words(args, least=1):
-    """The words that can say what runs: all but a test file and the value of a DATA_OPTIONS option, once `least` words
-    have named a script or tool. Before that the option may take no value, and the word after it is what runs."""
-    out, prev, named, maybe = [], '', 0, False
-    for a in map(unmark, args):
-        key = a.split('=', 1)[0]
-        value = prev in DATA_OPTIONS and named >= least and a[:1] != '-'
-        if key in DATA_OPTIONS:
-            out.append(key)
-        elif not value and not (TEST_FILE.search(a) and (named or maybe)):
-            out.append(a)
-        if a == '--':
-            named, maybe = named or int(maybe), False
-        elif a in RUN_WORDS:
-            maybe = False
-        elif a[:1] != '-' and prev not in ('workspace', *DATA_OPTIONS):
-            sure = prev[:1] != '-' or '=' in prev or prev in ('--', '-y', '--yes', '--no-install', '--silent')
-            named, maybe = named + sure, maybe or not sure
-        prev = a
-    return out
-
-
-def less_filters(name, args):
-    """The words of a command less those that only pick tests for a test runner: npx vitest run publish, npm test -- -t deploy.
-    The runner must come first. After an option not known here a plain word stays, since it may be that option's value."""
-    at = next((j for j, a in enumerate(args) if a not in ('-y', '--yes', '--no-install')), len(args))
-    tool, packages = name, name in ('npm', 'pnpm', 'yarn', 'bun')
-    if name in RUNNERS or packages:
-        tool, at = re.sub(r'(?<=.)@[^/]*$', '', ''.join(args[at:at + 1])), at + 1
-    elif name.startswith('python') and args[:2] == ['-m', 'pytest']:
-        tool, at = 'pytest', 2
-    else:
-        at = 0
-    script = packages and tool == 'test'   # npm test may start any runner, so only the value of an option is dropped
-    picks = set().union(*TESTERS.values()) if script else TESTERS.get(tool, ())
-    if not picks:
-        return args
-    plain = not script and tool != 'mocha' and (tool != 'playwright' or args[at:at + 1] == ['test'])   # mocha runs its operands
-    out, prev = args[:at], ''
-    for a in args[at:]:
-        key, eq, value = a.partition('=')
-        if key in picks and eq and not RUN_BY_NAME.fullmatch(value):
-            continue
-        if a[:1] == '-':
-            plain = plain and (bool(eq) or a in picks or a in TESTER_FLAGS)
-        elif not RUN_BY_NAME.fullmatch(a) and '$' not in a and (prev in picks or plain):
-            if prev in picks:
-                out.pop()   # the option goes with its value, or the word after them would read as the value
-            prev = ''
-            continue
-        out.append(a)
-        prev = '' if eq else a
-    return out
-
-
-def only_help(name, args):
-    """Whether the command ends in --help and so prints it: `gh pr create --help`, `git push --help`. Right after an option
-    it may be that option's value, and a word that hands on what follows (exec, --) may give it to another program."""
-    if args[-1:] != ['--help'] or any(c in unmark(' '.join(args)) for c in '${`'):
-        return False
-    if name == 'git':
-        return len(args) == 2 and args[0][:1] != '-'
-    return args[0] in HELPS.get(name, ()) and args[-2][:1] != '-' and not {'run', 'exec', 'x', 'dlx', '--'} & set(args)
+def harmless(command):
+    """Whether the whole command is `<tool> <verb> --help`, which only prints, or sources one file named *.env."""
+    m = HELP_LINE.fullmatch(command)
+    return bool(m and (m[1] or m[3] in HELPS.get(m[2], ())) or ENV_LINE.fullmatch(command))
 
 
 def ship_words(name, args, ctx):
-    """A package runner's command is guarded by any naming word that says it ships."""
-    args = less_filters(name, args)
-    word = next((a for a in naming_words(args) if SHIPS.search(a)), None)
+    """A package runner's command is guarded by any word that says it ships, wherever the word sits."""
+    word = next((a for a in args if SHIPS.search(a)), None)
     if word:
-        real(ctx, f'{name} {word[:40]}')
+        real(ctx, f'{name} {unmark(word)[:40]}')
     forced(args, ctx)
 
 
 def forced(words, ctx):
-    words = {re.sub(r'(?<=.)@[^/]*$|(?<=.)=.*', '', w) for w in naming_words(words, 3)}   # prisma@5 is prisma
+    words = {re.sub(r'(?<=.)@[^/]*$|(?<=.)=.*', '', unmark(w)) for w in words}   # prisma@5 is prisma
     for entry in FORCED:
         if words.issuperset(entry):
             real(ctx, ' '.join(entry))
@@ -971,7 +911,9 @@ GUARDED_TEXT = re.compile(r'\b(?:git|gh|push|publish|unpublish|yank|upload|deplo
 def read_code(code, name, ctx):
     """Inline code is read as text: does it start a guarded step, or name an invariant ADR?"""
     code = unmark(code)
-    starts = code.replace('`', ' ') if name.startswith(('python', 'pypy')) else code   # a backtick is no code in Python 3
+    # Python 3 has no backtick syntax: outside a string or a comment it is a syntax error, so it starts nothing. What runs a
+    # string needs a call, and those words are still searched for. A backtick the shell expands is judged as its own command.
+    starts = code.replace('`', ' ') if re.fullmatch(r'(?:python|pypy)3[\d.]*', name) else code
     if STARTS_PROGRAM.search(starts) and GUARDED_CODE.search(code):
         opaque(ctx, f'{name} running inline code that may start a guarded step')
     names_adr(ADR_WORD.findall(code), ctx)
@@ -1088,13 +1030,12 @@ def simple(words, redirects, bodies, ctx, depth, piped=None, fed=False):
     if re.search(r'\s', words[0]) and words[0][0] not in '/.~$':
         opaque(ctx, f'`{words[0][:40]}` as a single word command string')
     built = words[0] not in ('[', '[[') and any(c in name for c in '{$*?[')
-    low = {w.lower() for w in less_filters(name, args)}
+    low = {w.lower() for w in args}
     guarded = not reads and (low & OUTWARD_WORDS or (built and low & BUILT_WORDS) or (
         (built or name == 'git' or 'git' in low or name.startswith('git-')) and {name[4:], *low} & GIT_WORDS))
     if ctx.compound and (guarded or (not reads and 'docs/decisions' in ctx.text and any('$' in a for a in args))):
         ctx.own.append(unmark(re.sub('\\$\x06\\d*\x06', '$(...)', ' '.join(words)))[:80])
-    named = 1 if name in RUNNERS or name in ('npm', 'pnpm', 'yarn', 'bun') else 0   # any other name is the tool itself
-    task = next(filter(DB_TASK.fullmatch, naming_words(args, named)), None)
+    task = next(filter(DB_TASK.fullmatch, map(unmark, args)), None)
     if task and not reads and name != 'git' and not name.startswith('git-'):
         real(ctx, f'the database task {task[:40]}')
     if built:
@@ -1111,8 +1052,6 @@ def simple(words, redirects, bodies, ctx, depth, piped=None, fed=False):
         opaque(ctx, 'less -o, -O or --log-file, which writes a file')
     if 'xargs' in ctx.via:
         guided(name, args, ctx, source, 'xargs')
-    elif only_help(name, words[1:]):   # as typed, before braces were expanded
-        return
     if name in SHELLS or name in ('source', '.'):
         cgroup = name in SHELLS and any(
             a in ('--command',) or a.startswith('--command=') or
@@ -1141,8 +1080,7 @@ def simple(words, redirects, bodies, ctx, depth, piped=None, fed=False):
                 opaque(ctx, f'text fed into {name}')
         elif op is not None and not stdin:   # a script file is not read, only its name; -n only checks its syntax
             noexec = 'noexec' in args[:j] or any(short(a) and 'n' in a for a in args[:j])
-            settings = name in ('source', '.') and op.endswith('.env')   # source deploy.env only sets variables
-            if SHIPS.search(os.path.basename(op)) and not noexec and not settings:
+            if SHIPS.search(os.path.basename(op)) and not noexec:
                 real(ctx, f'{name} {os.path.basename(op)}')
             return
         for op, target in redirects:
@@ -1218,7 +1156,7 @@ def simple(words, redirects, bodies, ctx, depth, piped=None, fed=False):
         return
     if is_parsed(name):   # what a verb slot holds must be plain to read
         slots = [w for w, sure in verb_words(gh_words(args) if name == 'gh' else args, 2, marked=True) if sure]
-        held = next((w for w in slots[:2 if name in ('gh', 'aws') and slots[:1] != ['api'] else 1] if '$' in w), None)
+        held = next((w for w in slots[:2 if name in ('gh', 'aws') else 1] if '$' in w), None)
         if held and name != 'git':
             opaque(ctx, f'{name} {held[:40]}, a verb built when it runs')
     if name in ('npm', 'pnpm', 'yarn', 'bun'):
@@ -1258,7 +1196,6 @@ def simple(words, redirects, bodies, ctx, depth, piped=None, fed=False):
     elif name.startswith('git-') and len(name) > 4:   # git-push and the other dashed binaries are git
         git([name[4:], *args], ctx, depth)
     elif name in PUBLISH:
-        args = own_words(name, args)
         verb = next((a for a in verb_words(args, 2) if a in PUBLISH[name]), None)
         if verb is None and name == 'npm' and any(len(a) >= 2 and 'publish'.startswith(a) for a in verb_words(args, 1)):
             verb = 'publish'   # npm takes an abbreviated verb
@@ -1268,7 +1205,7 @@ def simple(words, redirects, bodies, ctx, depth, piped=None, fed=False):
         if not {'--dry-run', '--help', '--version'} & set(args):
             real(ctx, name)
     elif name == 'yarn':
-        if 'publish' in own_words(name, args) and '--dry-run' not in args:
+        if 'publish' in args and '--dry-run' not in args:
             real(ctx, 'yarn publish')
     elif name in ('docker', 'podman'):
         if 'push' in verb_words(args, 2) or ({'buildx', 'build'} & set(verb_words(args, 1)) and '--push' in args):
@@ -1699,13 +1636,6 @@ def verb_words(args, levels, marked=False):
     return out if marked else [w for w, _ in out]
 
 
-def own_words(name, args):
-    """A package manager's words less those it hands to a script: npm test -- --grep publish. ship_words reads those."""
-    args = less_filters(name, args)
-    end = args.index('--') if '--' in args and name in ('npm', 'pnpm', 'yarn', 'bun') else len(args)
-    return args[:end] if any(sure for _, sure in verb_words(args[:end], 1, marked=True)) else args
-
-
 def to_bucket(args):
     """Whether the words of a copy write to a bucket. Only a local path right after the last bucket reads from one."""
     last = max((j for j, a in enumerate(args) if re.match(r'(?:gs|s3)://', a)), default=None)
@@ -1733,14 +1663,11 @@ def cloud(name, args, ctx):
         early = next((w for k, (w, ok) in enumerate(marked) if (not ok or (rest[0] != marked[0][0] and w.lower() == sure[0])) and
                       (w.lower() in MUTATING or w.lower().startswith(AWS_PREFIXES))), None)
         if early or (len(sure) > 1 and sure[0] not in AWS_LOCAL and not AWS_READ.match(sure[1])):
-            real(ctx, f'aws {early or " ".join(sure)}')
-        return
+            return real(ctx, f'aws {early or " ".join(sure)}')
     marked = verb_words(args, 4, marked=True)
     words = [w for w, _ in marked]
-    if name == 'az' and words[:2] == ['account', 'set']:   # picks the subscription on this machine
-        return
-    outward = lambda w: any(part in MUTATING or (part == 'run' and name in ('kubectl', 'fly', 'flyctl'))
-                            for part in w.lower().split(':'))
+    outward = lambda w: any(part in MUTATING or (part == 'run' and name in ('kubectl', 'fly', 'flyctl')) or
+                            (name == 'aws' and part.startswith(AWS_PREFIXES)) for part in w.lower().split(':'))
     if name == 'firebase' and words[:1] and words[0].startswith('emulators:'):
         return
     if name == 'gcloud' and ('storage', 'rsync') in zip(words, words[1:]):
@@ -1750,12 +1677,11 @@ def cloud(name, args, ctx):
     if first is not None and (words[first].lower() in CLOUD_LOCAL or (name == 'helm' and words[first] == 'repo')) \
             and not any(outward(w) for w in words[:first]):
         return   # a local group, with no outward verb among the option values before it
+    more = name in ('gcloud', 'az')
     for k, (w, sure) in enumerate(marked):
-        more = sure and name in ('gcloud', 'az')
-        if more and CLOUD_READ.match(w):
-            return   # what follows is a resource's name
-        if outward(w) or (more and {w, w.split('-')[0]} & (MUTATING | CLOUD_MORE)) or \
-                (name == 'az' and tuple(words[max(k - 1, 0):k + 1]) in AZ_RUNS):
+        more = more and not (sure and CLOUD_READ.match(w))   # after a read verb the extra words may be a resource's name
+        if outward(w) or (more and sure and {w, w.split('-')[0]} & (MUTATING | CLOUD_MORE)) or \
+                (more and name == 'az' and tuple(words[max(k - 1, 0):k + 1]) in AZ_RUNS):
             real(ctx, f'{name} {" ".join(words[:k + 1])}')
             return
 
@@ -1851,13 +1777,12 @@ def mcp(tool):
     place = '_'.join(split(server))
     if 'artifact' in place:
         return bool(ARTIFACT_OUTWARD & set(words))
-    if any(s in place for s in MCP_BROWSERS):
-        return False
-    mail_draft = 'draft' in words and (any(s in place for s in MCP_MAIL) or {'mail', 'email'} & set(words))
-    if MCP_OUTWARD.isdisjoint(words) and (mail_draft or any(s in place for s in MCP_PRIVATE)):
-        return False
-    if any(s in place for s in MCP_PRIVATE):
+    if MCP_OUTWARD & set(words) or ('create' in words and MCP_CREATE_OUTWARD & set(words)) or \
+            ('schedule' in words and MCP_SCHEDULED & set(words)):
         return True
+    mail_draft = 'draft' in words and (any(s in place for s in MCP_MAIL) or {'mail', 'email'} & set(words))
+    if mail_draft or any(s in place for s in MCP_BROWSERS + MCP_PRIVATE):
+        return False
     if '__'.join(parts[2:]) in MCP_LOOKUPS:
         return False
     while words and words[0] in split(server):   # notion-get-comments, slack_list_channels
@@ -1969,11 +1894,12 @@ def git_run(cwd, globals_, args, git_env=None):
     return r.stdout.decode('utf-8', 'replace')
 
 
-def read_paths(cwd, globals_, path, git_env=None, ignored=False, commit=False):
+def read_paths(cwd, globals_, path, git_env=None, ignored=False, commit=False, alone=False):
     """The text of a named path as git resolves it (globs, pathspec magic, a folder). ignored: git add -f, so files
     .gitignore names are listed too. commit: git commit <path>, which also takes the working copy of a file that is out
-    of the index but still on disk, ignored or not. A path that still holds a variable or matches nothing raises
-    Unreadable; past SCAN_FILES files or SCAN_BYTES bytes it raises TooBig."""
+    of the index but still on disk, ignored or not. alone: the command is one COMMIT_LINE, so no step of it can write the
+    path, and one that git rm took out passes. Else a path only the removed files match raises
+    Unreadable, as does one that still holds a variable or matches nothing. Past SCAN_FILES files or SCAN_BYTES bytes it raises TooBig."""
     path = os.path.expanduser(expand(path, cwd))
     if '$' in path:
         raise Unreadable(f'the path {path[:80]} holds a variable')
@@ -1981,19 +1907,22 @@ def read_paths(cwd, globals_, path, git_env=None, ignored=False, commit=False):
     listed = git_run(cwd, globals_, ['ls-files', '-z', '--full-name', '--cached', '--others',
                                      *([] if ignored else ['--exclude-standard']), '--', path], git_env)
     rels = [r for r in listed.split('\0') if r]
-    if commit or not rels:
-        removed = git_run(cwd, globals_, ['diff', '--cached', '--name-only', '-z', '--no-relative', '--no-renames',
-                                          '--no-ext-diff', '--diff-filter=D', '--', path], git_env)
-        rels += [r for r in removed.split('\0') if r]
-    if not rels:
-        raise Unreadable(f'the path {path[:80]} matches no file git knows')
     top = git_run(cwd, globals_, ['rev-parse', '--show-toplevel'], git_env).strip()
-    rels = [r for r in dict.fromkeys(rels) if os.path.isfile(os.path.join(top, r))]   # one gone from disk has no text
+    removed = []
+    if commit:
+        removed = [r for r in git_run(cwd, globals_, ['diff', '--cached', '--name-only', '-z', '--no-relative', '--no-renames',
+                                                      '--no-ext-diff', '--diff-filter=D', '--', path], git_env).split('\0') if r]
+    if not rels and not (removed and alone):
+        raise Unreadable(f'the path {path[:80]} matches no file git knows')
+    rels = list(dict.fromkeys(rels + [r for r in removed if os.path.isfile(os.path.join(top, r))]))
     if len(rels) > SCAN_FILES:
         raise TooBig(f'{path[:80]} holds more than {SCAN_FILES} files')
     out, total = [], 0
     for rel in rels:
-        with open(os.path.join(top, rel), 'rb') as fh:
+        f = os.path.join(top, rel)
+        if not os.path.isfile(f):
+            continue
+        with open(f, 'rb') as fh:
             data = fh.read(SCAN_BYTES - total + 1)
         total += len(data)
         if total > SCAN_BYTES:
@@ -2022,6 +1951,7 @@ def scan_commits(ctx):
         ctx.deny.append('`git commit`: the same command writes a file whose path the hook cannot tell, so what it would '
                         'commit cannot be scanned. Run the commit on its own, as a separate command.')
         return
+    alone = COMMIT_LINE.fullmatch(ctx.text) and not re.search(r'push|merge|delete|' + SHIPS.pattern, ctx.text, re.I)
     for cwd, globals_, paths, env in ctx.commits:
         try:
             # --no-relative: diff.relative would drop staged files outside the cwd from the scan
@@ -2036,7 +1966,7 @@ def scan_commits(ctx):
                 if any(w == full or w.startswith(full + os.sep) for w in ctx.written):
                     raise Unreadable(f'an earlier step of the same command writes {p[:80]}')
                 if full not in ctx.literal or os.path.exists(full):
-                    text += '\n' + read_paths(c, g, p, env, f, p in paths)
+                    text += '\n' + read_paths(c, g, p, env, f, p in paths, alone)
         except TooBig as e:
             opaque(ctx, f'a commit too big to scan for secrets ({str(e)[:120]})')
             continue
@@ -2122,6 +2052,8 @@ def analyse(hook):
             return ctx
         if not isinstance(command, str):
             raise Unreadable('command is not a string')
+        if harmless(command):
+            return ctx
         try:
             analyse_text(command, ctx)
         except Unreadable:   # a text the hook cannot split
