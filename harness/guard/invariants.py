@@ -737,6 +737,11 @@ def harmless(command):
     return bool(m and (m[1] or m[3] in HELPS.get(m[2], ())) or ENV_LINE.fullmatch(command))
 
 
+def asks_help(args):
+    """make and python -m tools only print their help when it is the last word. just may hand it to the recipe."""
+    return args[-1:] == ['--help'] and '--' not in args
+
+
 def ship_words(name, args, ctx):
     """A package runner's command is guarded by any word that says it ships, wherever the word sits."""
     word = next((a for a in args if SHIPS.search(a)), None)
@@ -1122,7 +1127,7 @@ def simple(words, redirects, bodies, ctx, depth, piped=None, fed=False):
         path = unmark(code).replace('.', '/') if mode == 'module' else unmark(code)   # -m scripts.deploy is scripts/deploy.py
         if mode != 'inline' and SHIP_FILE.match(path) and not {'--dry-run', '--help'} & set(args):
             real(ctx, f'{name} {os.path.basename(path)}')
-        if mode == 'module' and code in PUBLISH:   # python -m twine upload is twine upload
+        if mode == 'module' and code in PUBLISH and not asks_help(args):   # python -m twine upload is twine upload
             at = next(j for j, a in enumerate(args) if a == code or (short(a) and a.endswith('m' + code)))
             return simple([code, *args[at + 1:]], [], bodies, ctx, depth + 1)
         if mode == 'script' and os.path.basename(path) == 'manage.py':
@@ -1209,7 +1214,7 @@ def simple(words, redirects, bodies, ctx, depth, piped=None, fed=False):
         tool = plain[2 if plain[0] == 'workspace' else 0:][:1] if plain else []
         if tool and tool[0] in {*CLOUD, *RUNNER_BIN, *DEPLOYERS, *BARE_PUBLISHERS}:
             return simple(runner(args[args.index(tool[0]):], ctx, depth), [], bodies, ctx, depth + 1)
-    if name in MAKES and not {'-n', '--dry-run'} & set(args):
+    if name in MAKES and not {'-n', '--dry-run'} & set(args) and not (name in ('make', 'gmake') and asks_help(args)):
         target = next((a for a, before in zip(args, ['', *args]) if SHIPS.search(a) and '=' not in a and
                        not a.startswith('-') and before not in ('-C', '-f', '-I', '--directory', '--file')), None)
         if target:

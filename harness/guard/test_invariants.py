@@ -2172,6 +2172,12 @@ class HandsOffReview(unittest.TestCase):
              'python manage.py migrate', 'python manage.py test deploy', 'python manage.py deploy --dry-run',
              './manage.py test'))
 
+    def test_help_of_make_and_of_a_python_publisher_passes(self):
+        self.check_each(
+            ('make deploy', 'make deploy -- --help', 'just deploy --help', 'python3 -m twine upload dist/*',
+             'python3 -m twine upload -- --help', 'make deploy --help && make deploy'),
+            ('make deploy --help', 'gmake release --help', 'python3 -m twine upload --help', 'python -m poetry publish --help'))
+
     def test_f3_common_cloud_writes_surface(self):
         self.check_each(
             ('gcloud storage rsync dist gs://b --delete-unmatched-destination-objects',
