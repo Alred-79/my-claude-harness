@@ -10113,6 +10113,7 @@ class UsageHold(unittest.TestCase):
                      {'since': self.now, 'reason': 'usage', 'until': True}, {'since': self.now, 'reason': 'usage', 'until': self.now - 9},
                      {'since': self.now, 'reason': 'usage', 'until': self.now + 3 * 86400}, {'since': self.now, 'reason': 'other'},
                      {'since': self.now, 'reason': None}, {'since': self.now, 'reason': 5}):
+            self.state = own_state(self)   # each flag alone, since main chats may start only 3 agents at once
             self.write_flag(flag)
             self.assertIsNone(pause.since(), flag)
             pause.hold(self.sub(), sleep=self.never)
