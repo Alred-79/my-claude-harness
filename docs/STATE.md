@@ -1,4 +1,4 @@
-# State, 2026-12-28
+# State, 2026-12-29
 
 Where the work stands; finished work is taken out.
 
@@ -7,11 +7,11 @@ Where the work stands; finished work is taken out.
 - specs/save-cleanup.md: R1-R5 checked (2026-12-21); R3 changing in the save shrink (2026-12-24 18:56)
 
 ## Now
-- Release (new limits, handoffs, wrap-ups, fewer prompts, chat end record dropped): built, in review, not pushed.
+- Release (new limits, handoffs, wrap-ups, fewer prompts, chat end record dropped): reviewed clean on 2026-12-29 and approved by the user for push and install.
 - Trial week: real work from 2026-12-20, then cut what went unused.
 
 ## Next
-1. Release: finish the review, then ask for the push. Then use it for a week and note any everyday command the safety hook stops.
+1. Release: use it for a week and note any everyday command the safety hook stops.
 2. Count parallel launches after a week of real use.
 3. Trial week: restart open chats to load new hooks. See a SessionEnd release, a self-wake after reset and real Stop and SubagentStop payloads.
 
