@@ -265,8 +265,8 @@ not keep the spec a `Draft`. That's the only round of questions the check produc
 a subagent tool, read the document as that builder yourself.
 
 **Scenarios.** With the requirements, show up to 5 scenarios that each
-cross two or more of them (what the user does, then what they see), so
-one yes covers both. The save worker writes them to
+cross two or more of them (their numbers, what the user does, then what
+they see), so one yes covers both. The save worker writes them to
 `docs/plans/<name>-scenarios.md`. When your human partner is away or
 hands off is on, mark each one `assumed` and go on.
 
