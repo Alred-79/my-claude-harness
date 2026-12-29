@@ -1,0 +1,214 @@
+{
+ "date": "2026-12-29",
+ "claude": "2.1.358",
+ "seconds": 48,
+ "cost": 0.021,
+ "wiring": {
+  "PreToolUse": [
+   {
+    "matcher": "*",
+    "hooks": [
+     {
+      "script": "guard.py",
+      "timeout": 15
+     }
+    ]
+   },
+   {
+    "matcher": "*",
+    "hooks": [
+     {
+      "script": "route.py",
+      "timeout": 15
+     }
+    ]
+   },
+   {
+    "matcher": "Edit|Write|MultiEdit|NotebookEdit|Bash",
+    "hooks": [
+     {
+      "script": "lock.py",
+      "timeout": 15
+     }
+    ]
+   },
+   {
+    "matcher": "Bash",
+    "hooks": [
+     {
+      "script": "pushguard.py",
+      "timeout": 15
+     }
+    ]
+   },
+   {
+    "matcher": "^(Bash|Monitor|PowerShell|Edit|Write|MultiEdit|NotebookEdit|mcp__.*)$",
+    "hooks": [
+     {
+      "script": "invariants.py",
+      "timeout": 15,
+      "onFailure": "block"
+     }
+    ]
+   },
+   {
+    "matcher": "*",
+    "hooks": [
+     {
+      "script": "pause.py",
+      "timeout": 90000
+     }
+    ]
+   }
+  ],
+  "PostToolUse": [
+   {
+    "matcher": "*",
+    "hooks": [
+     {
+      "script": "guard.py",
+      "timeout": 15
+     },
+     {
+      "script": "autosave.py",
+      "timeout": 15
+     }
+    ]
+   }
+  ],
+  "UserPromptSubmit": [
+   {
+    "hooks": [
+     {
+      "script": "route.py",
+      "timeout": 15
+     },
+     {
+      "script": "autosave.py",
+      "timeout": 15
+     }
+    ]
+   }
+  ],
+  "SessionStart": [
+   {
+    "hooks": [
+     {
+      "script": "context.py",
+      "timeout": 15
+     }
+    ]
+   },
+   {
+    "hooks": [
+     {
+      "script": "project.py",
+      "timeout": 15
+     }
+    ]
+   },
+   {
+    "hooks": [
+     {
+      "script": "project.py --waiting",
+      "timeout": 15
+     }
+    ]
+   },
+   {
+    "matcher": "compact",
+    "hooks": [
+     {
+      "script": "route.py",
+      "timeout": 15
+     }
+    ]
+   }
+  ],
+  "PreCompact": [
+   {
+    "matcher": "manual",
+    "hooks": [
+     {
+      "script": "project.py",
+      "timeout": 120,
+      "onFailure": "block"
+     }
+    ]
+   },
+   {
+    "matcher": "auto",
+    "hooks": [
+     {
+      "script": "project.py",
+      "timeout": 15
+     }
+    ]
+   }
+  ],
+  "SubagentStart": [
+   {
+    "hooks": [
+     {
+      "script": "context.py",
+      "timeout": 15
+     },
+     {
+      "script": "route.py",
+      "timeout": 15
+     }
+    ]
+   }
+  ],
+  "SubagentStop": [
+   {
+    "hooks": [
+     {
+      "script": "route.py",
+      "timeout": 15
+     }
+    ]
+   },
+   {
+    "hooks": [
+     {
+      "script": "lock.py",
+      "timeout": 15
+     }
+    ]
+   }
+  ],
+  "Stop": [
+   {
+    "hooks": [
+     {
+      "script": "autosave.py",
+      "timeout": 15
+     },
+     {
+      "script": "wrapup.py",
+      "timeout": 15
+     }
+    ]
+   },
+   {
+    "hooks": [
+     {
+      "script": "lock.py",
+      "timeout": 15
+     }
+    ]
+   }
+  ],
+  "SessionEnd": [
+   {
+    "hooks": [
+     {
+      "script": "lock.py",
+      "timeout": 15
+     }
+    ]
+   }
+  ]
+ }
+}
