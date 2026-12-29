@@ -1361,6 +1361,30 @@ class Spawns(unittest.TestCase):
         self.assertFalse(self.denied(self.orchestrator(sid=self.sid + 'c')))
         self.assertTrue(self.denied(self.orchestrator(sid=self.sid + 'a')))   # one slot, in its own chat too
 
+    def test_a_child_that_works_on_after_its_heads_stop_still_counts(self):
+        path = self.head_with_workers()
+        kid = self.started('w0', self.sid, 'worker-sonnet')
+        self.says(path, self.STOPPED)
+        self.assertEqual(burst.subagents(), [])   # nothing shows yet that any of them goes on
+        soon = os.path.getmtime(path) + 1
+        self.says(kid, self.CALL)
+        os.utime(kid, (soon, soon))
+        self.assertEqual([s['child'] for s in burst.subagents()], ['w0', 'x0'])   # w0 works on, so what it waits on counts
+        self.says(kid, self.STOPPED)
+        self.assertEqual(burst.subagents(), [])   # stopped itself, a moment after its head
+
+    def test_an_agent_under_a_stopped_head_keeps_its_own_limit(self):
+        path = self.head_with_workers()   # w0 has one agent running
+        self.says(path, self.STOPPED)
+        passed = 0
+        for i in range(10):
+            if self.denied(self.spawn('Explore', parent='w0', parent_type='worker-sonnet')):
+                break
+            passed += 1
+            self.started(f'y{i}', self.sid, 'Explore')
+        self.assertEqual(passed, route.RUNNING['other'] - 1)
+        self.assertEqual([s['child'] for s in burst.subagents()], ['y0'])   # started after the stop
+
     def test_any_stopped_main_agent_frees_its_slot(self):
         for _ in range(route.MAIN_AGENTS_AT_ONCE):
             self.assertIsNone(self.spawn())
@@ -1417,7 +1441,7 @@ class Spawns(unittest.TestCase):
     def test_a_resume_after_a_stop_counts_again_and_binds_no_waiting_spawn(self):
         path = self.head_with_workers()
         self.says(path, self.STOPPED)
-        os.utime(path, (time.time() - 5, time.time() - 5))
+        time.sleep(.05)   # so that the resume is later than the stop on a coarse file clock too
         self.assertIsNone(self.orchestrator())   # waits for its own start
         self.assertEqual(len(burst.subagents()), 1)
         self.started('o0', self.sid)   # the message that woke it is not in its transcript yet

@@ -14,8 +14,8 @@
    At most ORCHESTRATORS_AT_ONCE `orchestrator` subagents, and MAIN_AGENTS_AT_ONCE agents that main chats started
    themselves (orchestrators included), run at once across all chats, "Retry:" included. A
    save takes no slot. A started one keeps its slot past RUN_TTL while its transcript or a child's
-   still changes within RUN_TTL. An interrupted one (TaskStop) and everything under it stop counting at once: no hook
-   fires for that, so the end of its transcript is read (live()).
+   still changes within RUN_TTL. An interrupted one (TaskStop) and what stopped with it stop counting at once: no hook
+   fires for that, so the end of its transcript is read. A child that works on after that stop still counts (live()).
    Only the main chat starts an orchestrator. One near its limit ends on a block that opens `HANDOFF: <plan path>`, and
    the main chat starts the next one from it, so a chain is one running agent and one slot.
    burst.py's limits across all chats are applied here too, so that only a call that may start is recorded.
@@ -245,14 +245,29 @@ def sound(spawns):
             and all(isinstance(s.get(k), (str, type(None))) for k in ('child', 'parent'))]
 
 
+def written(s):
+    """When this agent's transcript last changed, 0 when that cannot be told."""
+    try:
+        return os.path.getmtime(s['log'])
+    except (KeyError, TypeError, ValueError, OSError):
+        return 0
+
+
 def live(spawns):
-    """The spawn records without the interrupted agents and everything under them, spawns still waiting to start too."""
+    """The spawn records without the interrupted agents and what stopped with them, spawns still waiting to start too. An
+    agent under a stopped one works on, and counts with all under it, when its transcript changed or it was started after
+    that stop. One that works on but writes nothing, as in a long command, is missed until its next row."""
     spawns = sound(spawns)
-    gone, found = {s['child'] for s in spawns if interrupted(s)}, True
+    gone = {s['child']: written(s) for s in spawns if interrupted(s)}   # each stopped agent and when it stopped
+
+    def ended(s):
+        stop = gone.get(s.get('parent'))
+        return stop is not None and max(s['t'], written(s)) <= stop
+    found = True
     while found:
-        found = {s['child'] for s in spawns if s.get('child') and s.get('parent') in gone} - gone
-        gone |= found
-    return [s for s in spawns if s.get('child') not in gone and s.get('parent') not in gone]
+        found = {s['child']: gone[s['parent']] for s in spawns if s.get('child') and s['child'] not in gone and ended(s)}
+        gone.update(found)
+    return [s for s in spawns if s.get('child') not in gone and not ended(s)]
 
 
 def busy_on(s, spawns, now):
@@ -378,7 +393,8 @@ def check_spawn(hook, kind, prompt, description='', full=None):
     if kind == 'orchestrator' and tier != 'main':
         return NESTED_ORCHESTRATOR
     with SpawnLog(session) as log:
-        mine = [s for s in live(log.data['spawns']) if s['parent'] == parent and running(s, now)]
+        # An agent's own children count against its own limit whatever became of the agents above it.
+        mine = [s for s in sound(log.data['spawns']) if s.get('parent') == parent and running(s, now) and not interrupted(s)]
         if tier == 'orchestrator':
             left = ORCHESTRATOR_SPAWNS - log.data['counts'].get(parent, 0)
             if left <= 0:

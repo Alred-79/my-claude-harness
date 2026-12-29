@@ -184,7 +184,7 @@ def same(a, b):
 def subagents(within=None):
     """Running subagents of every chat, from the router's spawn logs. With `within` seconds, every started one not yet
     stopped and no older than that, which may be past the age at which it still counts as running. An interrupted one and
-    all under it count in neither. A log that makes no sense counts none, and the others still count."""
+    what stopped with it (route.live) count in neither. A log that makes no sense counts none, and the others still count."""
     import route
     now, found = time.time(), []
     for path in glob.glob(state_file('spawns-*.json')):
