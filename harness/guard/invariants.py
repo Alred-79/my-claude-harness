@@ -16,6 +16,12 @@ The rule for a command:
    refused, and the agent is told to run it as its own command. Any git add, commit, checkout and the like counts there,
    even one that would pass alone.
 
+A few closed forms pass. Each of the first three must be the whole command:
+- `<tool> <verb> [<word>] --help` for a known tool and verb (HELPS), and `git <verb> --help`
+- `source <literal>.env` or `. <literal>.env`
+- one literal `git commit -m <msg> -- <paths>` may name a file that git rm took out before
+- a backtick inside inline python3 or pypy3 code starts nothing, unless the shell itself would expand it
+
 Variables are not followed. A $VAR in the command name passes unless another word is a guarded one (push, merge, delete,
 comment and the like). One in a git, gh,
 package or cloud verb, or among the words of a git verb that can sweep, is not read. Neither is text piped into a shell,
@@ -33,8 +39,9 @@ hold a whole FORCED entry, a test file (deploy.test.ts) and a test filter includ
 judged by the same three words, a shell script by its name and a Python or Node script, module or manage.py command only when
 it is named exactly deploy, publish or release. So a deploy inside a script with another name passes, and npx eslint src/deploy.ts is refused.
 PowerShell is read with Unix shell rules.
-The word --dry-run passes npm, yarn, cargo, semantic-release, lerna and the like even when a later word (false, -d=false)
-turns it off. gsutil and bq are not judged. Inline code that builds the name of its call from parts passes.
+Where --dry-run counts (npm publish, cargo, semantic-release, lerna, make, a Python or Node deploy script, manage.py, gcloud
+storage rsync) it is taken at its word. So a form that switches it off again (--dry-run --no-dry-run, --dry-run false) passes,
+and so does a tool that ignores the flag. For git the last one wins. gsutil and bq are not judged. Inline code that builds the name of its call from parts passes.
 MCP tools are judged by name: a server's tool that starts with a read verb and still changes something passes. So do
 shell, git and gh aliases and git config set elsewhere, a deploy tool not listed here, SQL from a file or a pipe, gcloud
 and az verbs not listed, a command run in a container (docker compose exec), curl and wget, git apply or
