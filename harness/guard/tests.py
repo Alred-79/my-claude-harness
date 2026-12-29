@@ -1309,6 +1309,31 @@ class Spawns(unittest.TestCase):
         with unittest.mock.patch('time.time', return_value=later):
             self.assertFalse(self.denied(self.orchestrator(sid=self.sid + 'c')))
 
+    def test_a_worker_that_writes_for_over_an_hour_keeps_its_place_in_every_limit(self):
+        """The limit per parent and the limit of 20 across all chats, as the two limits on main agents already do."""
+        logs = []
+        for head, workers in (('o0', 6), ('o1', 6), ('o2', 4)):   # with their heads 19 agents
+            self.assertIsNone(self.orchestrator(sid=self.sid + head))
+            logs.append(self.started(head, self.sid + head))
+            for i in range(workers):
+                self.assertIsNone(self.spawn(parent=head, parent_type='orchestrator', sid=self.sid + head))
+                logs.append(self.started(f'{head}w{i}', self.sid + head, 'worker-sonnet'))
+        later = time.time() + 65 * 60
+        for path in logs:
+            os.utime(path, (later, later))
+        for name in os.listdir(route.STATE):   # no spawn event for a long time
+            os.utime(os.path.join(route.STATE, name), (later - 3900, later - 3900))
+        with unittest.mock.patch('time.time', return_value=later):
+            self.assertEqual(len(burst.subagents()), 19)
+            out = self.spawn(parent='o0', parent_type='orchestrator', sid=self.sid + 'o0')
+            self.assertIn('6 subagents running and the limit is 6', self.reason(out))
+            self.assertIsNone(self.spawn(parent='o2', parent_type='orchestrator', sid=self.sid + 'o2'))   # the twentieth
+            out = self.spawn(parent='o2', parent_type='orchestrator', sid=self.sid + 'o2')
+            self.assertIn('the limit is 20', self.reason(out))
+        with unittest.mock.patch('time.time', return_value=later + route.RUN_TTL + 1):   # all quiet for over an hour
+            self.assertEqual(burst.subagents(), [])
+            self.assertIsNone(self.spawn(parent='o0', parent_type='orchestrator', sid=self.sid + 'o0'))
+
     def test_a_started_orchestrator_with_no_transcript_still_ages_out(self):
         for i in range(route.ORCHESTRATORS_AT_ONCE):
             self.orchestrator(sid=self.sid + 'a')

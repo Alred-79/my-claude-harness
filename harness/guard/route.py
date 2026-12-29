@@ -294,6 +294,12 @@ def busy_on(s, spawns, now):
     return False
 
 
+def active(s, spawns, now):
+    """Whether a spawn record counts as running, by its age or, past RUN_TTL, by what it or a child under it (in `spawns`,
+    its chat's log) still writes."""
+    return running(s, now) or busy_on(s, spawns, now)
+
+
 NESTED_ORCHESTRATOR = ('Not started: only the main chat starts an orchestrator. Do the work with workers yourself. If you are '
                        'near your limit, end your turn on a block whose first line is `HANDOFF: <plan path>` and the '
                        'main chat starts the next one from it.')
@@ -325,7 +331,7 @@ def is_main_agent(s, now, spawns=()):
     """Whether a spawn record is a running agent that a main chat started itself (not a save). A started one keeps its
     place past RUN_TTL while it or a child under it (in `spawns`, its chat's log) still writes its transcript."""
     return (isinstance(s, dict) and s.get('parent') == 'main' and not s.get('save')
-            and isinstance(s.get('t'), (int, float)) and (running(s, now) or busy_on(s, spawns, now)))
+            and isinstance(s.get('t'), (int, float)) and active(s, spawns, now))
 
 
 def main_agents(log, now):
@@ -394,7 +400,8 @@ def check_spawn(hook, kind, prompt, description='', full=None):
         return NESTED_ORCHESTRATOR
     with SpawnLog(session) as log:
         # An agent's own children count against its own limit whatever became of the agents above it.
-        mine = [s for s in sound(log.data['spawns']) if s.get('parent') == parent and running(s, now) and not interrupted(s)]
+        spawns = sound(log.data['spawns'])
+        mine = [s for s in spawns if s.get('parent') == parent and active(s, spawns, now) and not interrupted(s)]
         if tier == 'orchestrator':
             left = ORCHESTRATOR_SPAWNS - log.data['counts'].get(parent, 0)
             if left <= 0:

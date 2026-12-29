@@ -182,16 +182,17 @@ def same(a, b):
 
 
 def subagents(within=None):
-    """Running subagents of every chat, from the router's spawn logs. With `within` seconds, every started one not yet
+    """Running subagents of every chat, from the router's spawn logs (route.active). With `within` seconds, every started one not yet
     stopped and no older than that, which may be past the age at which it still counts as running. An interrupted one and
     what stopped with it (route.live) count in neither. A log that makes no sense counts none, and the others still count."""
     import route
     now, found = time.time(), []
     for path in glob.glob(state_file('spawns-*.json')):
         with contextlib.suppress(OSError, AttributeError, KeyError, TypeError):
-            if now - os.path.getmtime(path) < (within or route.RUN_TTL):
-                found += [s for s in route.live((read(os.path.basename(path)) or {}).get('spawns', []))
-                          if (route.running(s, now) if within is None else
+            if now - os.path.getmtime(path) < (within or route.IDLE_LOG):
+                spawns = route.sound((read(os.path.basename(path)) or {}).get('spawns', []))
+                found += [s for s in route.live(spawns)
+                          if (route.active(s, spawns, now) if within is None else
                               s.get('child') and not s.get('stopped') and now - s['t'] < within)]
     return found
 
