@@ -1639,56 +1639,48 @@ class DryRun(unittest.TestCase):
 
 
 class DryRunOfTools(unittest.TestCase):
-    """--dry-run of the other tools: read up to --, the last word wins, and a form that may not be one is held."""
+    """--dry-run of the other tools: a few pass with the plain word --dry-run, all others are held."""
 
     def test_a_dry_run_passes(self):
-        allows(self, 'npm publish --dry-run', 'npm publish --dry-run=true', 'npm publish --no-dry-run --dry-run',
-               'npm publish --dry-run --access public', 'pnpm publish --dry-run', 'yarn publish --dry-run',
-               'cargo publish --dry-run', 'python3 deploy.py --dry-run', 'python3 deploy.py --mode --dry-run', 'make deploy -n',
-               'make --dry-run deploy', 'aws s3 sync . s3://b --dryrun', 'aws ec2 run-instances --dry-run',
-               'gcloud storage rsync d gs://b --dry-run')
+        allows(self, 'npm publish --dry-run', 'npm publish --dry-run --access public', 'pnpm publish --dry-run',
+               'yarn publish --dry-run', 'cargo publish --dry-run', 'semantic-release --dry-run', 'lerna publish --dry-run',
+               'python3 deploy.py --dry-run', 'make deploy -n', 'make --dry-run deploy', 'gcloud storage rsync d gs://b --dry-run')
 
-    def test_a_dry_run_of_kubectl_helm_wrangler_and_semantic_release_passes(self):
-        allows(self, 'kubectl apply -f x.yaml --dry-run=client', 'kubectl apply --dry-run=server -f x.yaml',
-               'kubectl apply --server-side --dry-run=server -f x.yaml', 'kubectl -n web delete pod x --dry-run=client',
-               'kubectl create deployment x --image=y --dry-run=client -o yaml', 'kubectl apply -f x.yaml --dry-run',
-               'helm install a ./c --dry-run', 'helm upgrade a ./c --install --dry-run=server', 'helm uninstall a --dry-run',
-               'helm rollback a 1 --dry-run --debug', 'helm upgrade a ./c --debug --dry-run', 'wrangler deploy --dry-run',
-               'npx wrangler deploy --dry-run --outdir dist', 'semantic-release --dry-run', 'npx semantic-release --dry-run',
-               'npx -y semantic-release@24 --dry-run --no-ci')
-
-    def test_a_dry_run_that_is_off_or_may_not_be_one_is_held(self):
-        for tool, verb in (('npm', 'publish'), ('pnpm', 'publish'), ('yarn', 'publish'), ('cargo', 'publish'), ('make', 'deploy'),
-                           ('python3', 'deploy.py'), ('python3', 'manage.py deploy'), ('aws', 'ec2 run-instances'),
-                           ('gcloud', 'storage rsync d gs://b'), ('kubectl', 'apply -f x.yaml'), ('helm', 'install a ./c'),
-                           ('wrangler', 'deploy'), ('semantic-release', ''), ('npx semantic-release', ''), ('npx wrangler', 'deploy')):
-            for dry in ('--dry-run false', '--dry-run 0', '--dry-run no', '--dry-run none', '--dry-run=false', '--dry-run=',
-                        '--dry-run=$X', '--dry-run=maybe', '--dry-run --no-dry-run', '--dry-run --dry-run=false', '--dryRun',
-                        '--dry-run --dryRun=false', '--dry-run --no-dry', '-- --dry-run', '--no-dry-run'):
-                decision, _ = decide(payload(command=f'{tool} {verb} {dry}'))
-                self.assertEqual(decision, 'ask', (tool, verb, dry))
-        for command in ('npm publish --dry-run $X', 'yarn publish --dry-run "$X"', 'kubectl apply -f x --dry-run $X',
-                        'helm install a ./c --dry-run $X', 'semantic-release --dry-run $X', 'npm publish --dryrun',
-                        'npm publish --dry-run=client', 'kubectl apply -f x --dry-run=none',
-                        'helm install a ./c --set --dry-run', 'kubectl apply -f --dry-run=client', 'wrangler deploy --name --dry-run',
-                        'semantic-release --branches --dry-run'):
+    def test_a_dry_run_of_a_cloud_tool_or_behind_a_runner_is_held(self):
+        for command in ('kubectl apply -f x.yaml --dry-run=client', 'kubectl apply -f x.yaml --dry-run=client $X',
+                        'kubectl delete --raw /api/v1/x --dry-run=client', 'kubectl delete pod x --dry-run', 'helm install a ./c --dry-run',
+                        'helm upgrade a ./c --install --dry-run=server', 'wrangler deploy --dry-run', 'npx wrangler deploy --dry-run',
+                        'npx semantic-release --dry-run', 'npx semantic-release --dry-run -d=false', 'npx lerna publish --dry-run',
+                        'vercel deploy --dry-run', 'terraform apply --dry-run', 'npm run deploy --dry-run',
+                        'npm publish --dry-run=false', 'aws s3 sync . s3://b --dryrun', 'aws s3 rm s3://b/x --dryrun',
+                        'aws ec2 run-instances --dry-run', 'aws ec2 terminate-instances --instance-ids x --dry-run $X'):
             self.assertEqual(decide(payload(command=command))[0], 'ask', command)
 
-    def test_a_tool_or_verb_whose_dry_run_is_not_known_is_held(self):
-        for command in ('wrangler pages deploy dist --dry-run', 'npx wrangler pages deploy dist --dry-run',
-                        'wrangler versions deploy --dry-run', 'wrangler delete --dry-run', 'kubectl edit pod x --dry-run=client',
-                        'kubectl plug delete x --dry-run=client', 'kubectl run x --image=y exec --dry-run=client',
-                        'helm push a oci://x --dry-run', 'lerna publish --dry-run', 'changeset publish --dry-run',
-                        'sst deploy --dry-run', 'np --dry-run', 'gh-pages -d dist --dry-run', 'npx np --dry-run',
-                        'npx lerna publish --dry-run', 'npx gh-pages -d dist --dry-run', 'npx -p x semantic-release --dry-run',
-                        'npx deploy-it --dry-run', 'vercel deploy --dry-run', 'terraform apply --dry-run',
-                        'semantic-release --dry-run && semantic-release', 'npm run deploy --dry-run'):
-            self.assertEqual(decide(payload(command=command))[0], 'ask', command)
 
-    def test_a_git_dry_run_that_is_turned_off_does_not_count(self):
-        for command in ('git push --dry-run=false origin main', 'git push --dry-run false', 'git push --dry-run=0'):
-            surfaces(self, command, 'git push')
-        denies(self, 'git add --dry-run=no .')
+class HeldAsBefore(unittest.TestCase):
+    """Commands an earlier version held and a false alarm fix let through by accident."""
+
+    def test_an_option_value_is_data_only_after_a_word_that_names_what_runs(self):
+        for command in ('npx --name deploy', 'npx --env deploy', 'npx -p x --env deploy', 'npm run --env deploy', 'npm run --mode deploy',
+                        'npm --prefix web run --env deploy', 'yarn --mode deploy', 'yarn workspace web --mode deploy',
+                        'pnpm --filter web --mode deploy', 'pnpm --mode deploy', 'npx deploy.test.ts', 'npm run deploy.spec.js',
+                        'npx supabase --env db push', 'npx prisma --name migrate reset', 'npx prisma migrate --name reset',
+                        'npx drizzle-kit push --name --force'):
+            self.assertEqual(decide(payload(command=command))[0], 'ask', command)
+        allows(self, 'npx vite build --mode release', 'npm start -- --mode release', 'npx --yes prisma migrate dev --name reset',
+               'yarn workspace web build --mode release', 'npm run --silent build -- --mode release')
+
+    def test_an_aws_verb_after_an_option_that_may_take_no_value_is_held(self):
+        for command in ('aws --cli-auto-prompt lambda delete-function --function-name x', 'aws --cli-auto-prompt s3 cp ls s3://b',
+                        'aws lambda --cli-auto-prompt delete-function --function-name x', 'aws --cli-auto-prompt sns publish --message x',
+                        'aws --cli-auto-prompt s3 rm help'):
+            self.assertEqual(decide(payload(command=command))[0], 'ask', command)
+        allows(self, 'aws --output json s3 ls', 'aws --profile p sts get-caller-identity', 'aws --profile p configure list',
+               'aws --no-cli-pager lambda list-functions --max-items 5', 'aws deploy list-deployments')
+
+    def test_a_changing_word_in_a_gcloud_rsync_is_held(self):
+        for command in ('gcloud storage rsync gs://a rm', 'gcloud storage rsync cp ./x'):
+            self.assertEqual(decide(payload(command=command))[0], 'ask', command)
 
 
 class TestFilters(unittest.TestCase):
@@ -1887,7 +1879,7 @@ class Regressions(unittest.TestCase):
                         'npx lerna publish', 'npx @changesets/cli publish', 'npx sst deploy --stage prod', 'pnpm sst deploy',
                         'npx convex deploy', 'npx eas-cli submit', 'npx supabase functions deploy f', 'npx gh-pages -d dist',
                         'yarn gh-pages -d dist', 'npx semantic-release', 'npx np', 'supabase functions deploy f',
-                        'npx semantic-release --dry-run false'):
+                        'npx semantic-release --dry-run'):
             surfaces(self, command, '')
         allows(self, 'npx sst dev', 'npx convex dev', 'npx changeset', 'npx changeset version', 'npx lerna run build',
                'npx supabase start', 'npx eas-cli build', 'npx gh-pages --help')
@@ -1945,7 +1937,7 @@ CLOUD_READS = [
     'aws sts get-caller-identity --profile deploy', 'aws ec2 describe-instances --region r', 'aws logs tail /aws/lambda/f --follow',
     'aws logs filter-log-events --log-group-name g', 'aws logs start-query --log-group-name g', 'aws dynamodb scan --table-name t',
     'aws dynamodb batch-get-item --request-items file://x', 'aws s3api head-object --bucket b --key k',
-    'aws s3 sync . s3://b --dryrun', 'aws ec2 run-instances --dry-run', 'gh api "repos/$O/$R/pulls"',
+    'gh api "repos/$O/$R/pulls"',
     'aws s3api list-buckets', 'aws s3 presign s3://b/k', 'aws cloudformation wait stack-create-complete --stack-name s',
     'aws cloudformation validate-template --template-body file://t', 'aws configure list', 'aws sso login', 'aws help',
     'aws ec2 help', 'aws --version', 'aws ecr get-login-password | docker login -u AWS --password-stdin x',
