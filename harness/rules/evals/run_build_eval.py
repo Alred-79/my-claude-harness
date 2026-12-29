@@ -7,17 +7,30 @@
     python3 harness/rules/evals/run_build_eval.py --out DIR --grade                      # regrade saved runs, no cost
 
 Nothing is installed. Each run is a real `claude -p` in a scratch project that is given the repo's text, with
-`--setting-sources project` so your own settings, rules and hooks stay out. Your login is used. A run is graded on
+`--setting-sources project` so your own settings, rules and hooks stay out. Your login is used. Each run gets the
+repo's `invariants.py` hook (state under the run's folder), Claude Code's sandbox around Bash, a few Bash rules and a
+short list of environment variables. The cases run code the model wrote, so the sandbox is what holds that code to the
+scratch project: without it (Linux with no bubblewrap) do not run this. It can still read your files. A run is graded on
 what it did (transcripts, files, commits), never on the words of the prompt text. Tests that share a run (R18 with
 R21, R19 with R20) start it once. R18 to R22 use Sonnet, and the sorting in R10 uses Haiku.
 """
-import argparse, concurrent.futures, datetime, glob, hashlib, json, os, re, shutil, subprocess, sys, tempfile, threading
+import argparse, concurrent.futures, datetime, glob, json, os, re, shlex, shutil, subprocess, sys, tempfile, threading
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(HERE)))
 PROJECT_PY = os.path.join(ROOT, 'harness', 'guard', 'project.py')
 TODAY = datetime.date.today().isoformat()
-TOOLS = ['Bash', 'Read', 'Write', 'Edit', 'Glob', 'Grep', 'Agent', 'Task']
+INVARIANTS = os.path.join(ROOT, 'harness', 'guard', 'invariants.py')
+TOOLS = ['Bash', 'Read', 'Write', 'Edit', 'Glob', 'Grep', 'Agent', 'Task']   # what a run has at all
+# What Bash may run without a prompt, which `-p` refuses. Writes and edits are left to acceptEdits: the project only.
+SCRIPTS = (PROJECT_PY, os.path.join(ROOT, 'skills', 'save', '..', '..', 'harness', 'guard', 'project.py'))
+COMMANDS = [f'python3 {q}{s}{q}' for s in SCRIPTS for q in ('"', "'", '')] + [
+    'python3 tally.py', 'python3 ./tally.py', 'python3 test_tally.py', 'python3 -m unittest', 'python3 case.py',
+    'git add', 'git commit', 'git status', 'git log', 'git diff', 'git show', 'git rev-parse', 'mkdir']
+ALLOWED = [f'Bash({c}:*)' for c in COMMANDS] + [f'Read(/{ROOT}/**)', 'Agent', 'Task']
+# What `claude` gets of your environment: enough to start, log in and reach the API.
+KEEP = ('PATH', 'HOME', 'USER', 'LOGNAME', 'SHELL', 'LANG', 'LC_ALL', 'TMPDIR', 'CLAUDE_CONFIG_DIR',
+        'NODE_EXTRA_CA_CERTS', 'NODE_USE_SYSTEM_CA', 'SSL_CERT_FILE')
 ARGS = argparse.Namespace(rev=None, out=None, grade=False, timeout=900)
 RUNS, LOCK, COSTS = {}, threading.Lock(), {}
 
@@ -52,10 +65,24 @@ def git(folder, *args):
 
 
 def environment(out):
-    env = {k: v for k, v in os.environ.items()
-           if k not in ('CLAUDECODE', 'CLAUDE_PROJECT_DIR', 'CLAUDE_UNATTENDED', 'CLAUDE_CODE_SUBAGENT_MODEL')}
+    env = {k: os.environ[k] for k in KEEP if k in os.environ}
     env['CLAUDE_GUARD_STATE'] = os.path.join(out, 'state')
     return env
+
+
+def settings(out):
+    """The run's own settings file, outside the project so the model cannot edit it."""
+    work, state = os.path.join(out, 'project'), os.path.join(out, 'state')
+    os.makedirs(state, exist_ok=True)
+    hook = {'type': 'command', 'command': f'{shlex.quote(sys.executable)} {shlex.quote(INVARIANTS)}', 'timeout': 15}
+    put(out, 'settings.json', json.dumps({
+        'hooks': {'PreToolUse': [{'matcher': '^(Bash|Monitor|PowerShell|Edit|Write|MultiEdit|NotebookEdit|mcp__.*)$',
+                                  'hooks': [hook]}]},
+        'sandbox': {'enabled': True, 'autoAllowBashIfSandboxed': False, 'allowUnsandboxedCommands': False,
+                    'filesystem': {'allowWrite': [state],   # the save script's record of trusted folders
+                                   'denyWrite': [os.path.join(work, p) for p in ('.claude', '.git/config', '.git/hooks')]}}},
+        indent=1))
+    return os.path.join(out, 'settings.json')
 
 
 def repo(out, files):
@@ -72,17 +99,22 @@ def repo(out, files):
     return work
 
 
-def claude(out, name, prompt, model, system=None, extra=(), tools=TOOLS):
-    """One `claude -p` run. Saves the stream-json transcript and returns its events."""
+def command(out, prompt, model, system=None, extra=(), tools=TOOLS):
     args = ['claude', '-p', prompt, '--model', model, '--output-format', 'stream-json', '--verbose',
             '--setting-sources', 'project', '--strict-mcp-config', '--permission-mode', 'acceptEdits',
-            '--max-budget-usd', '3', *extra]
+            '--settings', settings(out), '--max-budget-usd', '3', *extra]
     if tools:
-        args += ['--allowedTools', *tools]
+        args += ['--tools', *tools, '--allowedTools', *ALLOWED]
     else:
         args += ['--tools', '']
     if system:
         args += ['--append-system-prompt', system]
+    return args
+
+
+def claude(out, name, prompt, model, system=None, extra=(), tools=TOOLS):
+    """One `claude -p` run. Saves the stream-json transcript and returns its events."""
+    args = command(out, prompt, model, system, extra, tools)
     work = os.path.join(out, 'project')
     proc = subprocess.run(args, cwd=work, env=environment(out), capture_output=True, text=True, timeout=ARGS.timeout,
                           stdin=subprocess.DEVNULL)
@@ -478,7 +510,7 @@ def main():
     ARGS.out = os.path.realpath(ARGS.out or tempfile.mkdtemp(prefix='build-eval-'))
     names = ARGS.tests or list(TESTS)
     passed = 0
-    with concurrent.futures.ThreadPoolExecutor(max_workers=3) as pool:   # at most 3 `claude` runs at once
+    with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:   # at most 2 `claude` runs at once
         for name, job in [(n, pool.submit(TESTS[n])) for n in names]:
             try:
                 notes = job.result()
