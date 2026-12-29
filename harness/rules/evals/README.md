@@ -28,4 +28,4 @@ python3 harness/rules/evals/run_build_eval.py --rev <commit> <test>   # on the t
 python3 harness/rules/evals/run_build_eval.py --out <dir> --grade <test>   # regrade, free
 ```
 
-It installs nothing and uses your login. Each run gets the repo's `invariants.py` hook, the Claude Code sandbox around Bash (writes in the run's folders and Claude's temp folder only, no network), a few Bash rules and a short list of environment variables. The model writes code that the run then executes, so the sandbox is the real limit. It is built into macOS; on Linux it needs bubblewrap. Sandboxed code can still read your files.
+It installs nothing and uses your login. Each run gets the repo's `invariants.py` hook, the Claude Code sandbox around Bash (writes in the run's folders and Claude's temp folder only, no network), a few Bash rules and a short list of environment variables. The model writes code that the run then executes, so the sandbox is the real limit. It is built into macOS; on Linux it needs bubblewrap and socat. The script stops without it, and `failIfUnavailable` makes `claude` stop too. Sandboxed code can still read your files.

@@ -10,8 +10,8 @@ Nothing is installed. Each run is a real `claude -p` in a scratch project that i
 `--setting-sources project` so your own settings, rules and hooks stay out. Your login is used. Each run gets the
 repo's `invariants.py` hook (state under the run's folder), Claude Code's sandbox around Bash, a few Bash rules and a
 short list of environment variables. The cases run code the model wrote, so the sandbox is what holds that code to the
-scratch project: without it (Linux with no bubblewrap) do not run this. It can still read your files. A run is graded on
-what it did (transcripts, files, commits), never on the words of the prompt text. Tests that share a run (R18 with
+scratch project, so the script stops if the sandbox is missing (Linux needs bubblewrap and socat). It can still read your
+files. A run is graded on what it did (transcripts, files, commits), never on the words of the prompt text. Tests that share a run (R18 with
 R21, R19 with R20) start it once. R18 to R22 use Sonnet, and the sorting in R10 uses Haiku.
 """
 import argparse, concurrent.futures, datetime, glob, json, os, re, shlex, shutil, subprocess, sys, tempfile, threading
@@ -61,7 +61,9 @@ def read(path):
 
 
 def git(folder, *args):
-    return subprocess.run(['git', '-C', folder, *args], check=True, capture_output=True, text=True).stdout
+    # A run may have left git config or hooks behind, and this git is not sandboxed.
+    safe = ['-c', 'core.fsmonitor=false', '-c', 'core.hooksPath=/dev/null']
+    return subprocess.run(['git', *safe, '-C', folder, *args], check=True, capture_output=True, text=True).stdout
 
 
 def environment(out):
@@ -78,11 +80,22 @@ def settings(out):
     put(out, 'settings.json', json.dumps({
         'hooks': {'PreToolUse': [{'matcher': '^(Bash|Monitor|PowerShell|Edit|Write|MultiEdit|NotebookEdit|mcp__.*)$',
                                   'hooks': [hook]}]},
-        'sandbox': {'enabled': True, 'autoAllowBashIfSandboxed': False, 'allowUnsandboxedCommands': False,
+        'sandbox': {'enabled': True, 'failIfUnavailable': True, 'autoAllowBashIfSandboxed': False,
+                    'allowUnsandboxedCommands': False,
                     'filesystem': {'allowWrite': [state],   # the save script's record of trusted folders
-                                   'denyWrite': [os.path.join(work, p) for p in ('.claude', '.git/config', '.git/hooks')]}}},
+                                   'denyWrite': [os.path.join(work, p) for p in (
+                                       '.claude', '.git/config', '.git/config.worktree', '.git/commondir', '.git/hooks',
+                                       '.git/info')]}}},
         indent=1))
     return os.path.join(out, 'settings.json')
+
+
+def sandbox_missing():
+    """What Claude Code's sandbox needs and this machine lacks, or ''."""
+    need = {'darwin': ['sandbox-exec'], 'linux': ['bwrap', 'socat']}.get(sys.platform)
+    if need is None:
+        return f'a sandbox for {sys.platform}'
+    return ', '.join(c for c in need if not shutil.which(c))
 
 
 def repo(out, files):
@@ -258,7 +271,7 @@ def commits(work):
     """(removed, added) decision lines of docs/PROJECT.md for each commit after the first."""
     found = []
     for sha in git(work, 'rev-list', '--reverse', 'HEAD').split()[1:]:
-        diff = git(work, 'show', '--format=', '-U0', sha, '--', 'docs/PROJECT.md').splitlines()
+        diff = git(work, 'show', '--no-ext-diff', '--no-textconv', '--format=', '-U0', sha, '--', 'docs/PROJECT.md').splitlines()
         found.append(([x[1:] for x in diff if x.startswith('- ') or x.startswith('--') and not x.startswith('---')],
                       [x[1:] for x in diff if x.startswith('+-')]))
     return found
@@ -508,6 +521,8 @@ def main():
     unknown = [n for n in ARGS.tests if n not in TESTS]
     if unknown or ARGS.grade and not ARGS.out:
         ap.error(f'unknown test: {", ".join(unknown)}' if unknown else '--grade needs --out')
+    if not ARGS.grade and sandbox_missing():
+        ap.error(f'no sandbox, nothing was run: missing {sandbox_missing()}')
     ARGS.out = os.path.realpath(ARGS.out or tempfile.mkdtemp(prefix='build-eval-'))
     names = ARGS.tests or list(TESTS)
     passed = 0
