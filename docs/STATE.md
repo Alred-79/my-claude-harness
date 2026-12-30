@@ -1,4 +1,4 @@
-# State, 2026-12-29
+# State, 2026-12-30
 
 Where the work stands; finished work is taken out.
 
@@ -7,7 +7,7 @@ Where the work stands; finished work is taken out.
 - specs/save-cleanup.md: R1-R5 checked (2026-12-21); R3 changing in the save shrink (2026-12-24 18:56)
 
 ## Now
-- Release 2 is built and reviewed. It waits for the go, then the push and the install. Left out: R25 to R28, since the save system is being rethought, and the wake for held jobs.
+- Release 2 is pushed (276f3e4) and installed live on 2026-12-30. The smoke test passed. Two installed tests fail, see Open. Left out: R25 to R28, since the save system is being rethought, and the wake for held jobs.
 - Trial week: real work from 2026-12-20, then cut what went unused.
 
 ## Next
@@ -17,6 +17,7 @@ Where the work stands; finished work is taken out.
 4. Review the next release's keep or drop table on 2027-02-28.
 
 ## Open
+- Two tests fail in the installed copy of release 2. `test_r5_quick_text_speaks_of_this_message` imports `skills_doc`, which is only in the repo; it needs a repo check. `test_long_commands_are_checked_quickly` takes about 0.21 s against a 0.2 s limit on a 400,000 character command, in the repo copy too.
 - User: may PROJECT.md reverse its save line?
 - Re-auth context7 in /mcp.
 - docs/STATE.md and specs are public but written for the owner; decide later.
