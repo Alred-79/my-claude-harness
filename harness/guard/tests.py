@@ -683,6 +683,13 @@ class Burst(unittest.TestCase):
         self.quick_mark(False, ("git commit -m \"$(cat <<'E'\nfix: don't drop quick-fix\nE\n)\"", above), ('git checkout -b quick-fix 2>&1 | tail -3', above),
                         ('cd a && touch quick-x && cd ../b && touch quick-y', above), ('echo "it\'s quick-fix" > notes.md', above), ('(cd a; npm run quick-check) >&2', above))
 
+    def test_r7_a_very_deep_folder_does_not_make_the_mark_check_run_away(self):
+        for deep, names in (('a/' * 9000, range(490)), ('a/' * 8000, (f'{n}/a' for n in range(490)))):
+            command = f'echo quick-x; cd {deep}; touch ' + ' '.join(map(str, names))
+            start = time.process_time()
+            self.assertTrue(burst.forges_heavy('Bash', {'command': command}, '/w'))   # too much to look up counts as a write
+            self.assertLess(time.process_time() - start, 1)
+
     def test_a_refused_shell_command_is_told_how_to_rephrase(self):
         bash = self.gate('Bash', tool_input={'command': 'claude "/heavy"'})
         self.assertIn('Only the user', bash)

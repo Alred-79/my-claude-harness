@@ -629,6 +629,8 @@ def _writes_mark(command, cwd):
                 folders.append(after)
         if len(folders) > 50 or len(paths) > 1000:
             return True
+    if sum(p.count('/') for p in paths) > 200_000:   # realpath looks up each part of each path
+        return True
     return any(p == state or p.startswith(os.path.join(state, 'quick-')) for p in (os.path.realpath(p).casefold() for p in paths))
 
 
