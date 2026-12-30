@@ -12126,6 +12126,87 @@ class AgentViewUsed(unittest.TestCase):
         self.assertEqual(both[0], both[1])
         self.assertIn('Job', self.rows(both[0]))
 
+    def lock(self, path, mode=0):
+        """Take permissions from a made-up file or folder until the test ends, also when it fails."""
+        if not os.geteuid():
+            self.skipTest('root reads everything')
+        self.addCleanup(os.chmod, path, os.stat(path).st_mode & 0o777)
+        os.chmod(path, mode)
+
+    def test_r12_a_missing_projects_folder_is_said(self):
+        os.rmdir(self.proj)
+        os.rmdir(self.projects)
+        out = self.view()
+        self.assertIn('No agents running.', out)
+        self.assertIn('Could not read: the projects folder (missing), so no chat or agent is counted.', self.used(out))
+        self.assertNotIn(self.cfg, out)
+
+    def test_r12_a_folder_that_cannot_be_read_is_said(self):
+        one, two, away = 'Could not read: 1 folder (any chats or agents in it left out).', '1 transcript, 1 folder (', '2 transcripts, 1 folder ('
+        root = 'Could not read: the projects folder, so no chat or agent is counted.'
+        self.chat('s1aaaaaa', [self.out('m0', 60, 1)])
+        self.agent('o1', [self.out('m1', 60, 1)], 'Boss', 'orchestrator')
+        self.agent('a1', [self.out('m2', 60, 1)], 'Helper', parent='o1')
+        self.agent('w1', [self.out('m3', 60, 1)], 'Flow step', folder='workflows/wf_1')
+        home, self.proj = self.proj, os.path.join(self.projects, '-work-other')
+        self.agent('b1', [self.out('m4', 60, 1)], 'Elsewhere', sid='s2bbbbbb')
+        inner = os.path.join(home, 's1aaaaaa', 'subagents')
+        every = {'shop#s1aa', 'Boss', 'Helper', 'Flow step', 'Elsewhere'}
+        for path, mode, said, left in (   # 0o444 can be listed, but nothing in it can be opened
+                (self.projects, 0, root, set()), (self.projects, 0o444, '2 folders (any chats or agents in them left out)', set()),
+                (home, 0, one, {'Elsewhere'}), (home, 0o444, two, {'Elsewhere'}),
+                (os.path.dirname(inner), 0, one, {'Elsewhere', 'shop#s1aa'}), (os.path.dirname(inner), 0o444, one, {'Elsewhere', 'shop#s1aa'}),
+                (inner, 0, one, {'Elsewhere', 'shop#s1aa'}), (inner, 0o444, away, {'Elsewhere', 'shop#s1aa'}),
+                (os.path.join(inner, 'workflows'), 0, one, every - {'Flow step'}),
+                (os.path.join(inner, 'workflows', 'wf_1'), 0, one, every - {'Flow step'}),
+                (os.path.join(inner, 'workflows', 'wf_1'), 0o444, 'Could not read: 1 transcript.', every - {'Flow step'})):
+            with self.subTest(f'{os.path.basename(path)} {mode:o}'):
+                try:
+                    self.lock(path, mode)
+                    out = self.view()
+                finally:
+                    os.chmod(path, 0o755)
+                lines = self.used(out)
+                self.assertEqual(set(self.rows(lines)), left)
+                self.assertIn(said, '\n'.join(lines))
+                self.assertEqual(sum('Could not read' in l for l in lines), 1)
+                self.assertNotIn(self.cfg, out)
+        self.assertNotIn('Could not read', '\n'.join(self.used()))
+
+    def test_r12_a_link_to_a_folder_that_is_gone_is_said(self):
+        self.agent('a1', [self.out('m1', 60, 1)], 'Job')
+        os.symlink(os.path.join(self.cfg, 'gone'), os.path.join(self.projects, '-work-moved'))
+        self.assertIn('Could not read: 1 folder (any chats or agents in it left out).', self.used())
+
+    def test_r12_an_unreadable_agent_under_a_readable_orchestrator_is_said(self):
+        self.agent('o1', [self.out('m1', 60, 1)], 'Boss', 'orchestrator')
+        self.lock(self.agent('a1', [self.out('m2', 60, 1)], 'Helper', parent='o1'))
+        for serial in (agentview.SERIAL, 0):   # 0: read in extra processes
+            with self.subTest(serial), unittest.mock.patch.object(agentview, 'SERIAL', serial):
+                lines = self.used()
+                self.assertEqual({k: v[0] for k, v in self.rows(lines).items()}, {'Boss': 100})
+                self.assertIn('Could not read: 1 transcript.', lines)
+
+    def test_r12_an_unreadable_record_of_a_parent_with_no_tokens_in_the_window_is_said(self):
+        log = self.agent('o1', [self.out('m1', 9 * 3600, 1)], 'Boss', 'orchestrator', quiet=9 * 3600)
+        self.agent('a1', [self.out('m2', 60, 1)], 'Helper', parent='o1')
+        self.lock(log[:-len('.jsonl')] + '.meta.json')
+        lines = self.used()
+        self.assertEqual(set(self.rows(lines)), {'no description', 'Helper'})
+        self.assertIn('Could not read: 1 agent record.', lines)
+
+    def test_r12_what_is_normal_is_not_reported(self):
+        self.chat('s1aaaaaa', [self.out('m0', 60, 1)])   # a chat that started no agent
+        os.makedirs(os.path.join(self.proj, 's1aaaaaa', 'tool-results'))
+        os.makedirs(os.path.join(self.proj, 'memory'))
+        self.agent('a1', [], 'Wrote nothing', sid='s2bbbbbb')
+        for path in (os.path.join(self.projects, 'note.txt'), os.path.join(self.proj, 'note.txt')):
+            self.write(path, ['x'])
+            self.lock(path)
+        lines = self.used()
+        self.assertEqual({k: v[0] for k, v in self.rows(lines).items()}, {'shop#s1aa': 100})
+        self.assertNotRegex('\n'.join(lines), 'Could not read|Not counted')
+
     def test_r13_a_reader_that_dies_loses_nothing(self):
         for i in range(12):
             self.agent(f'a{i}', [self.out(f'm{i}', 60, 1)], f'Job {i:02}')

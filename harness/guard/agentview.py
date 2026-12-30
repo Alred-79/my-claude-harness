@@ -1070,24 +1070,55 @@ def used_window(now, week):
     return end - length, f'Used most this {name} window ({f"{found[0]:.0f}" if found else "?"}% used)'
 
 
+def absent(error, path):
+    """Whether nothing is there, which is normal. A link to something that is gone is there."""
+    return isinstance(error, (FileNotFoundError, NotADirectoryError)) and not os.path.lexists(path)
+
+
+def listing(folder, unread):
+    """[(name, path, whether it is a plain file)] of a folder, without hidden names. A folder that is there and cannot be
+    listed is added to `unread`."""
+    try:
+        with os.scandir(folder) as found:
+            return [(e.name, e.path, e.is_file(follow_symlinks=False)) for e in found if not e.name.startswith('.')]
+    except OSError as e:
+        if not absent(e, folder):
+            unread.append(folder)
+        return []
+
+
+def transcripts(root, unread):
+    """The path of each chat's transcript and of each agent's transcript and record. Folders that cannot be listed go in
+    `unread`. A chat with no `subagents` folder started no agent."""
+    for _, project, plain in listing(root, unread):
+        for name, path, plain in () if plain else listing(project, unread):
+            if name.endswith('.jsonl'):
+                yield path
+            inner = [] if plain else listing(os.path.join(path, 'subagents'), unread)
+            flows = [f for name, path, _ in inner if name == 'workflows' for f in listing(path, unread)]
+            for files in (inner, *(listing(path, unread) for name, path, plain in flows if name.startswith('wf_') and not plain)):
+                yield from (path for name, path, _ in files if name.startswith('agent-'))
+
+
 def used_lines(now, week=False):
     """The section, or [] when nothing was used. A node is (chat folder, agent id, the folder of
     its workflow or ''), with the id '' for the main chat itself."""
     start, title = used_window(now, week)
-    logs, metas, stats, lost, unsaved = {}, {}, {}, 0, 0
-    for rest in ('*.jsonl', '*/subagents/agent-*', '*/subagents/workflows/wf_*/agent-*'):
-        for path in glob.glob(os.path.join(glob.escape(PROJECTS_NOW[0]), '*', rest)):
-            chat, _, name = path.rpartition(f'{os.sep}subagents{os.sep}')
-            flow, aid = os.path.split(name)
-            aid = aid[len('agent-'):]
-            if path.endswith('.meta.json'):
-                metas[chat, aid[:-len('.meta.json')], flow] = path
-            elif path.endswith('.jsonl'):
-                logs[(chat, aid[:-len('.jsonl')], flow) if chat else (path[:-len('.jsonl')], '', '')] = path
+    logs, metas, stats, lost, broken, unsaved, unread = {}, {}, {}, 0, 0, 0, []
+    for path in transcripts(PROJECTS_NOW[0], unread):
+        chat, _, name = path.rpartition(f'{os.sep}subagents{os.sep}')
+        flow, aid = os.path.split(name)
+        aid = aid[len('agent-'):]
+        if path.endswith('.meta.json'):
+            metas[chat, aid[:-len('.meta.json')], flow] = path
+        elif path.endswith('.jsonl'):
+            logs[(chat, aid[:-len('.jsonl')], flow) if chat else (path[:-len('.jsonl')], '', '')] = path
     for node, path in [*logs.items(), *((n, p) for n, p in metas.items() if n not in logs)]:
         try:
             found = os.stat(path)
-        except OSError:
+        except OSError as e:
+            if not absent(e, path):
+                lost, broken = lost + (node in logs), broken + (node not in logs)
             continue
         if found.st_mtime >= start:
             if node in logs:
@@ -1128,7 +1159,6 @@ def used_lines(now, week=False):
             if up and up[1]:
                 above[node] = up
                 todo.append(up)
-    broken = sum(1 for node in own if node[1] and not records[node])
     for node in sorted(records):   # agents that name each other as parents: the circle is cut
         seen = {node}
         while node in above:
@@ -1154,6 +1184,7 @@ def used_lines(now, week=False):
             total[one] = [t[0] + cost, t[1] + tokens, max(t[2], wrote), t[3] or going]
 
     ups = {node: line_up(node) for node, t in total.items() if t[1]}
+    broken += sum(1 for node in ups if node[1] and not records[node])
     everything = [sum(total[n][i] for n in ups if n not in above) for i in (0, 1)]
     order = sorted(ups, key=lambda n: (-round(total[n][0]), len(ups[n]), n))   # a parent comes before its children
     tops = [n for n in order if n not in above][:USED_ROWS]
@@ -1200,9 +1231,13 @@ def used_lines(now, week=False):
         return out and [(' ' * len(numbers(0, 0)), f'under {short(label(top)[1], 32)}, still running, counted above', ''), *out]
 
     notes = [f'No listed price for {short(m, 40)}, counted as {price(m)[0]}.' for m, _ in unlisted.most_common(3)]
-    if lost or damaged or broken:
+    root = PROJECTS_NOW[0]
+    if root in unread or not os.path.lexists(root):
+        notes.append(f'Could not read: the projects folder{"" if root in unread else " (missing)"}, so no chat or agent is counted.')
+    elif lost or damaged or broken or unread:
         notes.append('Could not read: ' + ', '.join(f'{n} {what}{"" if n == 1 else "s"}' for n, what in (
-            (lost, 'transcript'), (damaged, 'damaged line'), (broken, 'agent record')) if n) + '.')
+            (lost, 'transcript'), (damaged, 'damaged line'), (broken, 'agent record'), (len(unread), 'folder')) if n)
+            + (f' (any chats or agents in {"it" if len(unread) == 1 else "them"} left out).' if unread else '.'))
     if unsaved:
         notes.append(f'Not counted: {unsaved} agent{"" if unsaved == 1 else "s"} with no saved transcript.')
     if not ups and not notes:
