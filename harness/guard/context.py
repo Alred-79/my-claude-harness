@@ -3,7 +3,8 @@
 A queued run (CLAUDE_UNATTENDED) does its job itself, so it gets routing.md without main.md, and neither when it is
 read-only, where the only subagent is web-researcher.
 
-The orchestrator subagent gets routing.md and subagent.md: it routes work like the main chat but is a worker.
+The orchestrator subagent gets routing.md and subagent.md: it routes work like the main chat but is a worker. It gets
+routing.md without the parts in MAIN_ONLY, since agents/orchestrator.md has its own.
 A subagent also gets its own skill cards, which menus.py writes to cards/<agent>.md. They are added here and not kept in
 the agent file because workers opened the fitting skill more often when the cards came with their task.
 Claude Code shows the agent only a 2,000 character preview of a text over 10,000 characters, so every case stays under it.
@@ -22,6 +23,7 @@ CHANGED = ('The harness rules changed since this chat loaded them. Have `Explore
            'word, and follow them in place of the old ones. They also load by themselves at the next compaction.')
 FILES = {'SessionStart': ['main.md', 'routing.md'], 'SubagentStart': ['subagent.md']}
 ROUTERS = {'orchestrator'}  # subagents that also get routing.md
+MAIN_ONLY = ('Scout before building', 'Verification')  # routing.md parts an orchestrator's agent file covers itself
 LEAN = {'Explore', 'web-researcher'}  # these set omitClaudeMd to stay small; their prompts carry what they need
 
 
@@ -106,7 +108,14 @@ def decide(data, rules=RULES):
     cards = os.path.join(os.path.dirname(rules), 'cards', f"{data.get('agent_type')}.md")
     if sub and os.path.exists(cards):
         paths.append(cards)
-    text = '\n\n'.join(open(p).read().strip() for p in paths)
+    parts = []
+    for path in paths:
+        with open(path) as f:
+            part = f.read()
+        if sub and os.path.basename(path) == 'routing.md':
+            part = ''.join(s for s in re.split(r'(?m)^(?=## )', part) if s.split('\n', 1)[0][3:] not in MAIN_ONLY)
+        parts.append(part.strip())
+    text = '\n\n'.join(parts)
     if not sub and not unattended and data.get('session_id'):
         try:
             remember(data['session_id'], fingerprint(rules))
