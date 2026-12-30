@@ -11014,7 +11014,8 @@ class AgentViewTasks(unittest.TestCase):
         self.assertRegex(rows[0], rf'^  {name}[^#]*#s1aa +held-1 +12m +Fix the bug$')
         self.assertRegex(rows[1], r'^  \?#s2bb +held-3 +1m +Long .*~$')
         self.assertLessEqual(len(rows[1]), 100)
-        self.assertIn('`drop held-<n>` in a message', rows[2])
+        self.assertIn('`drop held-<n>` at the start of a line of a message', rows[2])
+        self.assertLessEqual(len(rows[2]), 100)
         self.assertNotIn('Old one', out)
 
     def test_h3_a_broken_or_empty_file_shows_nothing(self):

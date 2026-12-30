@@ -524,7 +524,7 @@ def held_lines(now, cwds):
         name = name_of(sid, cwds.get(sid) or chat_cwd(sid))
         left = f'  {clean(name):<16}  held-{job["id"]:<3} {span(max(0, now - job["t"])):>5}  '
         out.append(left + short(job['description'], 100 - len(left)))
-    return ['', HELD] + out + ['  `drop held-<n>` in a message drops one.'] if out else []
+    return ['', HELD] + out + ['  `drop held-<n>` at the start of a line of a message drops one.'] if out else []
 
 
 # --- the plans those tasks wrote

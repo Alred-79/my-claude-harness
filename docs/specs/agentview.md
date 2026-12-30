@@ -27,7 +27,7 @@ Top to bottom. A part with nothing to show is left out.
 6. `Paused, not counted`: agents a pause holds that the limits no longer count.
 7. At most 3 suggestions, `Cut:` or `Cheaper:` (R6).
 8. `Ended, needs a next step (not counted above)`: orchestrators of the last 24 hours whose last report lines ask the user something or wait for their yes. A row goes once the user writes in that chat.
-9. `Held by a limit, not sent`: the jobs of all chats that a limit on agents at once refused and nobody has sent again, no older than a day. Each row has its chat, `held-<n>`, age and description. `drop held-<n>` in a message drops one. A broken notes file shows nothing.
+9. `Held by a limit, not sent`: the jobs of all chats that a limit on agents at once refused and nobody has sent again, no older than a day. Each row has its chat, `held-<n>`, age and description. A line of a message that starts with `drop held-<n>` drops one. A broken notes file shows nothing.
 10. `Overlaps`.
 
 ```
@@ -43,7 +43,7 @@ background
 
 Held by a limit, not sent
   blog#9c02         held-3     12m  Fix broken feed links
-  `drop held-<n>` in a message drops one.
+  `drop held-<n>` at the start of a line of a message drops one.
 ```
 
 ## Rows
