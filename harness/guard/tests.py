@@ -5278,6 +5278,15 @@ class Context(unittest.TestCase):
         self.assertIsNone(self.added('UserPromptSubmit'))
         self.assertIsNotNone(self.added('SessionStart', agent_type='Explore'))  # a session started as that agent
 
+    def test_an_orchestrator_skips_the_scout_and_verification_parts(self):
+        orch = self.added('SubagentStart', agent_type='orchestrator')
+        main = self.added('SessionStart')
+        for head in ('## Scout before building', '## Verification'):
+            self.assertNotIn(head, orch)
+            self.assertIn(head, main)
+        for head in ('## Routing', '## Briefs', '## Handoffs'):
+            self.assertIn(head, orch)
+
 
 SPEC = ('# Login\n\nStatus: Agreed 2026-12-01\n\n## Requirements\n- R1. WHEN a password is wrong, THEN say so.\n'
         '- R2. WHEN five fail, THEN lock.\n- R3. WHEN locked, THEN mail the user.\n\n## Check results\n- R1: passed 2026-12-02\n')

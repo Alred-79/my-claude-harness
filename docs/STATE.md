@@ -7,7 +7,7 @@ Where the work stands; finished work is taken out.
 - specs/save-cleanup.md: R1-R5 checked (2026-12-21); R3 changing in the save shrink (2026-12-24 18:56)
 
 ## Now
-- Release (handoffs, wrap-ups, fewer prompts, chat end record dropped) shipped on 2026-12-29 with limits of 10 orchestrators, 3 other agents and 10 subagents per orchestrator.
+- Release 2 is built. It waits for the final reviews, then the push and the install. Left out: R25 to R28, since the save system is being rethought, and the wake for held jobs.
 - Trial week: real work from 2026-12-20, then cut what went unused.
 
 ## Next
