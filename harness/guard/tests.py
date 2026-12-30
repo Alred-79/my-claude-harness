@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Offline tests: python3 <this folder>/tests.py  (no model calls)."""
-import contextlib, datetime, io, json, os, random, re, resource, shutil, stat, subprocess, sys, tempfile, threading, time, unittest, unittest.mock, zoneinfo
+import contextlib, datetime, io, json, os, random, re, resource, shutil, signal, stat, subprocess, sys, tempfile, threading, time, unittest, unittest.mock, zoneinfo
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 TMP = tempfile.mkdtemp()
@@ -11932,10 +11932,64 @@ class AgentViewUsed(unittest.TestCase):
         self.agent('a1', [self.out('m1', 60, 1)], 'Job')
         with unittest.mock.patch.object(agentview, 'SERIAL', 0):
             both = [self.used()]
-            with unittest.mock.patch('concurrent.futures.ProcessPoolExecutor', side_effect=PermissionError):
+            with unittest.mock.patch('os.fork', side_effect=PermissionError) as fork:
                 both.append(self.used())
+        fork.assert_called()
         self.assertEqual(both[0], both[1])
         self.assertIn('Job', self.rows(both[0]))
+
+    def test_r13_a_reader_that_dies_loses_nothing(self):
+        for i in range(12):
+            self.agent(f'a{i}', [self.out(f'm{i}', 60, 1)], f'Job {i:02}')
+        whole, here, real = self.used(), os.getpid(), agentview.scan
+
+        def scan(path, *a):
+            if os.getpid() != here and 'agent-a3' in path:
+                os._exit(1)
+            return real(path, *a)
+        with unittest.mock.patch.object(agentview, 'SERIAL', 0), unittest.mock.patch.object(agentview, 'scan', scan):
+            self.assertEqual(self.used(), whole)
+
+    def test_r13_no_reader_outlives_a_killed_command_or_holds_its_output(self):
+        for i in range(12):
+            self.agent(f'a{i}', [self.out(f'm{i}', 60, 1)], f'Job {i:02}')
+        code = ('import os, sys, time, agentview\n'
+                'def scan(*a):\n'
+                '    open(os.path.join(sys.argv[1], str(os.getpid())), "w").close()\n'
+                '    time.sleep(40)\n'
+                'agentview.SERIAL, agentview.scan = 0, scan\n'
+                'agentview.screen()\n')
+        env = dict(os.environ, CLAUDE_GUARD_STATE=self.state, CLAUDE_CONFIG_DIR=self.cfg, CLAUDE_GUARD_PS=os.devnull, PYTHONPATH=HERE)
+
+        def alive(pid):
+            try:
+                os.kill(pid, 0)
+                return True
+            except ProcessLookupError:
+                return False
+        for sign in (signal.SIGTERM, signal.SIGKILL):
+            with self.subTest(sign):
+                seen = tempfile.mkdtemp(dir=TMP)
+                run = subprocess.Popen([sys.executable, '-c', code, seen], env=env, cwd=TMP, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+                pids = []
+                try:
+                    until = time.time() + 15
+                    while time.time() < until and len(pids) < min(8, os.cpu_count() or 1):
+                        time.sleep(0.05)
+                        pids = [int(p) for p in os.listdir(seen)]
+                    self.assertTrue(pids)
+                    self.assertNotIn(run.pid, pids)
+                    run.send_signal(sign)
+                    run.communicate(timeout=4)   # raises when something still holds the output
+                    until = time.time() + 4
+                    while time.time() < until and any(map(alive, pids)):
+                        time.sleep(0.05)
+                    self.assertEqual([p for p in pids if alive(p)], [])
+                finally:
+                    for pid in filter(alive, pids):
+                        os.kill(pid, signal.SIGKILL)
+                    run.kill()
+                    run.communicate()
 
     def test_r12_only_descriptions_and_names_are_shown_and_cleaned(self):
         self.agent('a1', [self.out('m1', 60, 1, content=[{'type': 'text', 'text': 'private words'}])], 'Bad\x1b[2J\nname ' + 'x' * 200, prompt='private words')

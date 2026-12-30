@@ -8,7 +8,7 @@ agent with its time left, and at most three suggestions on what to cut or run on
 orchestrators of the last 24 hours that ask you something, and Overlaps (from their plans, docs/STATE.md and file modification times).
 Last comes "Used most": what used this 5 hour window, or with `week` the weekly one, finished and idle agents too.
 Rules and accepted gaps: docs/specs/agentview.md."""
-import collections, fnmatch, functools, glob, hashlib, json, os, re, shlex, stat, statistics, sys, time
+import collections, fnmatch, functools, glob, hashlib, json, marshal, os, re, shlex, signal, stat, statistics, sys, time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
@@ -970,24 +970,61 @@ def scan(path, start):
     return found, len(bad)
 
 
-def scan_all(paths, start):
-    return [scan(path, start) for path in paths]
+def scan_into(out, todo, groups, start, parent):
+    """A forked reader: take groups until none is left, then write what scan gives to `out`. It never returns. It holds none
+    of the parent's files, and once a second it looks whether the parent is still there."""
+    try:
+        signal.signal(signal.SIGALRM, lambda *_: os.getppid() != parent and os._exit(1))
+        signal.setitimer(signal.ITIMER_REAL, 1, 1)
+        null = os.open(os.devnull, os.O_RDWR)
+        for fd in range(3):
+            os.dup2(null, fd)
+        for low, high in zip((3, *sorted((out, todo))), (*sorted((out, todo)), 1024)):
+            os.closerange(low + (low in (out, todo)), high)
+        done = {}
+        while taken := os.read(todo, 1):
+            done.update((path, scan(path, start)) for path in groups[taken[0]])
+        with open(out, 'wb') as f:
+            f.write(marshal.dumps(done))
+    finally:
+        os._exit(0)
 
 
 def scans(sizes, start):
     """{path: what scan gives}, over a few processes when there is much to read."""
-    paths = sorted(sizes, key=sizes.get, reverse=True)
+    paths, found, readers = sorted(sizes, key=sizes.get, reverse=True), {}, {}
     if sum(sizes.values()) > SERIAL:
+        groups, parent = [paths[i::32] for i in range(32)], os.getpid()
+        todo, fill = os.pipe()
+        os.write(fill, bytes(range(32)))   # each reader takes the next group from here
+        os.close(fill)
         try:
-            import concurrent.futures, multiprocessing
-            groups = [g for g in (paths[i::32] for i in range(32)) if g]
-            with concurrent.futures.ProcessPoolExecutor(min(8, os.cpu_count() or 1),
-                                                        mp_context=multiprocessing.get_context('fork')) as pool:
-                done = list(pool.map(scan_all, groups, [start] * len(groups)))
-            return {path: got for g, d in zip(groups, done) for path, got in zip(g, d)}
-        except Exception:
-            pass   # no process could start, or one died: read them here
-    return dict(zip(paths, scan_all(paths, start)))
+            for _ in range(min(8, os.cpu_count() or 1)):
+                come, out = os.pipe()
+                try:
+                    pid = os.fork()
+                    if not pid:
+                        scan_into(out, todo, groups, start, parent)
+                    readers[pid] = come
+                except OSError:   # no more processes: those that started read it all
+                    os.close(come)
+                    break
+                finally:
+                    os.close(out)
+            for pid, come in readers.items():
+                with open(come, 'rb', closefd=False) as f:
+                    data = f.read()
+                try:
+                    found.update(marshal.loads(data))
+                except (EOFError, ValueError, TypeError):
+                    pass   # this reader died, so its files are read below
+        finally:
+            os.close(todo)
+            for pid, come in readers.items():
+                os.close(come)
+                os.kill(pid, signal.SIGKILL)   # only when this was cut short: else it is over already
+                os.waitpid(pid, 0)
+    return {path: found[path] if path in found else scan(path, start) for path in paths}
 
 
 def used_window(now, week):
