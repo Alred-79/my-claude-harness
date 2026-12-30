@@ -72,6 +72,37 @@ class Usage(unittest.TestCase):
     def test_expired_window_is_empty(self):
         self.assertEqual(usage.percent(data(99, resets=time.time() - 5), 'session'), 0.0)
 
+    def test_a_usage_file_of_the_wrong_shape_counts_as_missing_and_heals(self):
+        own_state(self)
+        good = dict(data(99), at=time.time())
+        burst.write('usage.json', good)
+        self.assertEqual(usage.cached(), good)
+        for end in (None, [], {}):   # no reset time to read, but the percentage holds
+            burst.write('usage.json', dict(good, session={'pct': 99, 'resets_at': end}))
+            self.assertEqual(usage.percent(usage.cached(), 'session'), 99, end)
+        bad = [(value, None) for value in ([1], [], 'text', 7, True, {'at': time.time(), 'session': {}})]
+        # a sound window still counts, as an old reading, so that a broken part lifts no guard
+        bad += [(dict(good, at=at), dict(good, at=0)) for at in ('x', None, [], {}, True)]
+        bad += [(dict(good, **{key: window}), {other: good[other], 'at': 0}) for key, other in (('session', 'week'), ('week', 'session'))
+                for window in ('x', 7, None, [], {}, {'pct': '99'}, {'pct': None}, {'pct': 99, 'resets_at': 'x'})]
+        for value, left in bad:
+            burst.write('usage.json', value)
+            burst.remove('probe.lock')
+            with unittest.mock.patch.object(usage.subprocess, 'Popen') as probe:
+                usage.refresh_in_background()
+            self.assertEqual((usage.cached(), probe.call_count), (left, 1), value)
+
+    def test_odd_records_in_the_history_are_dropped_and_the_others_kept(self):
+        own_state(self)
+        now = time.time()
+        good = {'at': now - 60, 'pct': 9.0, 'end': now + 900}
+        reading = dict(data(12, resets=now + 900), at=now)
+        for value, kept in (([7, good, None, dict(good, at=None), dict(good, pct='x'), {'at': now}], 1), ({'a': 1}, 0), ('x', 0), (7, 0)):
+            burst.write('history.json', value)
+            self.assertEqual(burst.rise(reading), 3 if kept else 0, value)
+            usage.remember(reading)
+            self.assertEqual(burst.read('history.json'), [good] * kept + [{'at': now, 'pct': 12, 'end': now + 900}], value)
+
 class Guard(unittest.TestCase):
     def setUp(self):
         own_state(self)   # the hard limit sets the usage hold, which must not reach other tests
@@ -206,6 +237,39 @@ class Burst(unittest.TestCase):
         note = self.gate('Bash', 'PostToolUse', agent_id='w')
         self.assertIn('report what is done', note)
         self.assertIsNone(self.gate('Bash', 'PostToolUse', agent_id='w'))
+
+    def test_marks_of_the_wrong_shape_count_as_missing(self):
+        self.used((25, 10), (0, 50))
+        self.running('41 05:00 claude -p go')
+        for name in ('heavy.json', 'burst.json'):
+            for value in ([1], 'x', 7, {}, {'until': 'x'}, {'until': None}, {'until': True}, {'until': [1]}):
+                burst.remove('heavy.json')
+                burst.remove('burst.json')
+                burst.write(name, value)
+                self.recheck()
+                self.assertIn('40% of the 5-hour window', self.gate(), (name, value))   # neither lifted nor off
+                self.assertTrue(burst.number(burst.read('burst.json')['until']))   # written anew
+
+    def test_a_block_with_odd_words_still_holds(self):
+        for more in ({}, {'up': 'x', 'who': 7}, {'up': None, 'who': None}):
+            burst.write('burst.json', dict(more, until=time.time() + 600))
+            self.assertIn('new background work is blocked', self.gate(), more)
+
+    def test_what_a_check_keeps_heals_when_its_shape_is_wrong(self):
+        run, old = {'pid': 41, 'start': time.time() - 300}, {'pid': 9, 'start': time.time() - 9000}
+        self.running('41 05:00 claude -p go', '9 02:30:00 claude -p old')
+        for value in ([1], 'x', 7, {'at': 'x', 'long': 5}, {'at': None, 'long': [1, {'pid': 9}, old]}):
+            burst.write('watch.json', value)
+            burst.write('unsent.json', {'a': 1})
+            told = burst.watch(if_due=True)
+            self.assertEqual(len(told), 0 if isinstance(value, dict) and value['long'] != 5 else 1, value)
+            self.assertLess(time.time() - burst.read('watch.json')['at'], 5, value)
+            self.assertEqual(len(burst.read('unsent.json', [])), len(told), value)
+        for value, resumed in (([1, run, {'pid': 'x', 'start': 1}, {'pid': 41}], [(41, 'SIGCONT')]), ({'a': 1}, []), (7, [])):
+            self.kills.clear()
+            burst.write('paused.json', value)
+            burst.watch()
+            self.assertEqual(self.kills, resumed, value)
 
     def test_slow_or_old_use_does_not_count(self):
         self.end = None   # an unknown reset time: the two readings may be from different windows
@@ -2940,6 +3004,15 @@ class Queue(QueueCase):
         self.cq('add', 'held', '--then', 'x', '--cwd', TMP)
         self.cq('tick')
         self.assertEqual((self.status('held'), self.calls()), ('waiting', []))
+
+    def test_a_state_file_of_the_wrong_shape_does_not_stop_the_queue(self):
+        for n, (name, value) in enumerate((('history.json', [7]), ('history.json', {'a': 1}), ('history.json', [{'at': None}]),
+                                           ('usage.json', [1]), ('burst.json', [1]), ('heavy.json', {'until': 'x'}))):
+            with open(os.path.join(self.env['CLAUDE_GUARD_STATE'], name), 'w') as f:
+                json.dump(value, f)
+            self.cq('add', f'job-{n}', '--then', 'x', '--cwd', TMP)
+            self.cq('tick')
+            self.assertEqual(self.status(f'job-{n}'), 'done', (name, value))
 
     def test_thirty_six_already_going_hold_queued_jobs(self):
         state = self.env['CLAUDE_GUARD_STATE']

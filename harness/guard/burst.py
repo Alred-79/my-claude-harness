@@ -42,12 +42,26 @@ def state_file(name):
     return os.path.join(usage.STATE, name)
 
 
+number = usage.number
+
+
+def is_run(value, pid=(int, str)):
+    return isinstance(value, dict) and isinstance(value.get('pid'), pid) and number(value.get('start'))
+
+
+# The entries that may stand in a file that holds a list. Others are dropped, and a file that is no list counts as missing.
+ENTRIES = {'paused.json': lambda e: is_run(e, int), 'unsent.json': lambda e: isinstance(e, str)}
+
+
 def read(name, default=None):
     try:
         with open(state_file(name)) as f:
-            return json.load(f)
+            value = json.load(f)
     except (OSError, ValueError):
         return default
+    if name in ENTRIES:
+        return [e for e in value if ENTRIES[name](e)] if isinstance(value, list) else default
+    return value
 
 
 def write(name, value):
@@ -91,13 +105,12 @@ def window_end(data):
 
 
 def in_force(name):
-    """The mark if its window has not reset yet, else None."""
+    """The mark if its window has not reset yet, else None. Without a sound end it counts as missing. Odd words in it do not
+    lift it."""
     mark = read(name)
-    return mark if mark and time.time() < mark.get('until', 0) else None
-
-
-def number(value):
-    return isinstance(value, (int, float)) and not isinstance(value, bool)
+    if not isinstance(mark, dict) or not number(mark.get('until')) or time.time() >= mark['until']:
+        return None
+    return {**mark, 'up': mark['up'] if number(mark.get('up')) else BURST, 'who': mark['who'] if isinstance(mark.get('who'), str) else ''}
 
 
 def lifted(state=None):
@@ -240,7 +253,7 @@ def rise(data):
     now, end, pct = time.time(), session.get('resets_at'), usage.percent(data, 'session')
     if not end:
         return 0   # readings without a reset time may be from different windows
-    seen = [s['pct'] for s in read('history.json', []) if now - s['at'] <= SPAN and abs(s['end'] - end) < 900]
+    seen = [s['pct'] for s in usage.history() if now - s['at'] <= SPAN and abs(s['end'] - end) < 900]
     if end - WINDOW >= now - SPAN:
         seen.append(0)   # the window itself is younger than SPAN
     return pct - min(seen + [pct])
@@ -282,7 +295,7 @@ def usage_line(data=None):
         text = f'{pct:.0f}% of 5 hours'
         if end:
             try:
-                near = [s for s in read('history.json', []) if 1200 <= at - s['at'] <= 2400 and abs(s['end'] - end) < 900]
+                near = [s for s in usage.history() if 1200 <= at - s['at'] <= 2400 and abs(s['end'] - end) < 900]
                 base = min(near, key=lambda s: abs(at - s['at'] - 1800), default=None)
                 base = base and base['pct'] <= pct and base   # a percentage that went down is no speed
             except (TypeError, KeyError):
@@ -377,8 +390,15 @@ def notify(text):
                        capture_output=True, timeout=5)
 
 
+def last_watch():
+    """(when the last check ran, the long runs it has reported). What has the wrong shape counts as missing."""
+    last = read('watch.json')
+    at, told = (last.get('at'), last.get('long')) if isinstance(last, dict) else (0, [])
+    return at if number(at) else 0, [r for r in told if is_run(r)] if isinstance(told, list) else []
+
+
 def due():
-    return time.time() - (read('watch.json') or {}).get('at', 0) > CHECK_EVERY
+    return time.time() - last_watch()[0] > CHECK_EVERY
 
 
 def watch(probe=False, wait=0, if_due=False):
@@ -403,7 +423,7 @@ def watch(probe=False, wait=0, if_due=False):
             pause(runs)
         else:
             resume()
-        warned = (read('watch.json') or {}).get('long', [])
+        warned = last_watch()[1]
         jobs = [(r, 'A background run') for r in runs]
         import route
         jobs += [({'pid': s['child'], 'start': s['t']}, f'Subagent {s.get("type") or "of unknown type"}') for s in subagents(route.KEEP)]

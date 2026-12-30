@@ -94,22 +94,42 @@ def remember(data, keep=2400):
     if not data.get('session'):
         return
     path = os.path.join(STATE, 'history.json')
-    try:
-        with open(path) as f:
-            seen = json.load(f)
-    except (OSError, ValueError):
-        seen = []
-    seen = [s for s in seen if data['at'] - s['at'] < keep]
+    seen = [s for s in history() if data['at'] - s['at'] < keep]
     seen.append({'at': data['at'], 'pct': data['session']['pct'], 'end': data['session']['resets_at'] or 0})
     with open(f'{path}.{os.getpid()}', 'w') as f:
         json.dump(seen, f)
     os.replace(f'{path}.{os.getpid()}', path)
 
 
+def number(value):
+    return isinstance(value, (int, float)) and not isinstance(value, bool)
+
+
+def is_window(value):
+    return isinstance(value, dict) and number(value.get('pct')) and (not value.get('resets_at') or number(value['resets_at']))
+
+
+def history():
+    """The readings that remember() kept, without any of the wrong shape."""
+    try:
+        with open(os.path.join(STATE, 'history.json')) as f:
+            seen = json.load(f)
+    except (OSError, ValueError):
+        return []
+    return [s for s in seen if isinstance(s, dict) and all(number(s.get(k)) for k in ('at', 'pct', 'end'))] if isinstance(seen, list) else []
+
+
 def cached():
+    """The last reading, or None if there is none or it has the wrong shape. If only a part is wrong, the sound windows
+    count as an old reading: a probe replaces it, and until then they still hold the guards."""
     try:
         with open(CACHE) as f:
-            return json.load(f)
+            data = json.load(f)
+        odd = {key for key in ('session', 'week') if key in data and not is_window(data[key])}
+        if not odd and number(data.get('at', 0)):
+            return data
+        left = {key: data[key] for key in ('session', 'week') if key in data and key not in odd}
+        return dict(left, at=0) if left else None
     except Exception:
         return None
 
