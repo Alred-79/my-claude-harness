@@ -191,7 +191,8 @@ def subagents(within=None):
         with contextlib.suppress(OSError, AttributeError, KeyError, TypeError):
             if now - os.path.getmtime(path) < (within or route.IDLE_LOG):
                 spawns = route.sound((read(os.path.basename(path)) or {}).get('spawns', []))
-                found += [s for s in route.live(spawns)
+                sid = os.path.basename(path)[len('spawns-'):-len('.json')]
+                found += [{**s, 'sid': sid} for s in route.live(spawns)
                           if (route.active(s, spawns, now) if within is None else
                               s.get('child') and not s.get('stopped') and now - s['t'] < within)]
     return found

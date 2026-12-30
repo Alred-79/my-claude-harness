@@ -1880,9 +1880,10 @@ class FolderNote(unittest.TestCase):
         roots = [os.path.join(self.top, f'{i}' + 'x' * 200, 'y' * 200) for i in range(9)]
         for root in roots:
             os.makedirs(os.path.join(root, '.git'))
-        with unittest.mock.patch.object(handslevel, 'sub_text', lambda hook: 'z' * 1300):   # longer than it can be
+        # about the longest text there is: 2,054 characters and a project path of 1,024
+        with unittest.mock.patch.object(handslevel, 'sub_text', lambda hook: 'z' * 3100):
             text = self.note(' then '.join(roots + roots))
-        self.assertTrue(text.startswith('z' * 1300 + '\n'))
+        self.assertTrue(text.startswith('z' * 3100 + '\n'))
         self.assertEqual([r in text for r in roots], [True] * 3 + [False] * 6)
         self.assertIn('and 6 more', text)
         self.assertLess(len(text), 5000)   # Claude Code cuts one hook's text at 10,000
@@ -8746,7 +8747,7 @@ class AgentView(unittest.TestCase):
     def iso(self, ago):
         return datetime.datetime.fromtimestamp(self.now - ago, datetime.timezone.utc).strftime('%Y-%m-%dT%H:%M:%S.000Z')
 
-    def log(self, sid, aid, parent='main', kind='engineering-worker', age=600, child=True, stopped=False):
+    def log(self, sid, aid, parent='main', kind='engineering-worker', age=600, child=True, stopped=False, save=False):
         """One entry in the session's spawn log, as route.py writes it."""
         path = os.path.join(self.state, f'spawns-{sid}.json')
         try:
@@ -8754,9 +8755,10 @@ class AgentView(unittest.TestCase):
                 data = json.load(f)
         except OSError:
             data = {'spawns': [], 'counts': {}}
-        entry = {'parent': parent, 'type': kind, 'prompt': f'brief of {aid}', 't': self.now - age, 'save': False}
+        entry = {'parent': parent, 'type': kind, 'prompt': f'brief of {aid}', 't': self.now - age, 'save': save}
         if child:
             entry['child'] = aid
+            entry['log'] = os.path.join(self.proj, sid, 'subagents', f'agent-{aid}.jsonl')   # route.live reads it
         if stopped:
             entry['stopped'] = self.now - 5
         data['spawns'].append(entry)
@@ -8770,7 +8772,7 @@ class AgentView(unittest.TestCase):
         os.utime(path, (self.now - quiet, self.now - quiet))
 
     def transcript(self, sid, aid, steps=(), model='claude-sonnet-5-5', age=600, quiet=0, tokens=4000, kind='engineering-worker',
-                   desc='Fix the lock', folder=None, finished=False):
+                   desc='Fix the lock', folder=None, finished=False, meta_parent=None):
         """The agent's transcript: one assistant turn per step (name, input, result text or None for no result yet, is_error)."""
         folder = folder or os.path.join(self.proj, sid, 'subagents')
         os.makedirs(folder, exist_ok=True)
@@ -8794,10 +8796,11 @@ class AgentView(unittest.TestCase):
             f.write(''.join(json.dumps(x) + '\n' for x in lines))
         os.utime(path, (self.now - quiet, self.now - quiet))
         with open(os.path.join(folder, f'agent-{aid}.meta.json'), 'w') as f:
-            json.dump({'agentType': kind, 'description': desc, 'model': model, 'finished': finished}, f)
+            json.dump({'agentType': kind, 'description': desc, 'model': model, 'finished': finished,
+                       **({'parentAgentId': meta_parent} if meta_parent else {})}, f)
 
     def add(self, sid, aid, kind='engineering-worker', parent='main', age=600, quiet=0, main=True, **kw):
-        self.log(sid, aid, parent=parent, kind=kind, age=age)
+        self.log(sid, aid, parent=parent, kind=kind, age=age, save=kw.pop('save', False))
         self.transcript(sid, aid, kind=kind, age=age, quiet=quiet, **kw)
         if main and not os.path.exists(os.path.join(self.proj, f'{sid}.jsonl')):
             self.main_chat(sid)
@@ -8822,6 +8825,78 @@ class AgentView(unittest.TestCase):
     def clock(self, ahead):
         return time.strftime('%H:%M', time.localtime(self.now + ahead))
 
+    def headless(self, *runs):
+        p = unittest.mock.patch.object(burst, 'headless', lambda: list(runs))
+        p.start()
+        self.addCleanup(p.stop)
+
+    def table(self, out, heading=None):
+        """The lines of the agent table, or of the section under `heading`, to the next blank line."""
+        lines = out.splitlines()
+        start = next((i for i, l in enumerate(lines) if (l == heading if heading else l.startswith('agent '))), None)
+        if start is None:
+            return []
+        rest = lines[start + 1:]
+        return rest[:next((i for i, l in enumerate(rest) if not l or l == 'Paused, not counted'), len(rest))]
+
+    def rows(self, out, heading=None):
+        return [l for l in self.table(out, heading) if l.startswith('  ')]
+
+    # A1 to A5 (spec-agentview.md)
+    def test_a1_types(self):
+        self.headless({'pid': 48213, 'start': self.now - 240})
+        cases = [('orchestrator', 'orchestrator'), ('review-worker', 'reviewer'), ('security-worker', 'reviewer'),
+                 ('worker-opus', 'worker'), ('engineering-worker', 'worker'), ('web-researcher', 'worker'), ('Explore', 'Explore')]
+        for i, (kind, _) in enumerate(cases):
+            self.add('s1aaaaaa', f'k{i}', kind=kind, desc=f'Job {i}.')
+        self.add('s1aaaaaa', 'sv', kind='worker-sonnet', desc='Save: notes', save=True)
+        out = self.view()
+        for i, (_, shown) in enumerate(cases):
+            self.assertEqual(self.row(out, f'Job {i}.').split()[0], shown)
+        self.assertEqual(self.row(out, 'Save: notes').split()[0], 'save')
+        self.assertEqual(self.row(out, 'pid 48213').split()[0], 'background')
+
+    def test_a2_tree(self):
+        self.headless()
+        self.add('s1aaaaaa', 'o1', kind='orchestrator', desc='Boss one', age=900)
+        self.add('s1aaaaaa', 'o2', kind='orchestrator', desc='Boss two', age=800)
+        self.add('s1aaaaaa', 'w1', parent='o1', desc='Moved child', age=700, meta_parent='o2')   # the meta file wins
+        self.add('s1aaaaaa', 'r1', parent='w1', kind='review-worker', desc='Third level', age=600)
+        self.add('s1aaaaaa', 'w2', parent='gone', desc='Lost child', age=500)
+        self.add('s2bbbbbb', 'x1', desc='Other chat', age=100)
+        out = self.view()
+        table = self.table(out)
+        self.assertEqual([l for l in table if not l.startswith(' ')],
+                         ['app#s1aa  orchestrators 2/4  agents 2/6', 'app#s2bb  orchestrators 0/4  agents 1/6'])
+        order = ['Boss one', 'Boss two', 'Moved child', 'Third level', 'Lost child', 'Other chat']
+        rows = self.rows(out)
+        self.assertEqual([next(t for t in order if t in l) for l in rows], order)
+        self.assertEqual([len(l) - len(l.lstrip()) for l in rows], [2, 2, 4, 6, 2, 2])
+        self.assertEqual([t for t, l in zip(order, rows) if 'parent?' in l], ['Lost child'])
+
+    def test_a2_tree_a_cycle_still_prints_each_row_once(self):
+        self.headless()
+        self.add('s1aaaaaa', 'a1', parent='a2', desc='Ring one')
+        self.add('s1aaaaaa', 'a2', parent='a1', desc='Ring two')
+        rows = self.rows(self.view())
+        self.assertEqual(len(rows), 2)
+        self.assertIn('parent?', rows[0])
+
+    def test_a3_states(self):
+        self.headless({'pid': 48213, 'start': self.now - 240})
+        self.log('s1aaaaaa', 'new', age=60, child=False)
+        self.add('s1aaaaaa', 'o1', kind='orchestrator', desc='Quiet boss', age=2000, quiet=1500)
+        self.add('s1aaaaaa', 'a1', parent='o1', desc='Child one', age=720, quiet=90)
+        self.add('s1aaaaaa', 'a2', parent='o1', desc='Child two', age=360, quiet=0)
+        out = self.view()
+        state = lambda text: self.row(out, text)[59:73].strip()
+        self.assertEqual(state('brief of new'), 'starting')
+        self.assertEqual(state('Quiet boss'), 'waiting on 2')
+        self.assertEqual(state('Child one'), 'idle 1m')
+        self.assertEqual(state('Child two'), 'idle 0m')
+        self.assertEqual(state('pid 48213'), '')
+        self.assertEqual(self.row(out, 'Child one')[52:57].strip(), '12m')   # run time
+
     # R1
     def test_r1_every_running_agent_of_every_chat_with_its_numbers(self):
         self.add('s1aaaaaa', 'a1', age=600, tokens=412000, desc='Fix the lock', model='claude-opus-5',
@@ -8832,9 +8907,11 @@ class AgentView(unittest.TestCase):
         self.log('s1aaaaaa', 'ghost', age=route.RUN_TTL + 60)   # a stop that never came, over an hour ago: not shown
         out = self.view()
         first, second = self.row(out, 'Fix the lock'), self.row(out, 'Scan the docs')
-        for text in ('app', 'opus', '10m', '412k', '?'):
+        self.assertIn('app#s1aa', out)
+        for text in ('opus', '10m', '412k', '?'):
             self.assertIn(text, first)
-        for text in ('app', 'haiku', '25m', '9k', '?'):
+        self.assertIn('app#s2bb', out)
+        for text in ('haiku', '25m', '9k', '?'):
             self.assertIn(text, second)
         self.assertNotIn('gone', out)
         self.assertEqual(len([l for l in out.splitlines() if 'Fix the lock' in l or 'Scan the docs' in l]), 2)
@@ -8870,7 +8947,7 @@ class AgentView(unittest.TestCase):
             took = cpu() - start
         self.assertIn('8/36', out)
         self.assertEqual(len([l for l in out.splitlines() if 'Task ' in l]), 7)
-        self.assertIn('headless', out)
+        self.assertIn('background', out)
         self.assertLess(took, 1)
 
     def test_r1_the_usage_line_comes_first(self):

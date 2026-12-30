@@ -17,6 +17,8 @@ PROJECTS = os.path.join(os.environ.get('CLAUDE_CONFIG_DIR') or os.path.expanduse
 IDLE = 600            # R2: no activity for this long (seconds)
 BLOCKED = 300         # R3: waiting this long on a permission prompt or a slot
 BLOCKED_END = 900     # a spawn that never started is forgotten after this (it stops holding a slot at route.START_GRACE)
+LEFT = 38             # the columns for a row's indent, type and title
+DEPTH = 3             # levels a row is indented past the top one
 REPEATS = 3           # R4: the same action this many times with nothing changing
 NO_WORK = 100_000     # R5: tokens
 CLOSED = 1800         # R6: the chat's own transcript quiet this long
@@ -798,39 +800,60 @@ def tokens_text(n):
     return str(n) if n < 1000 else f'{n // 1000}k' if n < 1_000_000 else f'{n / 1_000_000:.1f}M'
 
 
+def type_of(s):
+    """The type a row starts with, from its spawn record."""
+    kind = route.agent_type(s.get('type'))
+    if s.get('save'):
+        return 'save'
+    if kind == 'orchestrator':
+        return kind
+    if kind in ('review-worker', 'security-worker'):
+        return 'reviewer'
+    if kind.startswith('worker-') or kind.endswith('-worker') or kind == 'web-researcher':
+        return 'worker'
+    return s.get('type') or '?'
+
+
+def agent(s):
+    """What one spawn record and its transcript show."""
+    sid, aid = s['sid'], s.get('child')
+    meta = (load(where(sid, f'subagents/agent-{aid}.meta.json') or '') or {}) if aid else {}
+    log = where(sid, f'subagents/agent-{aid}.jsonl') if aid else None
+    return {'sid': sid, 'id': aid, 'type': type_of(s), 'kind': meta.get('agentType') or s.get('type') or '?', 'meta': meta,
+            'parent': meta.get('parentAgentId') or s.get('parent') or 'main', 'start': s['t'], 'log': log,
+            'info': parse(log) if log else None, 'unbound': not aid,
+            'task': meta.get('description') or s.get('desc') or s.get('prompt') or aid or 'starting'}
+
+
 def agents(now, state, paused=None):
-    """One dict per running agent, from the spawn logs, with what its transcript shows."""
-    found, children = [], {}
+    """(counted, held, waited) rows. Counted are the records the limit across all chats counts, so the rows cannot drift
+    from it. Held are the agents a pause keeps past that. Waited are spawns too old to count that still have no agent."""
+    counted = burst.subagents()
+    seen = {(s['sid'], s.get('child'), s['t']) for s in counted}
+    held, waited = [], []
     ref = min(now, paused) if paused else now   # a held agent does not age out while paused
     for path in glob.glob(os.path.join(state, 'spawns-*.json')):
         sid = os.path.basename(path)[len('spawns-'):-len('.json')]
         try:
-            if ref - os.path.getmtime(path) >= route.RUN_TTL:
+            if ref - os.path.getmtime(path) >= route.IDLE_LOG:
                 continue
-        except OSError:
-            continue
-        for s in (load(path) or {}).get('spawns', []):
-            if not isinstance(s, dict) or s.get('stopped') or not isinstance(s.get('t'), (int, float)):
-                continue
-            age = now - s['t']
-            aid = s.get('child')
-            if aid:
-                children.setdefault((sid, s.get('parent')), []).append(aid)
-                if ref - s['t'] >= route.RUN_TTL:
+            spawns = route.sound((load(path) or {}).get('spawns', []))
+            for s in route.live(spawns):
+                if (sid, s.get('child'), s['t']) in seen:
                     continue
-                meta = load(where(sid, f'subagents/agent-{aid}.meta.json') or '') or {}
-                if meta.get('finished'):
-                    continue
-                log = where(sid, f'subagents/agent-{aid}.jsonl')
-                found.append({'sid': sid, 'id': aid, 'kind': meta.get('agentType') or s.get('type') or '?', 'meta': meta,
-                              'start': s['t'], 'log': log, 'info': parse(log) if log else None,
-                              'task': meta.get('description') or s.get('prompt') or aid})
-            elif age < BLOCKED_END:   # never started: still within its grace, or a spawn that waits
-                found.append({'sid': sid, 'id': None, 'kind': s.get('type') or '?', 'meta': {}, 'start': s['t'], 'log': None,
-                              'info': None, 'task': s.get('prompt') or 'starting', 'unbound': True})
+                if paused and s['t'] <= ref and route.active(s, spawns, ref):
+                    held.append({**s, 'sid': sid})
+                elif not s.get('child') and not s.get('stopped') and BLOCKED <= now - s['t'] < BLOCKED_END:
+                    waited.append({**s, 'sid': sid})
+        except (OSError, AttributeError, KeyError, TypeError):
+            continue   # a log that makes no sense gives no rows
+    groups = [[agent(s) for s in g] for g in (counted, held, waited)]
+    found = [a for g in groups for a in g]
     for a in found:
-        a['children'] = children.get((a['sid'], a['id']), []) if a['id'] else []
-    return found
+        under = [c for c in found if a['id'] and c['sid'] == a['sid'] and c['parent'] == a['id']]
+        a['children'] = [c['id'] for c in under if c['id']]
+        a['waiting'] = len([c for c in under if c not in groups[2]])
+    return groups
 
 
 def activity(a, by_id, seen=()):
@@ -857,10 +880,12 @@ def screen(now=None, state=None, projects=None):
     state = state or usage.STATE
     PROJECTS_NOW[0] = projects or PROJECTS
     paused = pause.since(now, state)
-    rows = agents(now, state, paused)
+    counted, held, waited = agents(now, state, paused)
+    rows = counted + held + waited
     for a in rows:
         info = a['info']
-        a['own'] = max([x for x in (info and info['last'], a['log'] and os.path.getmtime(a['log'])) if x] or [a['start']])
+        a['written'] = os.path.getmtime(a['log']) if a['log'] else 0
+        a['own'] = max([x for x in (info and info['last'], a['written']) if x] or [a['start']])
         a['model'] = family((info and info['model']) or a['meta'].get('model'))
         a['tokens'] = info['tokens'] if info else 0
         a['actions'] = info['actions'] if info else []
@@ -902,8 +927,7 @@ def screen(now=None, state=None, projects=None):
             cheaper.append((2, f'Cheaper: "{name}" is mostly reading ({sum(map(reads, calls))} of {len(calls)} calls); '
                                'Sonnet or Haiku would do.'))
     headless = burst.headless()
-    # a spawn that never started stops holding a slot when the router frees it, even while its long wait is still reported
-    slots = len([a for a in rows if not (a.get('unbound') and now - a['start'] >= route.START_GRACE)]) + len(headless)
+    slots = len(counted) + len(headless)
     plan = burst.usage_line() or 'Usage: ?'
     out = [f'{plan}  Slots {slots}/{burst.AT_ONCE}']
     flag = paused and pause.held(now, state)
@@ -913,19 +937,24 @@ def screen(now=None, state=None, projects=None):
         out.insert(0, f'PAUSED by you since {clock(paused)} ({int((now - paused) // 60)} min). Type /unpause to continue.')
     if warnings:
         out += ['', 'Warnings'] + warnings
-    if rows or headless:
-        out += ['', f'{"chat":<16} {"task":<{WIDTH}} {"model":<6} {"min":>5} {"tok":>5}  done']
-        for a in rows:
-            info, elapsed = a['info'], now - a['start']
-            cwd = (info and info['cwd']) or ''
-            chat = f'{short(os.path.basename(cwd) or "?", 11)}#{a["sid"][:4]}'
-            out.append(f'{chat:<16} {short(a["task"]):<{WIDTH}} {a["model"]:<6} {int(elapsed // 60):>4}m {tokens_text(a["tokens"]):>5}  '
-                       + estimate(a, info, now, elapsed))
+    ids, held_ids = ({(a['sid'], a['id']) for a in g if a['id']} for g in (counted, held))
+    if counted or headless:
+        out += ['', f'{"agent":<{LEFT}} {"model":<6} {"tok":>5} {"run":>5}  {"state":<14} done']
+        for sid, group in by_chat(counted):
+            out.append(heading(sid, group, state, now))
+            out += [row_line(a, depth, lost and (sid, a['parent']) not in held_ids, now) for a, depth, lost in tree(group)]
+        if headless:
+            out.append('background')
         for run in headless:
-            out.append(f'{"headless":<16} {"claude -p, pid " + str(run["pid"]):<{WIDTH}} {"?":<6} {int((now - run["start"]) // 60):>4}m '
-                       f'{"?":>5}  ?')
+            left = f'  {"background":<16}claude -p, pid {run["pid"]}'
+            out.append(f'{left:<{LEFT}} {"?":<6} {"?":>5} {minutes(now - run["start"]):>5}  {"":<14} ?')
     else:
         out += ['', 'No agents running.']
+    if held:
+        out += ['', 'Paused, not counted']
+        for sid, group in by_chat(held):
+            out.append(chat_name(sid, group))
+            out += [row_line(a, depth, lost and (sid, a['parent']) not in ids, now) for a, depth, lost in tree(group)]
     out += [line for _, line in sorted(cuts + cheaper)[:3]]
     day = []
     try:
@@ -938,6 +967,72 @@ def screen(now=None, state=None, projects=None):
     except Exception:
         pass
     return '\n'.join(out[:1] + out[1:])
+
+
+def by_chat(rows):
+    """(session, its rows oldest first), the chat with the oldest row first."""
+    chats = {}
+    for a in sorted(rows, key=lambda a: a['start']):
+        chats.setdefault(a['sid'], []).append(a)
+    return chats.items()
+
+
+def chat_name(sid, group):
+    cwd = next((a['info']['cwd'] for a in group if a['info'] and a['info']['cwd']), '')
+    return f'{short(os.path.basename(cwd) or "?", 11)}#{sid[:4]}'
+
+
+def heading(sid, group, state, now):
+    spawns = (load(os.path.join(state, f'spawns-{sid}.json')) or {}).get('spawns', [])
+    going = route.main_agents(spawns, now)
+    heads = sum(1 for s in going if s.get('type') == 'orchestrator')
+    return (f'{chat_name(sid, group)}  orchestrators {heads}/{route.ORCHESTRATORS_AT_ONCE}  '
+            f'agents {len(going)}/{route.AGENTS_AT_ONCE}')
+
+
+def tree(group):
+    """(row, depth, parent missing) for one chat's rows, each once, every row under the one that started it."""
+    at = {a['id']: i for i, a in enumerate(group) if a['id']}
+    under, tops = {}, []
+    for i, a in enumerate(group):
+        if a['parent'] in at:
+            under.setdefault(at[a['parent']], []).append(i)
+        else:
+            tops.append((i, a['parent'] != 'main'))
+    seen, out = set(), []
+
+    def walk(i, depth, lost):
+        if i in seen:
+            return
+        seen.add(i)
+        out.append((group[i], depth, lost))
+        for c in under.get(i, []):
+            walk(c, depth + 1, False)
+    for i, lost in tops:
+        walk(i, 0, lost)
+    for i in range(len(group)):   # what is left hangs in a circle
+        walk(i, 0, True)
+    return out
+
+
+def minutes(seconds):
+    return f'{int(max(0, seconds) // 60)}m'
+
+
+def row_line(a, depth, lost, now):
+    info, elapsed = a['info'], max(0, now - a['start'])
+    left = f'{"  " * (min(depth, DEPTH) + 1)}{short(a["type"], 15):<16}'
+    mark = ' parent?' if lost else ''
+    left += short(a['task'], LEFT - len(left) - len(mark)) + mark
+    if a['unbound']:
+        state = 'starting'
+    elif a['waiting']:
+        state = f'waiting on {a["waiting"]}'
+    else:
+        state = f'idle {minutes(now - max(a["start"], a["written"]))}'
+    line = (f'{left:<{LEFT}} {a["model"]:<6} {tokens_text(a["tokens"]):>5} {minutes(elapsed):>5}  {state:<14} '
+            + estimate(a, info, now, elapsed))
+    return line[:100]
 
 
 def estimate(a, info, now, elapsed):
