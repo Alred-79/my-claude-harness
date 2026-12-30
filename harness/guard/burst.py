@@ -569,9 +569,19 @@ def searches(command):
     return all(map(_reads, steps)) and any(s[0] != 'cd' for s in steps)
 
 
+def names_quick_mark(command):
+    """Whether a shell command names a quick- file and the guard's state folder: by its path, as guard/state, or by a step
+    from the guard folder into state. Other spellings get past it, an accepted limit."""
+    text = command.casefold()
+    return 'quick-' in text and bool(
+        any(path.casefold() in text for path in (usage.STATE, os.path.realpath(usage.STATE)))
+        or re.search(r'\bguard/+state(?![\w.-])', text)
+        or re.search(r'\bguard\b', text) and re.search(r'\bstate/+quick-|\bcd\s+["\']?state(?![\w.-])', text))
+
+
 def forges_heavy(tool, args):
-    """Whether a tool call would lift the limits in the user's place: type /heavy or /override, touch the marks or resume a
-    paused run.
+    """Whether a tool call would lift the limits in the user's place: type /heavy or /override, touch the marks (/quick's
+    too) or resume a paused run.
 
     It stops the shortcuts, not a program written to get around it: anything that runs as the user can write these files.
     """
@@ -579,7 +589,7 @@ def forges_heavy(tool, args):
         try:
             command = str(args.get('command'))
             names = (types_heavy(command) or calls_switch(command) or re.search(r'\b(heavy|burst|paused)\.json\b', command)
-                     or re.search(r'\bkill\s+(-s\s*)?-?(SIG)?(CONT|18|19)\b', command))
+                     or re.search(r'\bkill\s+(-s\s*)?-?(SIG)?(CONT|18|19)\b', command) or names_quick_mark(command))
             return bool(names) and not PLAIN.fullmatch(command) and not searches(command)
         except Exception:   # guard.py lets a call through when gate() fails, so a check that fails refuses here
             return True

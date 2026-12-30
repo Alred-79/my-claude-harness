@@ -198,7 +198,7 @@ def follows(text, ends, first, then):
 def forges(tool, args):
     """Whether a tool call would set or clear the level in the user's place (route.py refuses it).
 
-    Bash, in any letter case, and with backslash-newlines joined as the shell joins them: a command that types /handsoff
+    Bash or Monitor, in any letter case, and with backslash-newlines joined as the shell joins them: a command that types /handsoff
     or /handson into the user's hooks (burst.types_command), names a level file, runs or imports this module, or runs
     route.py by one of the forms in RUNS_ROUTER and NAMES_HANDS with something piped or redirected (hand made hook JSON).
     Reading and writing about it stay free in the forms of burst.PLAIN, burst.searches, LOOKING and pause.writes_doc. A
@@ -210,7 +210,7 @@ def forges(tool, args):
     try:
         if not isinstance(args, dict):
             return False
-        if tool == 'Bash':
+        if tool in ('Bash', 'Monitor'):
             command = str(args.get('command'))
             import burst, pause
             if (burst.PLAIN.fullmatch(command) or burst.searches(command) or LOOKING.fullmatch(command)

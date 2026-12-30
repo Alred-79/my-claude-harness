@@ -189,7 +189,7 @@ def forges(tool, args):
     """Whether a tool call (from an agent or a main chat) would set or clear the pause in the user's place (route.py refuses it).
 
     The first defence is that pause.py has no --pause: only route.py, on a typed /pause, sets the flag. This is the second layer.
-    Bash, in any letter case: a command that types /pause or /unpause into the user's hooks (burst.types_command), runs this
+    Bash or Monitor, in any letter case: a command that types /pause or /unpause into the user's hooks (burst.types_command), runs this
     script with --unpause, runs or imports the module (`-m pause`, `import os, pause`, `__import__`, importlib, runpy) or names
     the flag file. Reading stays free: searches (burst.searches) and one git commit -m pass, and so does writing a
     .md file by here-document (writes_doc). Other tools: a prompt that
@@ -197,7 +197,7 @@ def forges(tool, args):
     path. It refuses the known ways in, not every way: anything that runs as the user can write the file."""
     if not isinstance(args, dict):
         return False
-    if tool == 'Bash':
+    if tool in ('Bash', 'Monitor'):
         command = str(args.get('command'))
         if writes_doc(command):
             return False
