@@ -1219,6 +1219,45 @@ class Spawns(unittest.TestCase):
         self.assertFalse(self.denied(save(sid=other)))
         self.assertFalse(self.denied(self.spawn('orchestrator', sid=other)))
 
+    ODD = ([1], 'x', None, 7, {}, {'t': 'soon', 'parent': 'main'}, {'t': 1, 'child': ['c']})
+
+    def test_s1_an_odd_record_does_not_open_the_gate(self):
+        for i, (part, odd) in enumerate([('spawns', o) for o in self.ODD] + [('ended', o) for o in self.ODD]
+                                        + [('ended', None), ('ended', 5), ('ended', {'a': 1})]):
+            own_state(self)
+            sid = f'{self.sid}-{i}'
+            for _ in range(route.AGENTS_AT_ONCE - 1):
+                self.assertIsNone(self.spawn(sid=sid))
+            path = route.SpawnLog(sid).path
+            with open(path) as f:
+                data = json.load(f)
+            data[part] = data[part] + [odd] if i < 2 * len(self.ODD) else odd
+            with open(path, 'w') as f:
+                json.dump(data, f)
+            self.assertIsNone(self.spawn(sid=sid), (part, odd))   # the sound records still count, and one slot is free
+            self.assertTrue(self.denied(self.spawn(sid=sid)), (part, odd))
+            self.event('SubagentStart', 'c1', sid=sid)
+            self.event('SubagentStop', 'c1', sid=sid)
+            self.assertIsNone(self.spawn(sid=sid), (part, odd))
+            self.assertTrue(self.denied(self.spawn(sid=sid)), (part, odd))
+
+    def test_s1_a_record_without_type_or_prompt_does_not_open_the_gate(self):
+        with route.SpawnLog(self.sid) as log:
+            log.data['spawns'] += [{'t': time.time(), 'parent': 'main'}, {'t': time.time(), 'parent': 'main', 'child': 'c0'}]
+        for _ in range(route.AGENTS_AT_ONCE - 2):
+            self.assertIsNone(self.spawn())
+            self.assertIsNone(self.event('SubagentStart', os.urandom(4).hex()))
+        self.assertTrue(self.denied(self.spawn()))
+
+    def test_s2_a_save_label_does_not_free_an_orchestrator(self):
+        for i in range(route.ORCHESTRATORS_AT_ONCE):
+            self.assertIsNone(self.spawn('orchestrator', description=f'Save: {i}'), i)
+        for kind in ('orchestrator', ' Orchestrator '):
+            out = self.spawn(kind, description='Save: b')
+            self.assertTrue(self.denied(out), kind)
+            self.assertIn('orchestrators', self.reason(out))
+        self.assertIsNone(self.spawn('worker-haiku', description='Save: typed entry'))   # a real save still goes
+
     def test_caps_are_per_parent(self):
         for _ in range(route.RUNNING['orchestrator']):
             self.assertFalse(self.denied(self.spawn(parent='o1', parent_type='orchestrator')))
@@ -8841,6 +8880,19 @@ class AgentView(unittest.TestCase):
 
     def rows(self, out, heading=None):
         return [l for l in self.table(out, heading) if l.startswith('  ')]
+
+    def test_s1_an_odd_record_leaves_the_screen_readable(self):
+        self.add('s1', 'a1', desc='Fix the lock')
+        path = os.path.join(self.state, 'spawns-s1.json')
+        with open(path) as f:
+            data = json.load(f)
+        data['spawns'] = [[1], {'t': self.now, 'parent': 'main'}] + data['spawns']
+        with open(path, 'w') as f:
+            json.dump(data, f)
+        self.assertIn('Fix the lock', self.view())
+        with route.SpawnLog('s1'):   # the next hook writes the log again
+            pass
+        self.assertIn('Fix the lock', self.view())
 
     # A1 to A5 (spec-agentview.md)
     def test_a1_types(self):

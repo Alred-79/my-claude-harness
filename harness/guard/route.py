@@ -139,6 +139,9 @@ class SpawnLog:
         if not (isinstance(self.data, dict) and isinstance(self.data.get('spawns'), list)
                 and isinstance(self.data.get('counts'), dict)):
             self.data = {'spawns': [], 'counts': {}}
+        for part in ('spawns', 'ended'):   # an odd record would break every later check of this chat
+            kept = self.data.get(part)
+            self.data[part] = sound(kept) if isinstance(kept, list) else []
         return self
 
     def __exit__(self, *exc):
@@ -380,7 +383,8 @@ def check_spawn(hook, kind, prompt, description='', full=None):
     kind = agent_type(kind) or 'general-purpose'
     tier = 'main' if parent == 'main' else 'orchestrator' if parent_type == 'orchestrator' else 'other'
     now, text = time.time(), ' '.join(str(prompt or '').split())
-    save = tier == 'main' and str(description).startswith('Save:')  # the `save` skill's worker, beyond the caps
+    # the `save` skill's worker, beyond the caps; an orchestrator never is one, whatever its label
+    save = tier == 'main' and kind != 'orchestrator' and str(description).startswith('Save:')
     if kind == 'orchestrator' and tier != 'main':
         return NESTED_ORCHESTRATOR
     with SpawnLog(session) as log:
@@ -396,7 +400,7 @@ def check_spawn(hook, kind, prompt, description='', full=None):
                         'what is done, what is left and your recommendation.')
         if not text.lower().startswith(RETRY):
             for s in mine:
-                if s.get('child') and s['type'] == kind and now - s['t'] < DUPLICATE_WINDOW and s['prompt'] == text:
+                if s.get('child') and s.get('type') == kind and now - s['t'] < DUPLICATE_WINDOW and s.get('prompt') == text:
                     return (f'Already delegated: a `{kind}` subagent you started {int(now - s["t"]) // 60} min ago '
                             'with the same prompt is still running. Wait for its report (you are notified '
                             'when it finishes) instead of spawning it again. If that run ended without a report, '
@@ -486,7 +490,7 @@ def child_event(hook):
                 known.update(t=now, woke=now)
             else:
                 waiting = [s for s in spawns
-                           if not s.get('child') and agent_type(s['type']) == agent_type(hook.get('agent_type'))
+                           if not s.get('child') and agent_type(s.get('type')) == agent_type(hook.get('agent_type'))
                            and running(s, now)]
                 if waiting:
                     alive = [id(s) for s in live(spawns)]   # a spawn of a stopped agent most likely never starts
