@@ -11775,6 +11775,13 @@ class AgentViewUsed(unittest.TestCase):
         self.assertEqual([rows[k][4] for k in ('Reported', 'Went quiet', 'Over too')], [2, 2, 2])
         self.assertEqual(sum('counted above' in l for l in lines), 1)
 
+    def test_r8_the_line_that_names_a_running_row_keeps_the_screen_narrow(self):
+        self.agent('o1', [self.out('m1', 60, 1)], 'Boss ' + 'x' * 90, 'orchestrator')
+        self.agent('a1', [self.out('m2', 900, 1)], 'Job', parent='o1', quiet=900)
+        lines = self.used()
+        self.assertTrue(any('counted above' in l for l in lines))
+        self.assertLessEqual(max(map(len, lines)), 100)
+
     def test_r8_an_ended_agent_keeps_its_own_agents_under_it(self):
         self.agent('o1', [self.out('m1', 60, 5)], 'Boss', 'orchestrator')
         self.agent('a1', [self.out('m2', 900, 3)], 'Middle', parent='o1', quiet=900)
@@ -11854,6 +11861,14 @@ class AgentViewUsed(unittest.TestCase):
         self.assertEqual((rows['Flow step'][0], rows['Under it'][4]), (60, 2))
         self.assertEqual(sum(v[0] for v in rows.values() if v[4] == 0), 100, rows)
 
+    def test_r9_agents_of_two_workflows_with_the_same_id_both_count(self):
+        for n in (1, 2):
+            self.agent('w1', [self.out(f'm{n}', 60, n)], f'Step of {n}', folder=f'workflows/wf_{n}')
+            self.agent(f'w{n + 1}', [self.out(f'n{n}', 60, 1)], f'Under {n}', parent='w1', folder=f'workflows/wf_{n}')
+        rows = self.rows(self.used())
+        self.assertEqual({k: v[1] for k, v in rows.items()}, {'Step of 1': '2.0M', 'Step of 2': '3.0M', 'Under 1': '1.0M', 'Under 2': '1.0M'})
+        self.assertEqual([rows[f'Under {n}'][4] for n in (1, 2)], [2, 2])
+
     # R10
     def test_r10_the_lines_of_one_message_count_once_at_their_largest(self):
         steps = [self.line('m1', 60 - i, input_tokens=100_000, output_tokens=n) for i, n in enumerate((3, 700_000, 900_000))]
@@ -11919,6 +11934,12 @@ class AgentViewUsed(unittest.TestCase):
                                           'message': {'role': 'user', 'content': [fake]}}, separators=(',', ':'))], 'Careful')
             self.assertEqual({k: v[1] for k, v in self.rows(self.used()).items()}, {'Careful': '1.0M'})
 
+    def test_r10_a_reply_with_its_type_and_time_first_counts(self):
+        entry = json.loads(self.out('m1', 60, 1))
+        entry = {k: entry[k] for k in ('type', 'timestamp', 'message')}
+        self.agent('a1', [json.dumps(entry, separators=(',', ':'))], 'Other order')
+        self.assertEqual(self.rows(self.used())['Other order'][1], '1.0M')
+
     # R11
     def test_r11_only_tokens_inside_the_window_count(self):
         lines = [self.out('m1', 5 * 3600, 5), self.out('m2', 3 * 3600 + 60, 3), self.out('m3', 3 * 3600 - 60, 2), self.out('m4', 60, 1)]
@@ -11945,7 +11966,98 @@ class AgentViewUsed(unittest.TestCase):
         self.reading(session=(23, 1800), at=self.now - 3600)   # an old reading still knows the reset, not the percent
         self.assertEqual(self.used()[0], 'Used most this 5 hour window (?% used)')
 
+    def test_r11_a_percent_without_a_reset_time_is_kept(self):
+        self.agent('a1', [self.out('m1', 6 * 3600, 4), self.out('m2', 4 * 3600, 1)], 'Long one')
+        window = {'pct': 46.0, 'resets_at': None}
+        for at, said in ((self.now, '46% used, reset time unknown'), (self.now - 90000, '?% used, no current reading of the limit')):
+            with open(os.path.join(self.state, 'usage.json'), 'w') as f:
+                json.dump({'session': window, 'week': window, 'at': at}, f)
+            for week, last, tokens in ((False, '5 hours', '1.0M'), (True, '7 days', '5.0M')):
+                lines = self.used(week=week)
+                self.assertEqual(lines[0], f'Used most in the last {last} ({said})')
+                self.assertEqual(self.rows(lines)['Long one'][1], tokens)
+
+    def test_r11_one_line_out_of_order_hides_no_newer_ones(self):
+        lines = [self.out('m1', 90, 2), self.out('m2', 9 * 3600, 5), self.out('m3', 60, 1)]
+        self.agent('a1', lines, 'Mixed')
+        self.assertEqual(self.rows(self.used())['Mixed'][1], '3.0M')
+
+    def test_r11_a_reply_dated_in_the_future_is_not_counted_and_is_said(self):
+        self.agent('a1', [self.out('m1', 60, 1), self.out('m2', -7200, 5)], 'Ahead')
+        lines = self.used()
+        self.assertEqual(self.rows(lines)['Ahead'][1], '1.0M')
+        self.assertIn('Could not read: 1 damaged line.', lines)
+
     # R12
+    DEEP = '[' * 200_000 + ']' * 200_000
+
+    def test_r12_one_bad_line_in_a_running_or_ended_log_leaves_the_rest_of_the_screen(self):
+        for name, bad, said in (
+                ('list', '[1]', 'Could not read: 3 damaged lines.'), ('number', '5', 'Could not read: 3 damaged lines.'),
+                ('deep', self.DEEP, 'Could not read: 3 damaged lines.'),
+                ('deep reply', '{"type":"assistant","message":{"content":%s}}' % self.DEEP, '! could not read  Broken  1 damaged line'),
+                ('huge count', self.line('mx', 50, input_tokens=10 ** 400), 'Could not read: 3 damaged lines.'),
+                ('odd ids', self.line(['m'], 50, content=[{'type': 'tool_use', 'id': ['t'], 'name': ['n'], 'input': {}}]), 'Used most')):
+            with self.subTest(name):
+                for aid in ('a1', 'a2'):
+                    AgentView.log(self, 's1aaaaaa', aid, kind='worker-sonnet')
+                self.agent('a2', [self.out('ma2', 60, 1)], 'Good')
+                self.agent('a1', [bad, self.out('ma1', 60, 1)], 'Broken')
+                self.agent('a3', [bad, self.out('ma3', 60, 1)], 'Past run', finished=True)
+                self.agent('a4', [bad, self.out('ma4', 60, 1)], 'Past boss', 'orchestrator', finished=True)
+                out = self.view()
+                self.assertRegex(out, r'worker +Broken +opus')
+                self.assertRegex(out, r'worker +Good +opus')
+                self.assertIn(said, out)
+                self.assertEqual({k: v[1] for k, v in self.rows(self.used(out)).items()},
+                                 dict.fromkeys(('Broken', 'Good', 'Past run', 'Past boss'), '1.0M'))
+                os.remove(os.path.join(self.state, 'spawns-s1aaaaaa.json'))
+
+    def test_r12_a_record_of_any_shape_leaves_the_rest_of_the_screen(self):
+        for bad in ('{"a":' + self.DEEP + '}', '[1]', '{"agentType": [1], "description": {"a": 1}, "parentAgentId": [2], "model": 5}'):
+            with self.subTest(bad[:20]):
+                for aid, desc in (('a1', 'Broken'), ('a2', 'Good')):
+                    AgentView.log(self, 's1aaaaaa', aid, kind='worker-sonnet')
+                    self.agent(aid, [self.out(f'm{aid}', 60, 1)], desc)
+                with open(os.path.join(self.proj, 's1aaaaaa', 'subagents', 'agent-a1.meta.json'), 'w') as f:
+                    f.write(bad)
+                out = self.view()
+                self.assertRegex(out, r'worker +Good +opus')
+                lines = self.used(out)
+                self.assertEqual({k: v[0] for k, v in self.rows(lines).items()}, {'Good': 50, 'no description': 50})
+                self.assertIn('Could not read: 1 agent record.', lines)
+                os.remove(os.path.join(self.state, 'spawns-s1aaaaaa.json'))
+
+    def test_r12_a_pipe_named_like_a_log_or_record_never_hangs(self):
+        self.agent('a1', [self.out('m1', 60, 1)], 'Good')
+        for aid, kind in (('p1', 'orchestrator'), ('p2', 'worker-sonnet')):
+            path = self.agent(aid, [], 'Pipe', kind, finished=True)
+            os.remove(path)
+            os.mkfifo(path)
+        meta = self.agent('p3', [self.out('m2', 60, 1)], 'x')[:-len('.jsonl')] + '.meta.json'
+        os.remove(meta)
+        os.mkfifo(meta)
+        os.mkfifo(os.path.join(self.proj, 's9pipe.jsonl'))
+        env = dict(os.environ, CLAUDE_GUARD_STATE=self.state, CLAUDE_CONFIG_DIR=self.cfg, CLAUDE_GUARD_PS=os.devnull)
+        done = subprocess.run([sys.executable, os.path.join(HERE, 'agentview.py')], env=env, capture_output=True, text=True, cwd=TMP, timeout=10)
+        self.assertEqual(self.rows(self.used(done.stdout)).keys(), {'Good', 'no description'})
+        self.assertIn('Could not read: 3 transcripts, 1 agent record.', done.stdout)
+
+    def test_r12_agents_with_no_saved_transcript_are_told_apart_from_damage(self):
+        self.agent('a1', [self.out('m1', 60, 1)], 'Job')
+        for i in range(3):
+            os.remove(self.agent(f'n{i}', [], 'Never saved'))
+        lines = self.used()
+        self.assertIn('Not counted: 3 agents with no saved transcript.', lines)
+        self.assertNotIn('Could not read', '\n'.join(lines))
+
+    def test_r12_a_config_folder_with_brackets_shows_the_section(self):
+        self.projects = os.path.join(self.cfg, 'set[1]', 'projects')
+        self.proj = os.path.join(self.projects, '-work-app')
+        self.chat('s1aaaaaa', [self.out('m0', 60, 1)])
+        self.agent('a1', [self.out('m1', 60, 1)], 'Job')
+        self.assertEqual(set(self.rows(self.used())), {'Job', 'shop#s1aa'})
+
     def test_r12_damaged_and_missing_files_are_said_and_the_rest_counts(self):
         whole = self.out('m1', 60, 1)
         self.agent('a1', [whole, self.out('m2', 50, 9)[:-40], '{"half": ', self.out('m3', 40, 1), whole[:200]], 'Damaged')
@@ -11957,7 +12069,8 @@ class AgentViewUsed(unittest.TestCase):
         os.remove(self.agent('a4', [], 'Lost'))
         os.makedirs(self.agent('a5', [], 'Lost')[:-len('a5.jsonl')] + 'a6.jsonl')
         lines = self.used()
-        self.assertIn('Could not read: 2 transcripts, 3 damaged lines, 2 agent records.', lines)
+        self.assertIn('Could not read: 1 transcript, 3 damaged lines, 2 agent records.', lines)
+        self.assertIn('Not counted: 1 agent with no saved transcript.', lines)
         self.assertEqual(self.rows([l for l in lines if 'Damaged' in l])['Damaged'][1], '2.0M')
         self.assertEqual(sum('no description' in l for l in lines), 2, lines)
 
@@ -12054,7 +12167,7 @@ class AgentViewUsed(unittest.TestCase):
             lines = agentview.used_lines(self.now, False)
         self.assertEqual(list(self.rows(lines)), ['Recent'])
         self.assertNotIn(old, opened)
-        self.assertEqual(len(read), 2)
+        self.assertEqual(len(read), 1 + agentview.OLD_LINES)   # not the 500
 
     # R14
     def test_r14_the_screen_above_is_unchanged_and_the_section_is_last(self):

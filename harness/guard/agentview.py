@@ -55,6 +55,8 @@ ENTRY_CAP = 1024      # characters of one owned entry; a longer one is dropped a
 SHOWN = 5             # paths named on one Overlaps line
 NAME_CAP = 60         # characters of one path on an Overlaps line, so five fit a wide terminal line
 USED_ROWS, USED_UNDER = 10, 3   # Used most: top rows, and indented rows under one top row
+OLD_LINES = 5         # Used most: this many replies in a row from before the window end the reading of a file
+MOST = 10 ** 15       # a token count above this is damage
 SERIAL = 32_000_000   # Used most: below this many bytes of transcripts no extra process starts
 # Used most: USD per million tokens (input, 5 minute cache write, 1 hour cache write, cache read, output), read 2026-12-30
 # from https://platform.claude.com/docs/en/about-claude/pricing. The newest of each family comes first.
@@ -76,12 +78,28 @@ FALLBACK = 'opus-5-6'   # the price of a model of no known family
 
 # --- reading the logs
 
+def open_file(path):
+    """A regular file, open for bytes. OSError for any other: a FIFO named like a log must not block the screen."""
+    f = open(path, 'rb', opener=lambda p, flags: os.open(p, flags | os.O_NONBLOCK))
+    if not stat.S_ISREG(os.fstat(f.fileno()).st_mode):
+        f.close()
+        raise OSError('not a regular file')
+    return f
+
+
 def load(path):
     try:
-        with open(path) as f:
+        with open_file(path) as f:
             return json.load(f)
-    except (OSError, ValueError):
+    except (OSError, ValueError, RecursionError):
         return None
+
+
+def record(path):
+    """An agent's meta.json as a dict, {} when it cannot be read. A text field that holds something else is left out."""
+    meta = load(path)
+    texts = ('agentType', 'description', 'model', 'parentAgentId')
+    return {k: v for k, v in meta.items() if k not in texts or isinstance(v, str)} if isinstance(meta, dict) else {}
 
 
 def timestamp(text):
@@ -89,22 +107,22 @@ def timestamp(text):
     try:
         import datetime
         return datetime.datetime.fromisoformat(str(text).replace('Z', '+00:00')).timestamp()
-    except ValueError:
+    except (ValueError, OverflowError):
         return None
 
 
 def first_time(path):
     """When the transcript's first message was written, or None."""
     try:
-        with open(path, 'rb') as f:
+        with open_file(path) as f:
             for _, line in zip(range(15), f):
                 if line.startswith((b'{"type":"api-request', b'{"type": "api-request')):
                     continue
                 try:
                     entry = json.loads(line)
-                except ValueError:
+                except (ValueError, RecursionError):
                     continue
-                if entry.get('type') in ('user', 'assistant') and timestamp(entry.get('timestamp')):
+                if isinstance(entry, dict) and entry.get('type') in ('user', 'assistant') and timestamp(entry.get('timestamp')):
                     return timestamp(entry['timestamp'])
     except OSError:
         pass
@@ -120,8 +138,9 @@ def parse(path):
     seen, actions, by_id, tokens, model, cwd, last, text_turn = set(), [], {}, 0, '', '', None, False
     first = context = None
     said, broke = '', False   # the last text it wrote; it ended on an interrupt or an API error
+    damaged = 0   # lines nested too deep to read
     try:
-        f = open(path, 'rb')
+        f = open_file(path)
     except OSError:
         return None
     with f:
@@ -132,29 +151,32 @@ def parse(path):
                 entry = json.loads(line)
             except ValueError:
                 continue
+            except RecursionError:
+                damaged += 1
+                continue
             if not isinstance(entry, dict) or entry.get('type') not in ('user', 'assistant'):
                 continue
             at = timestamp(entry.get('timestamp'))
             if at:
                 first = first or at
                 last = max(last or at, at)
-            cwd = entry.get('cwd') or cwd
+            cwd = str(entry.get('cwd') or cwd)
             message = entry.get('message') if isinstance(entry.get('message'), dict) else {}
             content = message.get('content')
             if entry['type'] == 'assistant':
-                model = message.get('model') or model
-                if message.get('id') not in seen:   # one reply can span several lines
-                    seen.add(message.get('id'))
-                    u = message.get('usage') or {}
-                    tokens += handoff.count(u, handoff.SPENT)
+                model = str(message.get('model') or model)
+                if str(message.get('id')) not in seen:   # one reply can span several lines
+                    seen.add(str(message.get('id')))
+                    n = handoff.count(message.get('usage'), handoff.SPENT)
+                    tokens += n if n <= MOST else 0
                 context = handoff.count(message.get('usage')) or context   # the latest reply's, as the handoff hook reads it
                 blocks = content if isinstance(content, list) else []
                 uses = [b for b in blocks if isinstance(b, dict) and b.get('type') == 'tool_use']
                 for b in uses:
-                    action = {'name': b.get('name') or '', 'input': b.get('input') if isinstance(b.get('input'), dict) else {},
+                    action = {'name': str(b.get('name') or ''), 'input': b.get('input') if isinstance(b.get('input'), dict) else {},
                               'result': None, 'error': False, 'at': at}
                     actions.append(action)
-                    by_id[b.get('id')] = action
+                    by_id[str(b.get('id'))] = action
                 texts = [str(b['text']) for b in blocks if isinstance(b, dict) and b.get('type') == 'text' and b.get('text')]
                 said = '\n'.join(texts) or said
                 broke = bool(entry.get('isApiErrorMessage'))
@@ -166,11 +188,11 @@ def parse(path):
                 if any(isinstance(b, dict) and str(b.get('text', '')).startswith('[Request interrupted') for b in content):
                     broke = True
                 for b in content:
-                    if isinstance(b, dict) and b.get('type') == 'tool_result' and b.get('tool_use_id') in by_id:
-                        action = by_id[b['tool_use_id']]
+                    if isinstance(b, dict) and b.get('type') == 'tool_result' and str(b.get('tool_use_id')) in by_id:
+                        action = by_id[str(b['tool_use_id'])]
                         action['result'], action['error'] = text_of(b.get('content')), bool(b.get('is_error'))
     return {'model': model, 'tokens': tokens, 'context': context, 'actions': actions, 'cwd': cwd, 'first': first,
-            'last': last, 'closing': text_turn, 'said': said, 'broke': broke}
+            'last': last, 'closing': text_turn, 'said': said, 'broke': broke, 'damaged': damaged}
 
 
 def plain_read(command):
@@ -365,13 +387,13 @@ def notices(path):
     """{agent id: (status, epoch)}: the newest thing the parent transcript was told about each background agent."""
     found = {}
     try:
-        with open(path, 'rb') as f:
+        with open_file(path) as f:
             for line in f:
                 if b'<task-notification>' not in line or b'<status>' not in line:
                     continue
                 try:
                     at = timestamp(json.loads(line).get('timestamp')) or 0
-                except (ValueError, AttributeError):
+                except (ValueError, AttributeError, RecursionError):
                     continue
                 for block in line.decode('utf-8', 'replace').split('<task-notification>')[1:]:
                     ids, _, rest = block.partition('<status>')
@@ -442,7 +464,7 @@ def last_written(path):
     Notices and other agents' messages are queued too, so only origin kind "human" counts."""
     newest = 0
     try:
-        with open(path, 'rb') as f:
+        with open_file(path) as f:
             for line in f:
                 if b'"human"' not in line:   # spares the parse of nearly every line of a long chat
                     continue
@@ -455,7 +477,7 @@ def last_written(path):
                         continue
                     if said['origin']['kind'] == 'human':
                         newest = max(newest, timestamp(entry.get('timestamp')) or 0)
-                except (ValueError, AttributeError, KeyError, TypeError):
+                except (ValueError, AttributeError, KeyError, TypeError, RecursionError):
                     continue
     except OSError:
         pass
@@ -529,11 +551,11 @@ HELD = 'Held by a limit, not sent'
 def chat_cwd(sid):
     """The folder a chat works in, from the first lines of its own transcript, or ''."""
     try:
-        with open(where_chat(sid), 'rb') as f:
+        with open_file(where_chat(sid)) as f:
             for _, line in zip(range(50), f):
                 try:
                     cwd = json.loads(line).get('cwd')
-                except (ValueError, AttributeError):
+                except (ValueError, AttributeError, RecursionError):
                     continue
                 if isinstance(cwd, str) and cwd:
                     return cwd
@@ -544,7 +566,7 @@ def chat_cwd(sid):
 
 def where_chat(sid):
     """The chat's own transcript, or None."""
-    found = glob.glob(os.path.join(PROJECTS_NOW[0], '*', f'{glob.escape(sid)}.jsonl'))
+    found = glob.glob(os.path.join(glob.escape(PROJECTS_NOW[0]), '*', f'{glob.escape(sid)}.jsonl'))
     return found[0] if found else None
 
 
@@ -887,6 +909,8 @@ def counts(usage):
     def read(u):
         def n(source, key):
             value = source.get(key) if isinstance(source, dict) else 0
+            if type(value) is int and value > MOST:
+                raise ValueError('no real count')
             return value if type(value) is int and value > 0 else 0
         split = u.get('cache_creation')
         long = n(split, 'ephemeral_1h_input_tokens')
@@ -912,7 +936,7 @@ def reply(line, at):
     if head:
         try:
             entry = json.loads(b'{"message":{' + line[at:])
-            if 'context_management' in entry['message']:   # so this is the usage of the message itself
+            if 'context_management' in entry['message'] and 'type' in entry and 'timestamp' in entry:   # the message's own usage
                 entry['message'].update(model=head[1].decode(), id=head[2].decode())
             else:
                 entry = None
@@ -932,29 +956,34 @@ def joined(a, b):
     return a[0], tuple(map(max, a[1], b[1])), a[2] and b[2]
 
 
-def scan(path, start):
+def scan(path, start, end):
     """({message id: (model, counts, forked)} written since `start`, damaged lines), or None for a file that cannot be read.
-    It reads from the end and stops at the first reply older than `start`."""
+    It reads from the end and stops at the OLD_LINES-th reply in a row older than `start`, as a line can be out of order.
+    A reply dated after `end` counts as damaged."""
     try:
-        with open(path, 'rb') as f:
+        with open_file(path) as f:
             data = f.read()
     except OSError:
         return None
-    found, bad, first, at = {}, set(), 0, data.rfind(b'"usage"')
+    found, bad, first, old, at = {}, set(), 0, 0, data.rfind(b'"usage"')   # first: where the lines of the window begin
     while at >= 0:
         if data[at - 1:at] == b'\\':   # inside a string
             at = data.rfind(b'"usage"', 0, at)
             continue
-        begin, end = data.rfind(b'\n', 0, at) + 1, data.find(b'\n', at)
-        end = len(data) if end < 0 else end
+        begin, stop = data.rfind(b'\n', 0, at) + 1, data.find(b'\n', at)
+        stop = len(data) if stop < 0 else stop
         try:
-            got = reply(data[begin:end], at - begin)
+            got = reply(data[begin:stop], at - begin)
         except (ValueError, RecursionError, OverflowError):
             got = bad.add(begin)
         if got and got[0] < start:
-            first = end + 1
-            break
-        if got:
+            first, old = first if old else stop + 1, old + 1
+            if old == OLD_LINES:
+                break
+        elif got and got[0] > end:
+            bad.add(begin)
+        elif got:
+            first = old = 0
             mid = got[1] if got[1] and isinstance(got[1], str) else (path, begin)
             found[mid] = joined(found[mid], got[2:]) if mid in found else got[2:]
         at = data.rfind(b'"usage"', 0, begin)
@@ -963,14 +992,16 @@ def scan(path, start):
         for line in data[first:].split(b'\n'):
             if line.strip() and not line.endswith(b'}'):
                 try:
-                    json.loads(line)
+                    whole = isinstance(json.loads(line), dict)
                 except (ValueError, RecursionError):
+                    whole = False
+                if not whole:
                     bad.add(begin)
             begin += len(line) + 1
-    return found, len(bad)
+    return found, sum(begin >= first for begin in bad)
 
 
-def scan_into(out, todo, groups, start, parent):
+def scan_into(out, todo, groups, start, end, parent):
     """A forked reader: take groups until none is left, then write what scan gives to `out`. It never returns. It holds none
     of the parent's files, and once a second it looks whether the parent is still there."""
     try:
@@ -983,14 +1014,14 @@ def scan_into(out, todo, groups, start, parent):
             os.closerange(low + (low in (out, todo)), high)
         done = {}
         while taken := os.read(todo, 1):
-            done.update((path, scan(path, start)) for path in groups[taken[0]])
+            done.update((path, scan(path, start, end)) for path in groups[taken[0]])
         with open(out, 'wb') as f:
             f.write(marshal.dumps(done))
     finally:
         os._exit(0)
 
 
-def scans(sizes, start):
+def scans(sizes, start, end):
     """{path: what scan gives}, over a few processes when there is much to read."""
     paths, found, readers = sorted(sizes, key=sizes.get, reverse=True), {}, {}
     if sum(sizes.values()) > SERIAL:
@@ -1004,7 +1035,7 @@ def scans(sizes, start):
                 try:
                     pid = os.fork()
                     if not pid:
-                        scan_into(out, todo, groups, start, parent)
+                        scan_into(out, todo, groups, start, end, parent)
                     readers[pid] = come
                 except OSError:   # no more processes: those that started read it all
                     os.close(come)
@@ -1024,31 +1055,35 @@ def scans(sizes, start):
                 os.close(come)
                 os.kill(pid, signal.SIGKILL)   # only when this was cut short: else it is over already
                 os.waitpid(pid, 0)
-    return {path: found[path] if path in found else scan(path, start) for path in paths}
+    return {path: found[path] if path in found else scan(path, start, end) for path in paths}
 
 
 def used_window(now, week):
     """(when the window began, the section's first line), from the cached reading."""
     key, length, name, last = (('week', 7 * DAY, 'weekly', '7 days') if week else ('session', burst.WINDOW, '5 hour', '5 hours'))
     end = ((usage.cached() or {}).get(key) or {}).get('resets_at')
+    found = (burst.reading() or (None,) * 4)[3 if week else 2]
+    if found and not end:
+        return now - length, f'Used most in the last {last} ({found[0]:.0f}% used, reset time unknown)'
     if not end or not now < end <= now + length + 60:
         return now - length, f'Used most in the last {last} (?% used, no current reading of the limit)'
-    found = (burst.reading() or (None,) * 4)[3 if week else 2]
     return end - length, f'Used most this {name} window ({f"{found[0]:.0f}" if found else "?"}% used)'
 
 
 def used_lines(now, week=False):
-    """The section, or [] when nothing was used. A node is (chat folder, agent id), with '' for the main chat itself."""
+    """The section, or [] when nothing was used. A node is (chat folder, agent id, the folder of
+    its workflow or ''), with the id '' for the main chat itself."""
     start, title = used_window(now, week)
-    logs, metas, stats, lost = {}, {}, {}, 0
+    logs, metas, stats, lost, unsaved = {}, {}, {}, 0, 0
     for rest in ('*.jsonl', '*/subagents/agent-*', '*/subagents/workflows/wf_*/agent-*'):
-        for path in glob.glob(os.path.join(PROJECTS_NOW[0], '*', rest)):
+        for path in glob.glob(os.path.join(glob.escape(PROJECTS_NOW[0]), '*', rest)):
             chat, _, name = path.rpartition(f'{os.sep}subagents{os.sep}')
-            aid = os.path.basename(name)[len('agent-'):] if chat else ''
+            flow, aid = os.path.split(name)
+            aid = aid[len('agent-'):]
             if path.endswith('.meta.json'):
-                metas[chat, aid[:-len('.meta.json')]] = path
+                metas[chat, aid[:-len('.meta.json')], flow] = path
             elif path.endswith('.jsonl'):
-                logs[(chat, aid[:-len('.jsonl')]) if chat else (path[:-len('.jsonl')], '')] = path
+                logs[(chat, aid[:-len('.jsonl')], flow) if chat else (path[:-len('.jsonl')], '', '')] = path
     for node, path in [*logs.items(), *((n, p) for n, p in metas.items() if n not in logs)]:
         try:
             found = os.stat(path)
@@ -1058,8 +1093,8 @@ def used_lines(now, week=False):
             if node in logs:
                 stats[node] = found
             else:
-                lost += 1   # an agent record without its transcript
-    read = scans({logs[n]: s.st_size for n, s in stats.items()}, start)
+                unsaved += 1   # a run in a temp folder or by a script leaves only its record
+    read = scans({logs[n]: s.st_size for n, s in stats.items()}, start, now + 60)
     lost += sum(got is None for got in read.values())
     damaged = sum(got[1] for got in read.values() if got)
 
@@ -1083,13 +1118,14 @@ def used_lines(now, week=False):
                 unlisted[model] += cost
 
     records, above, todo = {}, {}, sorted(stats)
+    known = {n[:2]: n for n in sorted({*logs, *metas}, reverse=True)}   # an agent outside a workflow comes before one inside
     while todo:   # the agents above one count too, even when they wrote nothing in this window
         node = todo.pop()
         if node not in records:
-            meta = load(metas[node]) if node in metas else None
-            records[node] = meta if isinstance(meta, dict) else {}
-            up = (node[0], str(records[node].get('parentAgentId') or ''))
-            if up[1] and (up in logs or up in metas):
+            records[node] = record(metas[node]) if node in metas else {}
+            up = (node[0], records[node].get('parentAgentId') or '', node[2])
+            up = up if up in logs or up in metas else known.get(up[:2])   # the same workflow first
+            if up and up[1]:
                 above[node] = up
                 todo.append(up)
     broken = sum(1 for node in own if node[1] and not records[node])
@@ -1161,12 +1197,14 @@ def used_lines(now, week=False):
         """The shown agents under a running row that ended, below a line that names the row."""
         out = [r for n in order if n in shown and n in above and ups[n][-1] == top and not total[n][3] and total[above[n]][3]
                for r in rows(n, 1)]
-        return out and [(' ' * len(numbers(0, 0)), f'under {short(label(top)[1], 34)}, still running, counted above', ''), *out]
+        return out and [(' ' * len(numbers(0, 0)), f'under {short(label(top)[1], 32)}, still running, counted above', ''), *out]
 
     notes = [f'No listed price for {short(m, 40)}, counted as {price(m)[0]}.' for m, _ in unlisted.most_common(3)]
     if lost or damaged or broken:
         notes.append('Could not read: ' + ', '.join(f'{n} {what}{"" if n == 1 else "s"}' for n, what in (
             (lost, 'transcript'), (damaged, 'damaged line'), (broken, 'agent record')) if n) + '.')
+    if unsaved:
+        notes.append(f'Not counted: {unsaved} agent{"" if unsaved == 1 else "s"} with no saved transcript.')
     if not ups and not notes:
         return []
     out = [title, 'Estimates from tokens weighted by model price. Share of what this machine used.', *notes]
@@ -1220,7 +1258,7 @@ def type_of(s):
 def agent(s):
     """What one spawn record and its transcript show."""
     sid, aid = s['sid'], s.get('child')
-    meta = (load(where(sid, f'subagents/agent-{aid}.meta.json') or '') or {}) if aid else {}
+    meta = record(where(sid, f'subagents/agent-{aid}.meta.json') or '') if aid else {}
     log = where(sid, f'subagents/agent-{aid}.jsonl') if aid else None
     return {'sid': sid, 'id': aid, 'type': type_of(s), 'kind': meta.get('agentType') or s.get('type') or '?', 'meta': meta,
             'parent': meta.get('parentAgentId') or s.get('parent') or 'main', 'start': s['t'], 'log': log,
@@ -1308,6 +1346,9 @@ def screen(now=None, state=None, projects=None, week=False):
     for a in rows:
         a['quiet'] = now - activity(a, by_id)
         name = short(a['task'])
+        if a['info'] and a['info']['damaged']:
+            n = a['info']['damaged']
+            warnings.append(f'! could not read  {name}  {n} damaged line{"" if n == 1 else "s"}')
         pending = next((x for x in reversed(a['actions']) if x['result'] is None), None)
         blocked = None
         if paused:   # every held agent would look idle or blocked
