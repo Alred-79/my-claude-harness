@@ -520,10 +520,19 @@ _IMPORT = r'(?:\b|__)import'
 _CODE = re.compile(rf"""\s["']?-\w*c|{_IMPORT}""", re.I)   # -c, or the code of `-m timeit "import x"`
 
 
+def _may_name_python(text):
+    """Whether the text holds the letters that _PYTHON and _ANY_PYTHON need. A quick look that saves the slow patterns."""
+    low = text.lower()
+    return 'python' in low or 'pypy' in low or 'uv' in low
+
+
 def _carries_code(command):
-    """The first form of runs_code. It stays as it was, so that nothing it refused passes."""
+    """The first form of runs_code. It refuses what it always did, so that nothing it refused passes."""
     import handslevel
-    text = re.sub(r'\|(&?)\s+', r'|\1', command.replace('\\\n', ''))   # `| python3` as `|python3`
+    text = command.replace('\\\n', '')
+    if '$' not in text and not _may_name_python(text):   # each form below needs one of the two
+        return False
+    text = re.sub(r'\|(&?)\s+', r'|\1', text)   # `| python3` as `|python3`
     group = re.search(_PIPE + r'[({]', text)
     return bool('<' in text and (_ANY_PYTHON.search(text) or re.search(_STARTS, text))
                 or handslevel.follows(text, r'[;&|\n]', _ANY_PYTHON, _CODE)
@@ -538,8 +547,10 @@ def runs_code(command):
     def has(pattern):
         return re.search(pattern, text, re.I)
     text = command.replace('\\\n', '')
-    variable, compound = has(_VARIABLE), _COMPOUND.search(text)
-    return bool(has(_RUNS) or has(_SAVES) or '<' in text and (variable or has(_PYTHON))
+    variable = has(_VARIABLE)
+    runner = variable or _may_name_python(text)   # _RUNS, _PYTHON and _FED need one of the two
+    compound = runner and _COMPOUND.search(text)
+    return bool(runner and has(_RUNS) or has(_SAVES) or '<' in text and runner and (variable or has(_PYTHON))
                 or compound and _FED.search(text, compound.end())
                 or (variable or '<<' in text) and has(_IMPORT) or variable and has(r"""\s["']?-\w*c""")
                 or has(r'\b(?:g?sed|perl)\b') and has(r'\s-(?:\w*i|-in-place)') or _carries_code(command))
