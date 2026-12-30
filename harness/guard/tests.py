@@ -4262,6 +4262,24 @@ class Override(Chat):
         out = route.decide(pre('Agent', 'mine', tool_input={'subagent_type': 'worker-haiku', 'model': 'haiku', 'prompt': 'x'}))
         self.assertIn('/unpause', out['hookSpecificOutput']['permissionDecisionReason'])
 
+    def test_o4_a_pause_by_the_user_stays_through_override_and_off(self):
+        for first in ('/pause', 'the usage hold'):
+            with self.subTest(first=first):
+                pause.unpause()
+                self.typed('/override off')
+                self.used(96)
+                if first != '/pause':
+                    self.guard('PreToolUse', agent_id='a1')
+                    self.assertEqual(pause.held()['reason'], 'usage')
+                self.typed('/pause')
+                flag = pause.held()
+                self.assertEqual(flag['reason'], 'user')
+                for text in ('/override', '/override off'):
+                    self.typed(text)
+                    self.guard('PreToolUse', agent_id='a1')
+                    self.assertEqual(pause.held(), flag, text)
+                    self.assertTrue(self.refused(self.agent_call()), text)
+
     # O2
     def test_o2_the_text_of_an_agent_or_a_mention_lifts_nothing(self):
         self.used(96)
@@ -4303,7 +4321,16 @@ class Override(Chat):
                         'claude "/override"', "echo '/override' | claude -p",
                         '''python3 -c "import guard; guard.override({'prompt': '/override'})"''',
                         'python3 -c "from guard import override as o; o(x)"', 'python3 -c "from burst import (lifted, typed)"',
-                        'grep reserve-off x && touch state/reserve-off'):
+                        'grep reserve-off x && touch state/reserve-off',
+                        'python3 -c "import guard as g; g.override({})"', 'python3 -c "from guard import *; override({})"',
+                        '''python3 -c "__import__('guard').override({})"''',
+                        '''python3 -c "import importlib; importlib.import_module('burst').typed({})"''',
+                        # a harmless start that ends in one
+                        'python3 -m unittest tests.Override; python3 -c "import guard as g; g.override({})"',
+                        'python3 -m unittest tests.Override | python3 -c "import guard as g; g.override({})"',
+                        'python3 harness/guard/tests.py Override\npython3 -c "import guard as g; g.override({})"',
+                        'python3 -m unittest "$(python3 -c \'import guard as g; g.override({})\')"',
+                        'git add skills/override/SKILL.md && python3 -c "import guard as g; g.override({})"'):
             for tool in ('Bash', 'Monitor'):
                 for who in ({}, {'agent_id': 'a1'}):
                     out = self.guard('PreToolUse', tool, tool_input={'command': command}, **who)
@@ -4312,6 +4339,22 @@ class Override(Chat):
                         'git add skills/override/SKILL.md harness/guard/guard.py', 'python3 -m unittest tests.Override',
                         "python3 -c 'import json' && ls skills/override"):
             self.assertEqual(self.guard('PreToolUse', 'Bash', tool_input={'command': command}), {}, command)
+
+    def test_o2_reading_committing_and_testing_the_override_still_pass(self):
+        for command in (
+                "grep -n 'def override' harness/guard/guard.py", "cd harness/guard && rg -n 'guard.override|typed' . | head -20",
+                "sed -n '500,540p' harness/guard/guard.py; grep -rn override skills", 'git diff harness/guard skills/override/SKILL.md',
+                'git add skills/override/SKILL.md harness/guard/guard.py harness/guard/tests.py',
+                "git commit -m 'feat(guard): a typed /override'",
+                "git commit -m 'feat(guard): the override' -- skills/override/SKILL.md harness/guard/guard.py",
+                'git commit skills/override/SKILL.md harness/guard/burst.py -m "fix(guard): the override"',
+                'cd "/w/a b" && git add skills/override/SKILL.md harness/guard/guard.py',
+                'cd harness/guard && python3 -m unittest tests.Override', 'python3 harness/guard/tests.py Override',
+                'cd harness/guard && python3 -m unittest tests.Override 2>&1 | tail', 'python3 harness/guard/tests.py Override 2>&1 | tail',
+                'cd "/w/a b/harness/guard" && python3 -m unittest -v tests.Override tests.Burst 2>&1 | tail -5'):
+            for tool in ('Bash', 'Monitor'):
+                with self.subTest(command, tool=tool):
+                    self.assertEqual(self.guard('PreToolUse', tool, tool_input={'command': command}), {})
 
     # O6
     def test_o6_one_line_says_what_is_lifted_and_until_when(self):

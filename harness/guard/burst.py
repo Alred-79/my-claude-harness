@@ -474,18 +474,23 @@ def types_heavy(command):
     return types_command(command, 'heavy|override')
 
 
-def calls_switch(command):
-    """Whether a shell command names the /override file in any letter case, or the functions that set the switches."""
-    return bool(re.search(r'reserve-off', command, re.I) or re.search(r'\b(?:guard|burst)\s*\.\s*(?:override|typed)\b', command)
-                or any(name.split()[:1] in (['override'], ['typed'])
-                       for m in re.finditer(r'\bimport\b[\s(]*([\w\s,]*)', command) for name in m.group(1).split(',')))
-
-
 # Text that only mentions these things is let through as a search (searches() below) or in two forms, matched as a whole and
 # with no shell parser: one grep, or one git commit -m. Words are plain, strings are single-quoted or double-quoted without $ ` \\ !. Nothing else can run a program.
 _ARG = r"""[\w./:,@%+-][\w./:=,@%+-]*|'[^']*'|"[^"$`\\!]*\""""
 _MSG = r"""(?:'[^']*'|"[^"$`\\!]*")"""
 PLAIN = re.compile(rf'grep(?: (?:{_ARG}))*|git commit(?: -a)? -a?m {_MSG}(?: -m {_MSG})*', re.ASCII)
+# What may name the switch functions besides those: one git add or git commit, or one run of the tests, as a whole command.
+_WORK = re.compile(rf'(?:cd (?:{_ARG}) && )?(?:git (?:add|commit)(?: (?:{_ARG}))*'
+                   rf'|python3 (?:-m unittest|(?:[\w.-]+/)*tests\.py)(?: [\w.-]+)*(?: 2>&1)?(?: \| tail(?: -[\w]+)?)?)', re.ASCII)
+
+
+def calls_switch(command):
+    """Whether a shell command names the /override file, or guard or burst together with a function that sets a switch, in
+    any letter case. A name built up in pieces gets past it, an accepted limit."""
+    def has(pattern):
+        return re.search(pattern, command, re.I)
+    return bool(has('reserve-off') or has(r'\b(?:guard|burst)\b') and has(r'\b(?:override|typed)\b')
+                and not _WORK.fullmatch(command))
 
 
 # A search, which forges_heavy, handslevel.forges and pause.forges let through: every step of it only reads and
