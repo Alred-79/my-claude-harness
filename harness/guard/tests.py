@@ -530,6 +530,12 @@ class Burst(unittest.TestCase):
         self.assertIn('at 15%, up 5 points', first[0])
         self.assertEqual((burst.watch(), self.kills), ([], []))
 
+    def test_item6_a_started_agent_with_no_type_does_not_stop_the_check(self):
+        self.used((20, 10), (0, 15))
+        old = {'parent': 'main', 'prompt': 'p', 't': time.time() - 5500}
+        burst.write('spawns-a.json', {'spawns': [dict(old, child='c'), dict(old, child='d', type=None), dict(old, child='e', type='Plan')]})
+        self.assertEqual([t.split(' has')[0] for t in burst.watch()], ['Subagent of unknown type'] * 2 + ['Subagent Plan'])
+
     def test_a_subagent_is_reported_at_90_minutes_after_later_spawns_in_its_chat(self):
         """Its record is older than route.RUN_TTL, so it no longer counts as running, but it must not be forgotten."""
         record = {'parent': 'main', 'type': 'orchestrator', 'prompt': 'p', 'child': 'c', 't': time.time() - 5300}

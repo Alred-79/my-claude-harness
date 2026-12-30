@@ -370,7 +370,7 @@ def watch(probe=False, wait=0, if_due=False):
         warned = (read('watch.json') or {}).get('long', [])
         jobs = [(r, 'A background run') for r in runs]
         import route
-        jobs += [({'pid': s['child'], 'start': s['t']}, f'Subagent {s["type"]}') for s in subagents(route.KEEP)]
+        jobs += [({'pid': s['child'], 'start': s['t']}, f'Subagent {s.get("type") or "of unknown type"}') for s in subagents(route.KEEP)]
         for job, what in jobs:
             age = time.time() - job['start']
             if age >= LONG and not any(same(job, w) for w in warned):
