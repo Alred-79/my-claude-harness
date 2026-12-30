@@ -8897,6 +8897,83 @@ class AgentView(unittest.TestCase):
         self.assertEqual(state('pid 48213'), '')
         self.assertEqual(self.row(out, 'Child one')[52:57].strip(), '12m')   # run time
 
+    def usage(self, at, five=42, week=61):
+        reset = self.now + 3600
+        with open(usage.CACHE, 'w') as f:
+            json.dump({**data(five, week, reset), 'at': at}, f)
+        return agentview.clock(reset)
+
+    def fill(self, sid, kind):
+        """Spawns of one kind until check_spawn refuses; how many it allowed."""
+        n = 0
+        while route.check_spawn({'session_id': sid}, kind, f'{kind} job {sid} {n}', full=burst.refusal([])) is None:
+            n += 1
+            self.assertLess(n, 100)
+        return n
+
+    def test_a4_first_line(self):
+        self.headless()
+        reset = self.usage(time.time())
+        self.assertEqual(self.fill('s1aaaaaa', 'orchestrator'), route.ORCHESTRATORS_AT_ONCE)
+        self.assertEqual(route.ORCHESTRATORS_AT_ONCE + self.fill('s1aaaaaa', 'worker-sonnet'), route.AGENTS_AT_ONCE)
+        out = self.view()
+        self.assertEqual(out.splitlines()[0], f'5h 42% (resets {reset})  week 61%  all 6/36')
+        self.assertIn(f'?#s1aa  orchestrators 4/{route.ORCHESTRATORS_AT_ONCE}  agents 6/{route.AGENTS_AT_ONCE}', out.splitlines())
+        total = 6
+        for k in range(2, 10):
+            total += self.fill(f's{k}cccccc', 'worker-sonnet')
+        self.assertEqual(total, burst.AT_ONCE)
+        self.assertTrue(self.view().splitlines()[0].endswith(f'all {burst.AT_ONCE}/{burst.AT_ONCE}'))
+
+    def test_a4_first_line_with_a_missing_or_old_reading(self):
+        self.headless()
+        self.assertEqual(self.view().splitlines()[0], '5h ?  week ?  all 0/36')
+        self.usage(time.time() - burst.READING - 10)
+        self.assertEqual(self.view().splitlines()[0], '5h ?  week ?  all 0/36')
+
+    def ends(self, sid, aid, row):
+        path = os.path.join(self.proj, sid, 'subagents', f'agent-{aid}.jsonl')
+        with open(path, 'a') as f:
+            f.write(json.dumps(row) + '\n')
+        os.utime(path, (self.now - 1, self.now - 1))
+
+    def test_a5_rows_match(self):
+        self.headless({'pid': 48213, 'start': self.now - 240})
+        self.add('s1aaaaaa', 'int', desc='Interrupted one')
+        self.ends('s1aaaaaa', 'int', {'type': 'user', 'message': {'role': 'user', 'content': [
+            {'type': 'text', 'text': '[Request interrupted by user]'}]}})
+        self.log('s1aaaaaa', 'never', age=400, child=False)
+        self.add('s1aaaaaa', 'old', desc='Long writer', age=7200, quiet=30)
+        self.add('s2bbbbbb', 'sv', desc='Save: notes', save=True)
+        self.add('s2bbbbbb', 'held', desc='Held one', age=7200, quiet=5400)
+        self.add('s3cccccc', 'fin', desc='Finished meta', finished=True)
+        with open(os.path.join(self.state, 'spawns-broken.json'), 'w') as f:
+            f.write('{"spawns": [')
+        out = self.view()
+        self.assertTrue(out.splitlines()[0].endswith('all 4/36'), out)
+        self.assertEqual(len(self.rows(out)), 4)
+        for text in ('Interrupted one', 'brief of never', 'Held one', 'Paused, not counted'):
+            self.assertNotIn(text, '\n'.join(self.rows(out)) if text != 'Paused, not counted' else out)
+        self.assertTrue([w for w in self.warnings(out) if 'blocked 6 min' in w and 'brief of never' in w])   # still reported
+        pause.pause(now=self.now - 5400, state=self.state)
+        out = self.view()
+        self.assertTrue(out.splitlines()[1].endswith('all 4/36'), out)
+        self.assertEqual(len(self.rows(out)), 4)
+        held = self.rows(out, 'Paused, not counted')
+        self.assertEqual(len(held), 1)
+        self.assertIn('Held one', held[0])
+
+    def test_a5_rows_match_without_an_agent_that_hit_the_usage_limit(self):
+        self.headless()
+        self.add('s1aaaaaa', 'died', desc='Limit death')
+        self.add('s1aaaaaa', 'ok', desc='Still going')
+        self.ends('s1aaaaaa', 'died', {'type': 'assistant', 'isApiErrorMessage': True, 'error': 'rate_limit',
+                                       'message': {'role': 'assistant', 'content': [{'type': 'text', 'text': 'limit'}]}})
+        out = self.view()
+        self.assertTrue(out.splitlines()[0].endswith('all 1/36'), out)
+        self.assertEqual(len(self.rows(out)), 1)
+        self.assertNotIn('Limit death', out)
+
     # R1
     def test_r1_every_running_agent_of_every_chat_with_its_numbers(self):
         self.add('s1aaaaaa', 'a1', age=600, tokens=412000, desc='Fix the lock', model='claude-opus-5',
@@ -8953,7 +9030,7 @@ class AgentView(unittest.TestCase):
     def test_r1_the_usage_line_comes_first(self):
         with open(usage.CACHE, 'w') as f:
             json.dump({**data(18), 'at': time.time()}, f)
-        self.assertTrue(self.view().splitlines()[0].startswith('Usage: 18% of 5 hours'))
+        self.assertTrue(self.view().splitlines()[0].startswith('5h 18% (resets '))
 
     def test_r1_nothing_running_says_so(self):
         out = self.view()
@@ -9011,7 +9088,7 @@ class AgentView(unittest.TestCase):
         self.log('s1aaaaaa', 'w1', age=route.START_GRACE + 60, child=False)
         self.log('s1aaaaaa', 'w2', age=route.START_GRACE - 60, child=False)
         out = self.view()
-        self.assertIn('Slots 1/36', out.splitlines()[0])
+        self.assertIn('all 1/36', out.splitlines()[0])
         self.assertEqual(len(self.warnings(out)), 1)   # the long wait is still reported
 
     # R4
@@ -9170,7 +9247,7 @@ class AgentView(unittest.TestCase):
             out = self.prompt('/agentview')
         self.assertEqual(out['decision'], 'block')   # the prompt never reaches the model
         self.assertIn('Fix the lock', out['reason'])
-        self.assertIn('Slots 1/36', out['reason'].splitlines()[0])
+        self.assertIn('all 1/36', out['reason'].splitlines()[0])
         for other in ('/agentviewer', 'go on', 'what does /agentview do'):
             self.assertNotEqual((self.prompt(other) or {}).get('decision'), 'block', other)
 
@@ -9208,7 +9285,7 @@ class AgentView(unittest.TestCase):
         self.assertEqual(out.splitlines()[0], f'PAUSED by you since {agentview.clock(self.now - 12 * 60)} (12 min). Type /unpause to continue.')
         self.assertEqual(self.warnings(out), [])   # every held agent would look idle or blocked
         self.assertIn('Fix the lock', out)
-        self.assertIn('Slots 2/', out.splitlines()[1])
+        self.assertIn('all 2/36', out.splitlines()[1])
 
     # usage hold (docs/specs/usage-hold.md R8)
     def test_a_usage_hold_shows_its_reason_and_release_time(self):

@@ -212,26 +212,37 @@ def rise(data):
     return pct - min(seen + [pct])
 
 
-def usage_line(data=None):
-    """The line for a wrap-up's State now, from the cached reading and the history (no probe), or ''. Whole percentages,
-    local 24-hour times. Speed and projection need an earlier reading of this window 20 to 40 minutes back."""
+def reading(data=None):
+    """(data, when read, 5-hour window, weekly window) from the cached reading, or None when it is missing or old. A window
+    is (percent, reset time or None), or None when it is unknown or reset since the reading."""
     data = usage.cached() if data is None else data
     now = time.time()
     at = data.get('at') if isinstance(data, dict) else None
     if not isinstance(at, (int, float)) or now - at > READING:
-        return ''
+        return None
 
-    def window(key):   # (percent, reset time or None), or None if unknown or reset since the reading
+    def window(key):
         w = data.get(key)
         if not isinstance(w, dict) or not isinstance(w.get('pct'), (int, float)):
             return None
         end = w.get('resets_at') if isinstance(w.get('resets_at'), (int, float)) else None
         return None if end and end <= now else (w['pct'], end)
 
+    return data, at, window('session'), window('week')
+
+
+def usage_line(data=None):
+    """The line for a wrap-up's State now, from the cached reading and the history (no probe), or ''. Whole percentages,
+    local 24-hour times. Speed and projection need an earlier reading of this window 20 to 40 minutes back."""
+    found = reading(data)
+    if not found:
+        return ''
+    data, at, five, week = found
+
     def clock(epoch):
         return time.strftime('%H:%M', time.localtime(epoch))
 
-    parts, five, week = [], window('session'), window('week')
+    parts = []
     if five:
         pct, end = five
         text = f'{pct:.0f}% of 5 hours'

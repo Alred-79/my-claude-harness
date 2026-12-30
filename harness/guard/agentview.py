@@ -875,6 +875,16 @@ def main_quiet(sid, now):
     return now - os.path.getmtime(found[0]) if found else None
 
 
+def first_line(going):
+    """The 5-hour and weekly use from the cached reading, and what runs against the limit across all chats."""
+    found = burst.reading()
+    five, week = found[2:] if found else (None, None)
+    text = f'5h {five[0]:.0f}%' if five else '5h ?'
+    if five and five[1]:
+        text += f' (resets {clock(five[1])})'
+    return f'{text}  week {f"{week[0]:.0f}%" if week else "?"}  all {going}/{burst.AT_ONCE}'
+
+
 def screen(now=None, state=None, projects=None):
     now = time.time() if now is None else now
     state = state or usage.STATE
@@ -927,9 +937,7 @@ def screen(now=None, state=None, projects=None):
             cheaper.append((2, f'Cheaper: "{name}" is mostly reading ({sum(map(reads, calls))} of {len(calls)} calls); '
                                'Sonnet or Haiku would do.'))
     headless = burst.headless()
-    slots = len(counted) + len(headless)
-    plan = burst.usage_line() or 'Usage: ?'
-    out = [f'{plan}  Slots {slots}/{burst.AT_ONCE}']
+    out = [first_line(len(counted) + len(headless))]
     flag = paused and pause.held(now, state)
     if flag and flag['reason'] == 'usage':
         out.insert(0, f'PAUSED at {pause.hard()}% usage until {clock(flag["until"])}. It lifts by itself then, or type /unpause.')
