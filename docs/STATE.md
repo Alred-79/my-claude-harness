@@ -7,11 +7,11 @@ Where the work stands; finished work is taken out.
 - specs/save-cleanup.md: R1-R5 checked (2026-12-21); R3 changing in the save shrink (2026-12-24 18:56)
 
 ## Now
-- Release 2 is pushed (276f3e4) and installed live on 2026-12-30. The smoke test passed. Two installed tests fail, see Open. Left out: R25 to R28, since the save system is being rethought, and the wake for held jobs.
+- Release 2 pushed (276f3e4), installed live 2026-12-30. Smoke test passed. Two installed tests fail (Open). Left out: R25 to R28 (save rethink), R24's main chat half, held job wakes, early slot frees, PowerShell.
 - Trial week: real work from 2026-12-20, then cut what went unused.
 
 ## Next
-1. Release: use it for a week and note any everyday command the safety hook stops.
+1. Release: use a week; note everyday commands the safety hook stops.
 2. Count parallel launches after a week of real use.
 3. Trial week: restart open chats to load new hooks. See a SessionEnd release, a self-wake after reset and real Stop and SubagentStop payloads.
 4. Review the next release's keep or drop table on 2027-02-28.

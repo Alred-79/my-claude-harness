@@ -44,3 +44,5 @@ Decision lines moved out of PROJECT.md.
 - The harness causes as few permission prompts as possible, without loosening push, deploy, publish, delete or send. (you, 2026-12-28)
 - Agents should rarely try what the harness refuses, so the rules name what the hooks refuse most. (you, 2026-12-28)
 - Left out of the safety hook: handling for `gsutil` and `bq`, and a newer dry run rule. (assumed, 2026-12-28)
+- No new part for each kind of information to store, and the memory system is judged as a whole. Why: the whole system may need to change. Not: a separate dead ends page. (you, 2026-12-30)
+- Conflicts between principles are raised at once and keep being raised until addressed. (you, 2026-12-30)
