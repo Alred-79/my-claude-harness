@@ -230,7 +230,7 @@ def has_room():
     data = usage.refresh()
     if data is None or burst.tripped():
         return False
-    return all(usage.percent(data, key) < limit for key, limit in START_BELOW.items())
+    return guard.reserve_off() or all(usage.percent(data, key) < limit for key, limit in START_BELOW.items())
 
 
 def wait(job, problem):

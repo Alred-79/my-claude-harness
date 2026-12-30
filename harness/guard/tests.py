@@ -2936,6 +2936,20 @@ class AutoJob(JobCase):
         self.cq('tick', FAKE_USAGE=usual % 96)
         self.assertEqual(self.status('auto-2'), 'done')
 
+    def test_o8_reserve_off_lets_queued_jobs_start(self):
+        full = 'Current session: 96% used\nCurrent week (all models): 99% used'
+        self.auto(entries=[self.asked('go')])
+        self.cq('tick', FAKE_USAGE=full)
+        self.assertEqual(self.status('auto-1'), 'waiting')
+        off = os.path.join(self.env['CLAUDE_GUARD_STATE'], 'reserve-off')
+        open(off, 'w').close()
+        os.utime(off, (time.time() - 5 * 3600 - 60,) * 2)   # it lasts one 5-hour window
+        self.cq('tick', FAKE_USAGE=full)
+        self.assertEqual(self.status('auto-1'), 'waiting')
+        os.utime(off)
+        self.cq('tick', FAKE_USAGE=full)
+        self.assertEqual(self.status('auto-1'), 'done')
+
     def test_the_run_gets_the_last_request_and_the_steps_since(self):
         prompt = self.prompt_for(
             self.asked('an older request'), self.replied('older reply'), *self.used_tool('Read', file_path='/old.py'),
