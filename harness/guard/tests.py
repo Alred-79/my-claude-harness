@@ -3855,7 +3855,8 @@ class Back(Chat):
         self.assertEqual(self.status(name), 'cancelled')
         for text in ('no longer queued', os.path.join(self.q, name, 'result.txt'), 'handoff.md'):
             self.assertIn(text, told)
-        self.assertEqual(self.prompt(), self.line_note())   # the ticks wrote a fresh reading
+        self.assertTrue(told.endswith(self.line_note()), told)   # the ticks wrote a fresh reading
+        self.assertEqual(self.prompt(), '')   # and the same line is not said twice
         self.cq('tick')
         self.assertEqual((self.status(name), len(self.calls())), ('cancelled', 1))
 
@@ -3868,7 +3869,8 @@ class Back(Chat):
         told = self.prompt()
         for text in (name, 'running since', os.path.join(self.q, name, 'result.txt'), 'Do not repeat'):
             self.assertIn(text, told)
-        self.assertEqual(self.prompt(), self.line_note())   # the tick wrote a fresh reading
+        self.assertTrue(told.endswith(self.line_note()), told)   # the tick wrote a fresh reading
+        self.assertEqual(self.prompt(), '')   # and the same line is not said twice
         tick.wait()
         self.assertEqual(self.status(name), 'done')
         told = self.prompt()
@@ -3876,7 +3878,7 @@ class Back(Chat):
             self.assertIn(text, told)
         self.assertEqual(told.count('</result>'), 1)
         self.assertLess(len(told.partition('<result>')[2].partition('</result>')[0]), 2010)
-        self.assertEqual(self.prompt(), self.line_note())
+        self.assertEqual(self.prompt(), '')
 
     def test_blocked_and_failed_jobs_are_told_too(self):
         for status in ('blocked', 'failed'):
@@ -4220,6 +4222,40 @@ class LineDelivery(Chat):
         self.assertEqual(self.told(), self.HEAD + line)
         self.assertEqual(self.told(), '')
         self.assertEqual(self.told(sid='chat2'), self.HEAD + line)   # each chat has its own record
+
+    def test_item4_a_line_that_did_not_change_is_not_shown_again(self):
+        line = self.fresh()
+        self.assertEqual(self.prompt(), self.HEAD + line)
+        self.asked_ps.clear()
+        self.assertEqual(self.prompt(), '')
+        burst.write('line-chat.json', dict(burst.read('line-chat.json'), at=time.time() - 3600))
+        self.assertEqual([self.told(), self.prompt()], ['', ''])
+        self.assertEqual(self.asked_ps, [])                   # compared before `ps`
+        self.assertEqual(self.prompt(sid='chat2'), self.HEAD + line)   # each chat has its own
+        new = self.fresh(19)
+        self.assertNotEqual(new, line)
+        self.assertEqual(self.told(), self.HEAD + new)        # the hour since the last one is up
+        self.assertEqual([self.told(), self.prompt()], ['', ''])
+        self.assertEqual(self.prompt(sid='chat2'), self.HEAD + new)
+
+    def test_item4_a_line_nobody_was_shown_is_not_saved(self):
+        line = self.fresh()
+        with unittest.mock.patch.object(burst, 'ancestors', lambda: ['zsh', 'claude -p hi']):
+            self.assertEqual(self.prompt(), '')
+        self.assertEqual(self.prompt(), self.HEAD + line)     # the same chat, opened by the user
+        new = self.fresh(19)
+        with unittest.mock.patch.object(burst, 'ancestors', lambda: ['zsh', 'claude -p hi']):
+            self.assertEqual(self.prompt(), '')
+        self.assertEqual(self.prompt(), self.HEAD + new)
+
+    def test_item4_a_note_to_finish_or_stop_is_never_skipped(self):
+        self.fresh(91)
+        self.assertIn('Usage: 91%', self.prompt())
+        self.assertEqual(self.prompt(), '')
+        self.assertIn('Keep the reserve', self.told())
+        self.fresh(95)
+        self.assertIn('Usage: 95%', self.prompt())
+        self.assertIn('stopped to keep your reserve', self.stop())
 
     def test_a_reading_too_old_at_the_prompt_is_picked_up_by_a_later_tool_call(self):
         self.used(18)

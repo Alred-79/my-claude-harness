@@ -239,17 +239,19 @@ def reset_note(hook):
 
 def usage_note(hook):
     """The usage line, as a note for the main chat, or ''. A prompt or the Stop request always gets it; a tool call only if
-    this chat heard none in the last 10 minutes. Not for a subagent, a queued run or a headless run."""
+    this chat heard none in the last 10 minutes. A line the chat was already shown last time is skipped. Not for a subagent,
+    a queued run or a headless run."""
     if hook.get('agent_id') or os.environ.get('CLAUDE_UNATTENDED'):
         return ''
     name = f"line-{safe(hook.get('session_id'))}.json"
+    last = burst.read(name)
+    last = last if isinstance(last, dict) else {}
     if hook.get('hook_event_name') == 'PostToolUse':
-        last = burst.read(name)
-        last = last.get('at') if isinstance(last, dict) else None
-        if isinstance(last, (int, float)) and 0 <= time.time() - last < LINE_EVERY:
+        at = last.get('at')
+        if isinstance(at, (int, float)) and 0 <= time.time() - at < LINE_EVERY:
             return ''
     line = burst.usage_line()
-    if not line:
+    if not line or line == last.get('line'):
         return ''
     for old in os.listdir(usage.STATE):   # chats that ended
         if old.startswith('line-'):
@@ -258,8 +260,12 @@ def usage_note(hook):
                     burst.remove(old)
             except OSError:   # gone between listdir and getmtime
                 pass
-    burst.write(name, {'at': time.time()})   # also for a headless run, so that it does not look at `ps` again at once
-    return '' if burst.unattended() else LINE_FOR + line   # ps last
+    last['at'] = time.time()
+    burst.write(name, last)   # also for a headless run, so that it does not look at `ps` again at once
+    if burst.unattended():   # ps last
+        return ''
+    burst.write(name, dict(last, line=line))   # only a line that is shown
+    return LINE_FOR + line
 
 
 # --- the queue: the rest of a stopped chat's work
