@@ -4,7 +4,7 @@ running ones overlap. A script: it makes no model call, runs no git and changes 
 
 It reads the router's spawn logs (state/spawns-*.json) and the agents' own transcripts (projects/*/<chat>/subagents/),
 prints the usage line, a warning only for what looks wrong (idle, blocked, going in circles, no real work), one row per
-agent with its estimated finish, and at most three suggestions on what to cut or run on a cheaper model. Then the ended
+agent with its time left, and at most three suggestions on what to cut or run on a cheaper model. Then the ended
 orchestrators of the last 24 hours that ask you something, and Overlaps (from their plans, docs/STATE.md and file modification times).
 Rules and accepted gaps: docs/specs/agentview.md."""
 import collections, fnmatch, functools, glob, hashlib, json, os, re, shlex, stat, statistics, sys, time
@@ -23,7 +23,8 @@ REPEATS = 3           # R4: the same action this many times with nothing changin
 NO_WORK = 100_000     # R5: tokens
 CLOSED = 1800         # R6: the chat's own transcript quiet this long
 SUITE_RUNS = 3        # R6: more full-suite runs than this
-HISTORY_DAYS, HISTORY_RUNS, MIN_SAMPLES = 14, 300, 3
+HISTORY_DAYS, HISTORY_RUNS, MIN_SAMPLES = 14, 100, 10   # A7: past runs behind the time left
+TEMP_PROJECTS = ('-private-tmp', '-private-var', '-tmp', '-var-folders')   # their runs are no past runs
 CHANGES = ('Edit', 'Write', 'MultiEdit', 'NotebookEdit')
 WAITS = ('Agent', 'Task', 'TaskOutput', 'SendMessage', 'Monitor', 'Workflow')   # waiting on these is not a prompt
 REPORTS = ('SendMessage', 'Agent', 'Task')
@@ -196,19 +197,21 @@ PROJECTS_NOW = [PROJECTS]   # set by screen(), so that tests and the hook can po
 
 
 def past_runs(now):
-    """{kind: durations (seconds) of its newest HISTORY_RUNS finished runs} in the last HISTORY_DAYS days, among the
-    newest HISTORY_RUNS * 4 runs of every kind. One read serves every row of a screen."""
+    """{kind: durations (seconds) of its newest HISTORY_RUNS finished runs} in the last HISTORY_DAYS days, by the stored
+    agentType, without temp folder projects. One read serves every row of a screen."""
     metas = []
     for path in glob.glob(os.path.join(PROJECTS_NOW[0], '*', '*', 'subagents', 'agent-*.meta.json')):
+        if path.split(os.sep)[-4].startswith(TEMP_PROJECTS):
+            continue
         try:
-            metas.append((os.path.getmtime(path), path))
+            mtime = os.path.getmtime(path)
         except OSError:
-            pass
+            continue
+        if now - mtime <= HISTORY_DAYS * 86400:
+            metas.append((mtime, path))
     metas.sort(reverse=True)
     found = collections.defaultdict(list)
-    for mtime, path in metas[:HISTORY_RUNS * 4]:
-        if now - mtime > HISTORY_DAYS * 86400:
-            break
+    for _, path in metas:
         meta = load(path)
         if not isinstance(meta, dict) or not meta.get('finished') or not isinstance(meta.get('agentType'), str):
             continue
@@ -962,7 +965,7 @@ def screen(now=None, state=None, projects=None):
         out += ['', 'Warnings'] + warnings
     ids, held_ids = ({(a['sid'], a['id']) for a in g if a['id']} for g in (counted, held))
     if counted or headless:
-        out += ['', f'{"agent":<{LEFT}} {"model":<6} {"tok":>5} {"run":>5}  {"state":<14} done']
+        out += ['', f'{"agent":<{LEFT}} {"model":<6} {"tok":>5} {"run":>5}  {"state":<14} left']
         for sid, group in by_chat(counted):
             out.append(heading(sid, group, state, now))
             out += [row_line(a, depth, lost and (sid, a['parent']) not in held_ids, now, past) for a, depth, lost in tree(group)]
@@ -970,14 +973,14 @@ def screen(now=None, state=None, projects=None):
             out.append('background')
         for run in headless:
             left = f'  {"background":<16}claude -p, pid {run["pid"]}'
-            out.append(f'{left:<{LEFT}} {"?":<6} {"?":>5} {minutes(now - run["start"]):>5}  {"":<14} ?')
+            out.append(f'{left:<{LEFT}} {"?":<6} {"?":>5} {minutes(now - run["start"]):>5}  {"":<14} no estimate')
     else:
         out += ['', 'No agents running.']
     if held:
         out += ['', 'Paused, not counted']
         for sid, group in by_chat(held):
             out.append(chat_name(sid, group))
-            out += [row_line(a, depth, lost and (sid, a['parent']) not in ids, now, past) for a, depth, lost in tree(group)]
+            out += [row_line(a, depth, lost and (sid, a['parent']) not in ids, now) for a, depth, lost in tree(group)]
     out += [line for _, line in sorted(cuts + cheaper)[:3]]
     day = []
     try:
@@ -1042,7 +1045,7 @@ def minutes(seconds):
     return f'{int(max(0, seconds) // 60)}m'
 
 
-def row_line(a, depth, lost, now, past):
+def row_line(a, depth, lost, now, past=None):
     info, elapsed = a['info'], max(0, now - a['start'])
     left = f'{"  " * (min(depth, DEPTH) + 1)}{short(a["type"], 15):<16}'
     mark = ' parent?' if lost else ''
@@ -1053,31 +1056,44 @@ def row_line(a, depth, lost, now, past):
         state = f'waiting on {a["waiting"]}'
     else:
         state = f'idle {minutes(now - max(a["start"], a["written"]))}'
-    line = (f'{left:<{LEFT}} {a["model"]:<6} {tokens_text(a["tokens"]):>5} {minutes(elapsed):>5}  {state:<14} '
-            + estimate(a, info, now, elapsed, past))
+    head = f'{left:<{LEFT}} {a["model"]:<6} {tokens_text(a["tokens"]):>5} {minutes(elapsed):>5}  '
+    ahead = estimate(a, info, elapsed, past) if past else ''
+    pad = max(len(state), min(14, 99 - len(head) - len(ahead)))   # a long 'left' takes the state's spare room
+    line = f'{head}{state:<{pad}} {ahead}'.rstrip()
     return line if len(line) <= 100 else line[:99] + '~'
 
 
-def estimate(a, info, now, elapsed, past):
-    """The 'done' column: an orchestrator by its plan steps, a worker by the median of similar past runs, else ?"""
+def span(seconds):
+    m = int(seconds // 60)
+    return f'{m}m' if m < 60 else f'{m // 60}h{m % 60:02}'
+
+
+def time_left(runs, elapsed):
+    """(what one row shows, whether it is a range), from the durations of past runs of its kind (A7)."""
+    if len(runs) < MIN_SAMPLES:
+        return 'no estimate', False
+    if elapsed > statistics.quantiles(runs, n=10, method='inclusive')[8]:
+        return 'longer than usual', False
+    left = [run - elapsed for run in runs if run > elapsed]
+    if len(left) < MIN_SAMPLES:
+        return 'no estimate', False
+    low, _, high = statistics.quantiles(left, n=4, method='inclusive')
+    low, high = span(low), span(high)
+    return f'{low[:-1] if low.endswith("m") and high.endswith("m") else low}-{high} left', True
+
+
+def estimate(a, info, elapsed, past):
+    """The 'left' column of a running row: how long it may still need, and an orchestrator's plan steps."""
     if a.get('unbound'):
-        return 'starting' if now - a['start'] < BLOCKED else '?'
-    if a['kind'] == 'orchestrator' and info:
-        steps = plan_steps(info)
-        if not steps:
-            return '?'
-        done, total = steps
-        if done >= total:
-            return f'now {done}/{total}'
-        if not done:
-            return f'? 0/{total}'
-        return f'~{clock(now + elapsed * (total - done) / done)} {done}/{total}'
-    runs = past().get(a['kind'], [])
-    if len(runs) >= MIN_SAMPLES:
-        median = statistics.median(runs)
-        if elapsed < median:
-            return f'~{clock(a["start"] + median)}'
-    return '?'
+        return 'no estimate'
+    text, ranged = time_left(past().get(a['kind'], []), elapsed)
+    if a['kind'] == 'orchestrator':
+        if ranged:
+            text = '~' + text   # rough
+        steps = info and plan_steps(info)
+        if steps:
+            text += f', {steps[0]}/{steps[1]} steps'
+    return text
 
 
 def main():

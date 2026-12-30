@@ -10197,31 +10197,111 @@ class AgentView(unittest.TestCase):
         self.assertEqual([l for l in rows if len(l) > 100], [])
         self.assertTrue(all('~' in l for l in rows if 'J' in l or 'Ended ' in l), out)
         self.assertIn(' ' * 6 + 'worker', out)   # the third level
-        # finish times by the median of each kind: 15 of 20 min left for one, 25 of 30 for the other
-        self.assertIn('~' + self.clock(600), self.row(out, 'J03 '))
-        self.assertIn('~' + self.clock(1500), self.row(out, 'J01 '))
         with unittest.mock.patch.object(agentview, 'estimate', lambda *a: 'x' * 60):
             cut = [l for l in new_rows(self.view()) if 'xxx' in l]
         self.assertEqual({(len(l), l[-1]) for l in cut}, {(100, '~')})
 
-    def test_a8_the_past_runs_are_the_ones_counted_per_kind(self):
-        def run(name, kind, ago, minutes):
-            self.transcript('old', name, [('Read', {'file_path': 'a'}, 'x')], age=ago + minutes * 60, quiet=ago, kind=kind,
-                            finished=True)
+    # A7 (spec-time-left.md)
+    def runs(self, minutes, kind='engineering-worker'):
+        """One finished run of each of these lengths."""
+        for m in set(minutes):
+            self.past(kind, m, minutes.count(m))
+
+    def left(self, text='Fix the lock'):
+        """The 'left' column of one row."""
+        out = self.view()
+        head = next(l for l in out.splitlines() if l.startswith('agent '))
+        return self.row(out, text)[head.index('left'):]
+
+    def running(self, minutes=5, kind='engineering-worker', desc='Fix the lock', aid='a1', steps=None):
+        self.add('s1aaaaaa', aid, kind=kind, age=minutes * 60, desc=desc,
+                 steps=steps or [('Read', {'file_path': 'x'}, 'ok')])
+
+    def test_a7_few_past_runs(self):
+        self.runs([30] * 9)
+        self.running()
+        self.assertEqual(self.left(), 'no estimate')
+
+    def test_a7_longer_than_usual(self):
+        self.runs([10] * 10)
+        self.running(15)
+        self.assertEqual(self.left(), 'longer than usual')
+
+    def test_a7_few_longer_runs(self):
+        self.runs([5] + [30] * 9)
+        self.running(10)
+        self.assertEqual(self.left(), 'no estimate')
+
+    def test_a7_range(self):
+        self.runs(list(range(11, 21)))
+        self.running()
+        self.assertEqual(self.left(), '8-12m left')   # q25 8m15, q75 12m45 of the 6 to 15 min that were left
+
+    def test_a7_temp_folder_runs(self):
+        self.runs(list(range(11, 21)))
+        for name in os.listdir(os.path.join(self.proj, 'old', 'subagents')):
+            if name.endswith('.meta.json'):
+                os.utime(os.path.join(self.proj, 'old', 'subagents', name), (self.now - 900, self.now - 900))
+        for prefix in ('-private-tmp', '-private-var', '-tmp', '-var-folders'):
+            folder = os.path.join(self.projects, prefix + '-x', 'old', 'subagents')
+            for k in range(12):
+                self.transcript('old', f't{prefix}{k}', [('Read', {'file_path': 'a'}, 'x')], age=3660, quiet=3600,
+                                finished=True, folder=folder)
+        self.running()
+        with unittest.mock.patch.object(agentview, 'HISTORY_RUNS', 10):   # they are dropped before the newest are taken
+            self.assertEqual(self.left(), '8-12m left')
+
+    def test_a7_pool(self):
+        self.runs([30] * 10, kind='engineering-worker')
+        self.runs([10] * 10, kind='worker-sonnet')
+        self.running(desc='Fix the lock')
+        self.running(kind='worker-sonnet', desc='Count rows', aid='a2')
+        self.assertEqual(self.left('Fix the lock'), '25-25m left')
+        self.assertEqual(self.left('Count rows'), '5-5m left')
+        def run(name, ago, minutes):
+            self.transcript('old', name, [('Read', {'file_path': 'a'}, 'x')], age=ago + minutes * 60, quiet=ago,
+                            kind='Explore', finished=True)
             meta = os.path.join(self.proj, 'old', 'subagents', f'agent-{name}.meta.json')   # its time orders the runs
             os.utime(meta, (self.now - ago, self.now - ago))
-        for i in range(6):
-            run(f'w{i}', 'engineering-worker', 100 + i, 10 + i)   # newest first
-        run('d0', 'data-worker', 200, 7)
-        for i in range(9):
-            run(f'x{i}', 'Explore', 300 + i, 1)
-        run('d1', 'data-worker', 400, 9)   # past the newest HISTORY_RUNS * 4 runs
-        run('s0', 'save-worker', 20 * 86400, 5)   # past HISTORY_DAYS
+        for i in range(105):
+            run(f'x{i}', 100 + i, 1 if i < 100 else 7)
+        run('gone', 20 * 86400, 5)   # past HISTORY_DAYS
         agentview.PROJECTS_NOW[0] = self.projects
-        with unittest.mock.patch.object(agentview, 'HISTORY_RUNS', 4):
-            past = agentview.past_runs(self.now)
-        self.assertEqual({k: [round(s / 60) for s in v] for k, v in past.items()},
-                         {'engineering-worker': [10, 11, 12, 13], 'data-worker': [7], 'Explore': [1, 1, 1, 1]})
+        self.assertEqual([round(s / 60) for s in agentview.past_runs(self.now)['Explore']], [1] * 100)
+
+    def plan4(self, done=2):
+        path = os.path.join(self.cfg, f'plan-{done}.md')
+        with open(path, 'w') as f:
+            f.write('| # | Step | State |\n|---|---|---|\n' + ''.join(
+                f'| {i} | a | {"done" if i < done else "todo"} |\n' for i in range(4)))
+        return [('Write', {'file_path': path, 'content': 'x'}, 'ok')]
+
+    def test_a7_rows(self):
+        self.headless({'pid': 48213, 'start': self.now - 240})
+        self.runs(list(range(60, 160, 10)), kind='orchestrator')
+        self.running(40, 'orchestrator', 'With steps', 'o1', self.plan4())
+        self.running(40, 'orchestrator', 'No plan', 'o2')
+        self.running(155, 'orchestrator', 'Far over', 'o3', self.plan4(1))
+        self.running(40, 'data-worker', 'Unknown kind', 'w1')
+        self.log('s1aaaaaa', 'soon', kind='orchestrator', age=60, child=False)
+        out = self.view()
+        self.assertTrue(out.splitlines()[0])
+        self.assertEqual(self.left('With steps'), '~42m-1h27 left, 2/4 steps')
+        self.assertEqual(self.left('No plan'), '~42m-1h27 left')
+        far = self.row(self.view(), 'Far over')
+        self.assertTrue(far.endswith(' longer than usual, 1/4 steps'), far)   # whole, within the 100 columns
+        self.assertEqual(len(far), 100)
+        self.assertEqual(self.left('Unknown kind'), 'no estimate')
+        self.assertEqual(self.left('brief of soon'), 'no estimate')
+        self.assertEqual(self.left('claude -p'), 'no estimate')
+        os.remove(os.path.join(self.proj, 'old', 'subagents', 'agent-oldorchestrator600.meta.json'))
+        self.assertEqual(self.left('With steps'), 'no estimate, 2/4 steps')   # 9 past runs
+        pause.pause(now=self.now, state=self.state)
+        with unittest.mock.patch.object(burst, 'subagents', lambda: []):   # every row is one the pause holds
+            held = self.table(self.view(), 'Paused, not counted')
+        row = next(l for l in held if 'With steps' in l)
+        self.assertNotRegex(row, r'left|estimate|usual|/4')
+        self.assertTrue(row.endswith('m'), row)
 
     # R1
     def test_r1_every_running_agent_of_every_chat_with_its_numbers(self):
@@ -10234,32 +10314,13 @@ class AgentView(unittest.TestCase):
         out = self.view()
         first, second = self.row(out, 'Fix the lock'), self.row(out, 'Scan the docs')
         self.assertIn('app#s1aa', out)
-        for text in ('opus', '10m', '412k', '?'):
+        for text in ('opus', '10m', '412k', 'no estimate'):
             self.assertIn(text, first)
         self.assertIn('app#s2bb', out)
-        for text in ('haiku', '25m', '9k', '?'):
+        for text in ('haiku', '25m', '9k', 'no estimate'):
             self.assertIn(text, second)
         self.assertNotIn('gone', out)
         self.assertEqual(len([l for l in out.splitlines() if 'Fix the lock' in l or 'Scan the docs' in l]), 2)
-
-    def test_r1_an_orchestrator_estimates_from_its_plan_steps(self):
-        plan = os.path.join(self.cfg, 'plan-x.md')
-        with open(plan, 'w') as f:
-            f.write('| # | Step | State |\n|---|---|---|\n| 1 | a | done |\n| 2 | b | done, 9 tests |\n| 3 | c | running |\n| 4 | d | |\n')
-        self.add('s1aaaaaa', 'o1', kind='orchestrator', age=1200, desc='Build it',
-                 steps=[('Write', {'file_path': plan, 'content': 'x'}, 'ok')])
-        row = self.row(self.view(), 'Build it')
-        self.assertIn('2/4', row)
-        self.assertIn('~' + self.clock(1200), row)   # 2 of 4 steps in 20 min: 20 more
-
-    def test_r1_a_worker_estimates_from_the_median_of_similar_past_runs(self):
-        for minutes in (10, 20, 40):
-            self.past('engineering-worker', minutes, 1)
-        self.add('s1aaaaaa', 'a1', age=300, desc='Fix the lock', steps=[('Read', {'file_path': 'x'}, 'ok')])
-        self.add('s1aaaaaa', 'a2', kind='data-worker', age=300, desc='Count rows', steps=[('Read', {'file_path': 'x'}, 'ok')])
-        out = self.view()
-        self.assertIn('~' + self.clock(900), self.row(out, 'Fix the lock'))   # median 20 min, 5 gone
-        self.assertTrue(self.row(out, 'Count rows').rstrip().endswith('?'))   # no similar runs
 
     def test_r1_slots_full_still_lists_everything_fast(self):
         for n in range(7):
