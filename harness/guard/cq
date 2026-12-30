@@ -450,7 +450,7 @@ def run_claude(job, why):
     # --cwd; without it the tools that could write or run code are removed, with MCP servers, skills and
     # every subagent but web-researcher.
     args = [usage.claude_bin(), '-p', clean(prompt), '--model', job['model'], '--max-turns', str(job['max_turns']),
-            '--add-dir', jobdir, '--output-format', 'json']
+            '--no-chrome', '--add-dir', jobdir, '--output-format', 'json']
     if job.get('edits'):
         args += ['--permission-mode', 'acceptEdits', '--allowedTools', f'Edit(/{jobdir}/**)']
     else:

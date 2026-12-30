@@ -2950,6 +2950,17 @@ class AutoJob(JobCase):
         self.cq('tick', FAKE_USAGE=full)
         self.assertEqual(self.status('auto-1'), 'done')
 
+    def test_item5_a_job_starts_without_chrome(self):
+        self.auto(entries=[self.asked('go')])
+        self.cq('add', 'reads', '--then', 'x', '--cwd', TMP)
+        self.cq('add', 'edits', '--then', 'x', '--cwd', TMP, '--edits')
+        for _ in range(3):
+            self.cq('tick')
+        runs = [argv for argv, *_ in self.calls()]
+        self.assertEqual(sorted('acceptEdits' in argv for argv in runs), [False, False, True])
+        for argv in runs:   # before --add-dir, which takes every word up to the next flag
+            self.assertEqual(argv[argv.index('--add-dir') - 1], '--no-chrome')
+
     def test_the_run_gets_the_last_request_and_the_steps_since(self):
         prompt = self.prompt_for(
             self.asked('an older request'), self.replied('older reply'), *self.used_tool('Read', file_path='/old.py'),
