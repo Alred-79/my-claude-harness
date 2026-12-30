@@ -4043,6 +4043,7 @@ class HardStop(Chat):
         env = dict(self.env, CLAUDE_GUARD_PS=os.devnull, CLAUDE_CODE_ENTRYPOINT='cli', CLAUDE_UNATTENDED='')
         hook = pre('Agent', 'chat', tool_input={'prompt': 'x', 'subagent_type': 'orchestrator', 'model': 'sonnet'}, transcript_path=self.path, cwd=TMP)
         nested = dict(hook, agent_id='o', agent_type='orchestrator')   # route.py always refuses this one
+        self.AGE = 0   # an old reading makes guard.py start a probe, and the fake 5% it writes can land before a slow hook reads
         for pct, denials in ((50, [False, False, False, True]), (91, [True, False, True, False]), (95, [True, False, True, False])):
             self.used(pct)
             out = run_hooks(env, [('guard.py', hook), ('route.py', hook), ('guard.py', nested), ('route.py', nested)])
