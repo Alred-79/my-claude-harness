@@ -1,6 +1,6 @@
 # Spec: /agentview
 
-Status: Agreed (agreed by the user 2026-12-20). The screen was redesigned on 2026-12-29, with time left and held jobs. Built and merged to main, not pushed or installed. Decision notes: [AgentView and /pause notes](../notes/agentview.md).
+Status: Agreed (agreed by the user 2026-12-20). The screen was redesigned on 2026-12-29, with time left and held jobs. Built and merged to main. The "Used most" section (R8 to R14) was asked for by the user on 2026-12-30, and its layout details are assumed. Decision notes: [AgentView and /pause notes](../notes/agentview.md).
 
 ## Why
 The user waits on many agents across several chats and cannot see which are orchestrators, what is wasting tokens, or how much longer each will take. `/agentview` is one screen for all of that.
@@ -8,7 +8,7 @@ The user waits on many agents across several chats and cannot see which are orch
 ## Not included
 - Stopping or changing agents. The screen only reads.
 - Any model call. The command is a script.
-- History over past days. Past runs are used only for the time left.
+- History beyond the current limit window. Past runs are used only for the time left, and "Used most" reads no further back than the weekly window.
 
 ## Must hold
 - Free (no model call, no probe).
@@ -29,6 +29,7 @@ Top to bottom. A part with nothing to show is left out.
 8. `Ended, needs a next step (not counted above)`: orchestrators of the last 24 hours whose last report lines ask the user something or wait for their yes. A row goes once the user writes in that chat.
 9. `Held by a limit, not sent`: the jobs of all chats that a limit on agents at once refused and nobody has sent again, no older than a day. Each row has its chat, `held-<n>`, age and description. A line of a message that starts with `drop held-<n>` drops one. A broken notes file shows nothing.
 10. `Overlaps`.
+11. `Used most` (R8 to R14). Everything above it stays as it was.
 
 ```
 5h 42% (resets 18:40)  week 61%  all 4/36
@@ -67,6 +68,38 @@ Past runs are finished runs with the same stored `agentType`, the newest 100 of 
 
 An orchestrator's range starts with `~`, as it is rough. Its plan steps follow, `2/5 steps`, when it has a plan file. A starting row and a background run show `no estimate`. A paused row shows nothing. A range misses about half the time.
 
+## Used most
+
+The user's ask (2026-12-30): say what things, orchestrators and subagents used most of the limits, finished and idle ones too, and how much. The details below are assumed.
+
+```
+Used most this 5 hour window (23% used)
+Estimates from tokens weighted by model price. Share of what this machine used.
+
+running now
+  share  tokens  model   what
+    41%    9.8M  opus    orchestrator  Checkout rebuild
+    18%    4.1M  sonnet    worker      Cart totals
+    12%    6.0M  opus    main chat     shop#4f1a
+
+finished, stopped or idle
+  share  tokens  model   what                              ago
+    22%    5.2M  sonnet  orchestrator  Fix the feed         48m
+
+    25%    7.4M          everything not listed
+```
+
+- `/agentview week` shows the same for the weekly window. Nothing above the section changes.
+- The window starts 5 hours, or 7 days, before the reset time of the cached reading. With no usable reading the section covers the last 5 hours or 7 days, says so and shows `?` for the percent.
+- A row is one agent that the main chat started, together with every agent under it at any depth. A main chat is its own row and counts only its own messages. A handoff chain is separate rows.
+- Its costliest agents stand indented under it. Their numbers are part of its number.
+- At most 10 rows across both parts, indented ones included. The last line holds everything not listed.
+- Share is of the weighted total on this machine, so the top level rows and the last line add up to 100%. Indented rows are not added again.
+- Tokens are input, cache write, cache read and output together, so they run higher than the `tok` column above.
+- A row is under `running now` while it or an agent under it wrote its transcript in the last 10 minutes and has not finished or been stopped. Else it is in the second part with how long ago it last wrote.
+- Prices are one small dated table in the script. A model not in it gets the price of its family, else a stated fallback.
+- Only task descriptions, chat folder names, model names and numbers are shown. Never message text.
+
 ## Requirements
 - R1. WHEN the user runs /agentview THEN it shows every running agent in every chat as the rows above.
 - R2. WHEN an agent has had no activity for 10 min THEN warn idle.
@@ -75,6 +108,13 @@ An orchestrator's range starts with `~`, as it is rough. Its plan steps follow, 
 - R5. WHEN an agent expected to change files has used over 100k tokens with no file changed, no Bash command that is more than a plain read, and no report THEN warn no real work. A plain read is cat, head, tail, less, grep, rg, ls, find (without -exec or -delete), wc, pwd, echo, or git status, log, diff or show, alone, chained or piped, with no redirect; any other Bash command counts as work. Read-only kinds are exempt: review-worker, research-worker, web-researcher, Explore, security-worker, claude-code-guide, and any agent whose description starts "Review" or "Research". (Recheck needed: the R5 check result predates this exemption.)
 - R6. WHEN an Opus agent that is not one of the read-only kinds listed under R5 is mostly reading (Opus reviewers are deliberate policy), or the full test suite has run more than 3 times, or the agent's chat is closed THEN suggest a cheaper model or a cut. (Recheck needed: the R6 check result predates this exemption.)
 - R7. WHEN nothing is wrong THEN no warnings section appears.
+- R8. WHEN an agent has ended, stopped or gone idle and used tokens in this window THEN it is still listed until the window resets, in the second part. Past the top rows it is in the last line.
+- R9. WHEN an orchestrator is listed THEN its share includes its descendants and nothing is counted twice, across parent and child rows or in the last line. A handoff chain is separate rows.
+- R10. WHEN one API message appears on several transcript lines THEN its tokens count once. Input, cache write, cache read and output are weighted apart by the model's current public prices, from one small dated table. An unknown model gets a fallback and never stops the screen.
+- R11. WHEN a window starts partway through an agent's life THEN only tokens inside the window count.
+- R12. WHEN transcripts are missing, half written or damaged THEN the screen still prints and says what it could not read.
+- R13. WHEN it runs on this machine's real transcripts THEN the section adds under 2 seconds. Old files are skipped by change time.
+- R14. WHEN the section is added THEN the screen above it stays as before.
 
 ## How it reaches the user
 Chosen: the `UserPromptSubmit` hook in `route.py` sees the typed `/agentview`, runs the script and answers `decision: block` with the screen as `reason`. The prompt never reaches the model, so there is no model call and no tool call, and the main chat's Bash limit is untouched. A skill `agentview` makes the command exist and is the fallback: its `` !`...` `` shell injection runs the same script when the skill loads (the docs say PreToolUse hooks do not fire for it), and the chat prints the output as is.
@@ -87,4 +127,4 @@ Rejected: adding the script to the guard's allow-list (weakens the main-chat lim
 - Agents started inside a Workflow are not in the guard's spawn log, so they are not shown.
 
 ## Done-check
-Tests for each requirement in `harness/guard/tests.py` (classes AgentView and AgentViewTasks); the full guard suite passes; a live run against the real logs prints the screen and its rows match `all n`.
+Tests for each requirement in `harness/guard/tests.py` (classes AgentView, AgentViewTasks and the Used most tests); the full guard suite passes; a live run against the real logs prints the screen and its rows match `all n`.

@@ -6,6 +6,7 @@ It reads the router's spawn logs (state/spawns-*.json) and the agents' own trans
 prints the usage line, a warning only for what looks wrong (idle, blocked, going in circles, no real work), one row per
 agent with its time left, and at most three suggestions on what to cut or run on a cheaper model. Then the ended
 orchestrators of the last 24 hours that ask you something, and Overlaps (from their plans, docs/STATE.md and file modification times).
+Last comes "Used most": what used this 5 hour window, or with `week` the weekly one, finished and idle agents too.
 Rules and accepted gaps: docs/specs/agentview.md."""
 import collections, fnmatch, functools, glob, hashlib, json, os, re, shlex, stat, statistics, sys, time
 
@@ -53,6 +54,24 @@ PLAN_CAP = 65_536     # bytes of one plan Overlaps reads; a longer plan is skipp
 ENTRY_CAP = 1024      # characters of one owned entry; a longer one is dropped and Overlaps says cut short
 SHOWN = 5             # paths named on one Overlaps line
 NAME_CAP = 60         # characters of one path on an Overlaps line, so five fit a wide terminal line
+USED_ROWS, USED_UNDER = 10, 3   # Used most: rows in all, and indented rows under one top row
+SERIAL = 32_000_000   # Used most: below this many bytes of transcripts no extra process starts
+# Used most: USD per million tokens (input, 5 minute cache write, 1 hour cache write, cache read, output), read 2026-12-30
+# from https://platform.claude.com/docs/en/about-claude/pricing. The newest of each family comes first.
+PRICES = {
+    **dict.fromkeys(('fable-5-2', 'mythos-5-2'), (8, 10, 16, .2, 40)),
+    **dict.fromkeys(('fable-5-1', 'mythos-5-1'), (10, 12.5, 20, .25, 50)),
+    **dict.fromkeys(('fable-5', 'mythos-5'), (10, 12.5, 20, 1, 50)),
+    **dict.fromkeys(('opus-5-6', 'opus-5-5'), (4, 5, 8, .2, 20)),
+    **dict.fromkeys(('opus-5', 'opus-4-8', 'opus-4-7', 'opus-4-6', 'opus-4-5'), (5, 6.25, 10, .5, 25)),
+    **dict.fromkeys(('opus-4-1', 'opus-4'), (15, 18.75, 30, 1.5, 75)),
+    **dict.fromkeys(('sonnet-5-6', 'sonnet-5-5'), (2, 2.5, 4, .1, 10)),
+    'sonnet-5': (2, 2.5, 4, .2, 10),
+    **dict.fromkeys(('sonnet-4-6', 'sonnet-4-5', 'sonnet-4'), (3, 3.75, 6, .3, 15)),
+    'haiku-5-5': (.1, .125, .2, .01, .5),
+    'haiku-4-5': (1, 1.25, 2, .1, 5)}
+LONG_PROMPT = {'haiku-5-5': (100_000, (.5, .625, 1, .05, 2.5))}   # a request with a longer prompt pays these
+FALLBACK = 'opus-5-6'   # the price of a model of no known family
 
 
 # --- reading the logs
@@ -847,6 +866,275 @@ def overlaps(rows):
     return ['', 'Overlaps'] + out if out else []
 
 
+# --- Used most: what used the limits in this window (R8 to R14)
+
+REPLY = re.compile(rb'\{[^{}\[\]\\]*"message":\{"model":"([^"\\]*)","id":"([^"\\]*)","type":"message","role":"assistant"')
+
+
+@functools.lru_cache(None)
+def price(model):
+    """(the key in PRICES this model is counted at, whether it is listed itself)."""
+    name = str(model).lower()
+    for key in sorted(PRICES, key=len, reverse=True):
+        if re.search(rf'{key}(?!\d|-\d{{1,2}}(?!\d))', name):   # opus-4 is not opus-4-9, but it is opus-4-20250514
+            return key, True
+    return next((key for key in PRICES if key.split('-')[0] in name), FALLBACK), False
+
+
+def counts(usage):
+    """(input, 5 minute cache write, 1 hour cache write, cache read, output, price factor) of one usage record. Some copies
+    have zeros at the top and the real numbers in `iterations`, so the larger of the two counts."""
+    def read(u):
+        def n(source, key):
+            value = source.get(key) if isinstance(source, dict) else 0
+            return value if type(value) is int and value > 0 else 0
+        split = u.get('cache_creation')
+        long = n(split, 'ephemeral_1h_input_tokens')
+        brief = max(n(split, 'ephemeral_5m_input_tokens'), n(u, 'cache_creation_input_tokens') - long)
+        return n(u, 'input_tokens'), brief, long, n(u, 'cache_read_input_tokens'), n(u, 'output_tokens')
+    parts = usage.get('iterations')
+    parts = [read(p) for p in parts if isinstance(p, dict)] if isinstance(parts, list) else []
+    best = max(read(usage), tuple(map(sum, zip(*parts))) or (0,) * 5, key=sum)
+    return (*best, (2 if usage.get('speed') == 'fast' else 1) * (1.1 if usage.get('inference_geo') == 'us' else 1))
+
+
+def weight(model, fresh, brief, long, cached, output, factor=1):
+    key = price(model)[0]
+    limit, over = LONG_PROMPT.get(key, (0, None))
+    prices = over if over and fresh + brief + long + cached > limit else PRICES[key]
+    return factor * sum(n * p for n, p in zip((fresh, brief, long, cached, output), prices))
+
+
+def reply(line, at):
+    """(time, message id, model, counts, copied by a fork) of a transcript line with "usage" at `at`, or None when it is no
+    reply. The text before the usage is not parsed when the line starts as replies do. ValueError: a damaged line."""
+    entry, head = None, REPLY.match(line)
+    if head:
+        try:
+            entry = json.loads(b'{"message":{' + line[at:])
+            if 'context_management' in entry['message']:   # so this is the usage of the message itself
+                entry['message'].update(model=head[1].decode(), id=head[2].decode())
+            else:
+                entry = None
+        except (ValueError, TypeError, KeyError):
+            entry = None
+    if entry is None:
+        entry = json.loads(line)
+    message = entry.get('message') if isinstance(entry, dict) and entry.get('type') == 'assistant' else None
+    if not isinstance(message, dict) or not isinstance(message.get('usage'), dict):
+        return None
+    when = timestamp(entry.get('timestamp'))
+    return when and (when, message.get('id'), str(message.get('model')), counts(message['usage']), bool(entry.get('forkedFrom')))
+
+
+def joined(a, b):
+    """Two copies of one message as (model, counts, forked): the largest of each count."""
+    return a[0], tuple(map(max, a[1], b[1])), a[2] and b[2]
+
+
+def scan(path, start):
+    """({message id: (model, counts, forked)} written since `start`, damaged lines), or None for a file that cannot be read.
+    It reads from the end and stops at the first reply older than `start`."""
+    try:
+        with open(path, 'rb') as f:
+            data = f.read()
+    except OSError:
+        return None
+    found, bad, first, at = {}, set(), 0, data.rfind(b'"usage"')
+    while at >= 0:
+        if data[at - 1:at] == b'\\':   # inside a string
+            at = data.rfind(b'"usage"', 0, at)
+            continue
+        begin, end = data.rfind(b'\n', 0, at) + 1, data.find(b'\n', at)
+        end = len(data) if end < 0 else end
+        try:
+            got = reply(data[begin:end], at - begin)
+        except (ValueError, RecursionError, OverflowError):
+            got = bad.add(begin)
+        if got and got[0] < start:
+            first = end + 1
+            break
+        if got:
+            mid = got[1] if got[1] and isinstance(got[1], str) else (path, begin)
+            found[mid] = joined(found[mid], got[2:]) if mid in found else got[2:]
+        at = data.rfind(b'"usage"', 0, begin)
+    if data.count(b'\n', first) != data.count(b'}\n', first) or not data.endswith(b'\n'):   # a line that ends half way
+        begin = first
+        for line in data[first:].split(b'\n'):
+            if line.strip() and not line.endswith(b'}'):
+                try:
+                    json.loads(line)
+                except (ValueError, RecursionError):
+                    bad.add(begin)
+            begin += len(line) + 1
+    return found, len(bad)
+
+
+def scan_all(paths, start):
+    return [scan(path, start) for path in paths]
+
+
+def scans(sizes, start):
+    """{path: what scan gives}, over a few processes when there is much to read."""
+    paths = sorted(sizes, key=sizes.get, reverse=True)
+    if sum(sizes.values()) > SERIAL:
+        try:
+            import concurrent.futures, multiprocessing
+            groups = [g for g in (paths[i::32] for i in range(32)) if g]
+            with concurrent.futures.ProcessPoolExecutor(min(8, os.cpu_count() or 1),
+                                                        mp_context=multiprocessing.get_context('fork')) as pool:
+                done = list(pool.map(scan_all, groups, [start] * len(groups)))
+            return {path: got for g, d in zip(groups, done) for path, got in zip(g, d)}
+        except Exception:
+            pass   # no process could start, or one died: read them here
+    return dict(zip(paths, scan_all(paths, start)))
+
+
+def used_window(now, week):
+    """(when the window began, the section's first line), from the cached reading."""
+    key, length, name, last = (('week', 7 * DAY, 'weekly', '7 days') if week else ('session', burst.WINDOW, '5 hour', '5 hours'))
+    end = ((usage.cached() or {}).get(key) or {}).get('resets_at')
+    if not end or not now < end <= now + length + 60:
+        return now - length, f'Used most in the last {last} (?% used, no current reading of the limit)'
+    found = (burst.reading() or (None,) * 4)[3 if week else 2]
+    return end - length, f'Used most this {name} window ({f"{found[0]:.0f}" if found else "?"}% used)'
+
+
+def used_lines(now, week=False):
+    """The section, or [] when nothing was used. A node is (chat folder, agent id), with '' for the main chat itself."""
+    start, title = used_window(now, week)
+    logs, metas, stats, lost = {}, {}, {}, 0
+    for rest in ('*.jsonl', '*/subagents/agent-*', '*/subagents/workflows/wf_*/agent-*'):
+        for path in glob.glob(os.path.join(PROJECTS_NOW[0], '*', rest)):
+            chat, _, name = path.rpartition(f'{os.sep}subagents{os.sep}')
+            aid = os.path.basename(name)[len('agent-'):] if chat else ''
+            if path.endswith('.meta.json'):
+                metas[chat, aid[:-len('.meta.json')]] = path
+            elif path.endswith('.jsonl'):
+                logs[(chat, aid[:-len('.jsonl')]) if chat else (path[:-len('.jsonl')], '')] = path
+    for node, path in [*logs.items(), *((n, p) for n, p in metas.items() if n not in logs)]:
+        try:
+            found = os.stat(path)
+        except OSError:
+            continue
+        if found.st_mtime >= start:
+            if node in logs:
+                stats[node] = found
+            else:
+                lost += 1   # an agent record without its transcript
+    read = scans({logs[n]: s.st_size for n, s in stats.items()}, start)
+    lost += sum(got is None for got in read.values())
+    damaged = sum(got[1] for got in read.values() if got)
+
+    best = {}   # message id -> (its rank, node, message): a copy counts once, in the first file that is no fork
+    for node, s in stats.items():
+        born = getattr(s, 'st_birthtime', s.st_ctime)
+        for mid, message in (read[logs[node]] or ({},))[0].items():
+            rank, old = (message[2], born, logs[node]), best.get(mid)
+            if old:
+                message = joined(old[2], message)
+            best[mid] = (rank, node, message) if not old or rank < old[0] else (*old[:2], message)
+    own, unlisted = {}, collections.Counter()
+    for _, node, (model, n, _) in best.values():
+        if sum(n[:5]):
+            cost = weight(model, *n)
+            mine = own.setdefault(node, [0, 0, collections.Counter()])
+            mine[0] += cost
+            mine[1] += sum(n[:5])
+            mine[2][model] += cost
+            if not price(model)[1]:
+                unlisted[model] += cost
+
+    records, above, todo = {}, {}, sorted(stats)
+    while todo:   # the agents above one count too, even when they wrote nothing in this window
+        node = todo.pop()
+        if node not in records:
+            meta = load(metas[node]) if node in metas else None
+            records[node] = meta if isinstance(meta, dict) else {}
+            up = (node[0], str(records[node].get('parentAgentId') or ''))
+            if up[1] and (up in logs or up in metas):
+                above[node] = up
+                todo.append(up)
+    broken = sum(1 for node in own if node[1] and not records[node])
+    for node in sorted(records):   # agents that name each other as parents: the circle is cut
+        seen = {node}
+        while node in above:
+            if above[node] in seen:
+                del above[node]
+                break
+            node = above[node]
+            seen.add(node)
+
+    def line_up(node):
+        """This node and those above it, the top one last."""
+        out = [node]
+        while out[-1] in above:
+            out.append(above[out[-1]])
+        return out
+    total = {}   # node -> [weight, tokens, last write, running], everything under it included
+    for node in records:
+        cost, tokens, _ = own.get(node, (0, 0, None))
+        wrote = stats[node].st_mtime if node in stats else 0
+        going = now - wrote <= IDLE and not (records[node].get('finished') or records[node].get('stoppedByUser'))
+        for one in line_up(node):
+            t = total.setdefault(one, [0, 0, 0, False])
+            total[one] = [t[0] + cost, t[1] + tokens, max(t[2], wrote), t[3] or going]
+
+    ups = {node: line_up(node) for node, t in total.items() if t[1]}
+    shown, under = [], collections.Counter()
+    for node in sorted(ups, key=lambda n: (-round(total[n][0]), len(ups[n]), n)):   # a parent comes before its children
+        top = ups[node][-1]
+        if len(shown) < USED_ROWS and (node == top or (above[node] in shown and under[top] < USED_UNDER)):
+            shown.append(node)
+            under[top] += node != top
+    tops = [n for n in shown if n not in above]
+    everything = [sum(total[n][i] for n in ups if n not in above) for i in (0, 1)]
+    rest = [everything[i] - sum(total[n][i] for n in tops) for i in (0, 1)]
+    exact = [100 * w / (everything[0] or 1) for w in [total[n][0] for n in tops] + [max(0, rest[0])]]
+    share = [int(x) for x in exact]
+    for i in sorted(range(len(exact)), key=lambda i: share[i] - exact[i])[:round(sum(exact)) - sum(share)]:
+        share[i] += 1   # the largest remainders round up, so the shares add to 100
+    shares = dict(zip(tops, share))
+
+    def numbers(percent, tokens, model=''):
+        size = f'{tokens / 1e9:.1f}B' if tokens >= 1e9 else tokens_text(tokens)
+        return f'{f"{percent}%" if percent else "<1%":>7}  {size:>6}  {model:<6}  '
+
+    def rows(node):
+        depth, meta = len(ups[node]) - 1, records[node]
+        if node[1]:
+            kind, what = type_of({'type': meta.get('agentType')}), meta.get('description') or 'no description'
+        else:
+            sid = os.path.basename(node[0])
+            kind, what = 'main chat', name_of(sid, chat_cwd(sid))
+        models = own[node][2] if node in own else {}
+        percent = shares[node] if node in shares else min(shares[ups[node][-1]], round(100 * total[node][0] / everything[0]))
+        text = f'{"  " * depth}{short(kind, 12):<{max(14 - 2 * depth, len(short(kind, 12)) + 2)}}'
+        out = [(numbers(percent, total[node][1], family(max(models, key=models.get) if models else meta.get('model') or '')),
+                text + short(what, 68 - len(text)), span(max(0, now - total[node][2])))]
+        for child in shown:
+            if above.get(child) == node:
+                out += rows(child)
+        return out
+
+    notes = [f'No listed price for {short(m, 40)}, counted as {price(m)[0]}.' for m, _ in unlisted.most_common(3)]
+    if lost or damaged or broken:
+        notes.append('Could not read: ' + ', '.join(f'{n} {what}{"" if n == 1 else "s"}' for n, what in (
+            (lost, 'transcript'), (damaged, 'damaged line'), (broken, 'agent record')) if n) + '.')
+    if not ups and not notes:
+        return []
+    out = [title, 'Estimates from tokens weighted by model price. Share of what this machine used.', *notes]
+    for part, going in (('running now', True), ('finished, stopped or idle', False)):
+        lines = [r for n in tops if total[n][3] == going for r in rows(n)]
+        if lines:
+            wide = max(len(text) for _, text, _ in lines)
+            out += ['', part, '  share  tokens  model   what' + ('' if going else f'{"ago":>{wide + 3}}')]
+            out += [head + (text if going else f'{text:<{wide}}  {ago:>5}') for head, text, ago in lines]
+    if rest[1]:
+        out += ['', numbers(share[-1], rest[1]) + 'everything not listed']
+    return out
+
+
 # --- the screen
 
 def clock(epoch):
@@ -953,7 +1241,7 @@ def first_line(going):
     return f'{text}  week {f"{week[0]:.0f}%" if week else "?"}  all {going}/{burst.AT_ONCE}'
 
 
-def screen(now=None, state=None, projects=None):
+def screen(now=None, state=None, projects=None, week=False):
     now = time.time() if now is None else now
     state = state or usage.STATE
     PROJECTS_NOW[0] = projects or PROJECTS
@@ -1052,6 +1340,11 @@ def screen(now=None, state=None, projects=None):
         out += overlaps(day)
     except Exception:
         pass
+    try:
+        used = used_lines(now, week)
+        out += [''] + used if used else []
+    except Exception as e:
+        out += ['', f'Used most: could not be read ({type(e).__name__}).']
     return '\n'.join(out[:1] + out[1:])
 
 
@@ -1162,7 +1455,7 @@ def estimate(a, info, elapsed, past):
 
 def main():
     try:
-        print(screen())
+        print(screen(week=sys.argv[1:] == ['week']))
     except Exception as e:   # a status screen must never be the thing that breaks
         print(f'agentview: could not read the logs ({type(e).__name__}).')
 

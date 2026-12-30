@@ -1795,10 +1795,11 @@ def decide(hook):
         sys.path.insert(0, HERE)
         import burst, guard
         prompt = str(hook.get('prompt') or '').lstrip()
-        if re.fullmatch(r'/agentview\s*', prompt):   # answered here: the prompt never reaches the model, so no tool runs
+        view = re.fullmatch(r'/agentview(\s+week)?\s*', prompt)
+        if view:   # answered here: the prompt never reaches the model, so no tool runs
             try:
                 import agentview
-                return {'decision': 'block', 'reason': agentview.screen()}
+                return {'decision': 'block', 'reason': agentview.screen(week=bool(view.group(1)))}
             except Exception:
                 return {'decision': 'block', 'reason': 'agentview could not read the logs.'}
         command = re.fullmatch(r'(/pause|/unpause)\s*', prompt)
