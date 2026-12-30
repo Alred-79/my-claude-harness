@@ -477,14 +477,16 @@ def job_sent(hook, text, description):
 
 
 def held_line(hook, quick):
-    """UserPromptSubmit: drop the jobs the user names with `drop held-<n>`, of any chat, and one line for the model with
-    those and this chat's jobs not told yet, or None. Under /quick no agent may start, so the telling waits. Fails open."""
+    """UserPromptSubmit: drop the jobs the user names with `drop held-<n>` at the start of a line, of any chat, and one
+    line for the model with those and this chat's jobs not told yet, or None. Under /quick no agent may start, so the
+    telling waits. Fails open."""
     try:
         sys.path.insert(0, HERE)
         import burst, guard
         if hook.get('agent_id') or guard.is_report(hook.get('prompt')) or not held_notes() or burst.unattended():   # ps last
             return None
-        named = {int(i) for i in re.findall(r'\bdrop\s+held-(\d{1,9})(?![\w-])', str(hook.get('prompt') or ''), re.I)}
+        named = {int(i) for i in re.findall(r'^[ \t]*(?:please[ \t]+)?drop[ \t]+held-(\d{1,9})(?![\w-])',
+                                            str(hook.get('prompt') or ''), re.I | re.M)}
         with locked_file(os.path.join(STATE, 'spawns.lock')):
             notes = held_notes()
             gone = [n for n in notes if n['id'] in named]
@@ -501,7 +503,7 @@ def held_line(hook, quick):
         if new:
             said.append(f'Refused earlier because too many agents were running, and not started since: {say(new)}. Send each '
                         'again if there is room and it is still wanted. The user drops one by writing '
-                        f'`drop held-{new[0]["id"]}` in a message.')
+                        f'`drop held-{new[0]["id"]}` at the start of a message.')
         return ' '.join(said)
     except Exception as e:
         print(f'held jobs: {e}', file=sys.stderr)

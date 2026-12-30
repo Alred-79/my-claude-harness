@@ -2183,6 +2183,14 @@ class HeldJobs(unittest.TestCase):
             self.says(text)
             self.assertEqual(len(self.listed()), 2, text)
 
+    def test_h2_a_message_that_says_not_to_drop_keeps_the_job(self):
+        self.held('Fix', 'Map')
+        for text in ("Please don't drop held-1", 'do not drop held-1 yet', 'Wait.\nNever drop held-1', 'why did you drop held-1?'):
+            self.assertNotIn('Dropped', self.says(text), text)
+            self.assertEqual(len(self.listed()), 2, text)
+        self.assertIn('Dropped', self.says('Go on.\n  please drop held-1\nDrop held-2.'))
+        self.assertEqual(self.listed(), [])
+
     def test_h2_a_day_old_job_leaves_the_list(self):
         self.held('Fix')
         later = time.time() + 86401
