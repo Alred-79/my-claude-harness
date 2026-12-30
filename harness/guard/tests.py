@@ -4597,8 +4597,27 @@ class Override(Chat):
                 with self.subTest(command, tool=tool):
                     self.assertTrue(self.refused(self.guard('PreToolUse', tool, tool_input={'command': command})))
 
+    def switch_refused(self, *commands):
+        for command in commands:
+            for tool in ('Bash', 'Monitor'):
+                with self.subTest(command, tool=tool):
+                    self.assertTrue(self.refused(self.guard('PreToolUse', tool, tool_input={'command': command})))
+
+    def test_o2_code_after_a_redirect_or_a_quoted_separator_is_refused(self):
+        code = "-c 'import guard as g; g.override({})'"
+        self.switch_refused(f'python3 2>&1 {code}', f'python3 &>/dev/null {code}', f"python3 -W 'a;b' {code}", f"python3 -X 'a|b' {code}")
+
+    def test_o2_an_interpreter_in_a_variable_is_refused(self):
+        code = "'import guard as g; g.override({})'"
+        self.switch_refused(f'P=python3; $P -I -c {code}', f'P=python3; env $P -c {code}', f'env $P -I -c {code}', f'"${{P}}" -Ic {code}')
+
+    def test_o2_code_saved_without_a_redirect_is_refused(self):
+        code = '__import__("guard").override({})'
+        self.switch_refused(f"echo '{code}' | dd of=x.py", f"echo '{code}' | sponge x.py", f"sed -i 's/x/{code}/' x.py",
+                            f"sed -i '' 's;x;{code};' x.py", f"perl -pi -e 's/x/{code}/' x.py")
+
     def test_o2_no_command_makes_the_switch_check_run_away(self):
-        for part in ('python3 ', '| ', '|(', '|  ', '$a ', '> ', 'uv  ', 'guard ', ' -', '<<', '\n', ' ', 'a'):
+        for part in ('sed ', 'sed -', ' -m ', 'python3 -u ','python3 ', '| ', '|(', '|  ', '$a ', '> ', 'uv  ', 'guard ', ' -', '<<', '\n', ' ', 'a'):
             command = 'guard override |' + part * (60_000 // len(part)) + '!'
             start = time.process_time()
             burst.calls_switch(command)

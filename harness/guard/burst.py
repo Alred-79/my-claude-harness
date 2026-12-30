@@ -484,27 +484,24 @@ _WORK = re.compile(rf'(?:cd (?:{_ARG}) && )?(?:git (?:add|commit)(?: (?:{_ARG}))
                    rf'|python3 (?:-m unittest|(?:[\w.-]+/)*tests\.py)(?: [\w.-]+)*(?: 2>&1)?(?: \| tail(?: -[\w]+)?)?)', re.ASCII)
 
 
-# Where Python code in a command could run or be saved. A variable counts as the interpreter only where a step starts.
-_PYTHON = re.compile(r'\b(?:i?python|pypy)[\d.]*\b|\buv\s+run\b', re.I)
-_VARIABLE = r"""(?:^|[;&|({\n])[ \t]*["']?\$\{?\w+\}?["']?"""
-_IMPORT = r'(?:\b|__)import'
-_CODE = re.compile(rf"""\s["']?-\w*c|{_IMPORT}""", re.I)   # -c, or the code of `-m timeit "import x"`
-_PIPE = r'(?<!\|)\|(?!\|)&?'
-_FILE = re.compile(r'>(?![>|]?[ \t]*(?:&[ \t]*[\d-]+|/dev/null)(?![^\s;&|)]))|\btee\b')
+# Where Python code in a command could run or be saved, looked for anywhere in the text, quoted or not.
+_PYTHON = r'\b(?:(?:i?python|pypy)[\d.]*|uv[ \t]+run)(?![\w./])'
+_SCRIPT = r"""["']?(?:[ \t]+-[BEIOsSuv]+)*[ \t]+(?:-m[ \t]+(?:unittest|pytest|mypy|ruff|black)\b|["']?(?!/dev/|\d)[\w./~])"""
+_VARIABLE = r'\$\{?[a-z_]'
+_RUNS = rf'{_PYTHON}(?!{_SCRIPT})|(?<!\|)\|(?!\|)&?(?:\s*\n)?[^;&|\n]*(?:{_PYTHON}|{_VARIABLE})'
+_SAVES = r'>(?![>|]?[ \t]*(?:&[ \t]*[\d-]+|/dev/null)(?![^\s;&|)]))|\b(?:tee|sponge)\b|\bof='
 
 
 def runs_code(command):
-    """Whether a shell command could run Python code that it carries, or save it: an interpreter with -c or one that is
-    piped or redirected into, a redirect to a file, tee, or a here-document with an import. Running a script is not."""
-    import handslevel
-    text = re.sub(r'\|(&?)\s+', r'|\1', command.replace('\\\n', ''))   # `| python3` as `|python3`
-    group = re.search(_PIPE + r'[({]', text)
-    return bool(_FILE.search(text) or '<<' in text and re.search(_IMPORT, text)
-                or '<' in text and (_PYTHON.search(text) or re.search(_VARIABLE, text))
-                or handslevel.follows(text, r'[;&|\n]', _PYTHON, _CODE)
-                or re.search(_VARIABLE + r"""\s+["']?-\w*c""", text)
-                or any(_PYTHON.search(step) or re.match(r'["\']?\$', step) for step in re.findall(_PIPE + r'([^;&|\n]+)', text))
-                or group and _PYTHON.search(text, group.end()))
+    """Whether a shell command could run Python code that it carries, or save it. It fails closed: an interpreter passes
+    only with a script or a known module right after it and nothing fed to it."""
+    def has(pattern):
+        return re.search(pattern, text, re.I)
+    text = command.replace('\\\n', '')
+    variable = has(_VARIABLE)
+    return bool(has(_RUNS) or has(_SAVES) or '<' in text and (variable or has(_PYTHON))
+                or (variable or '<<' in text) and has(r'(?:\b|__)import') or variable and has(r"""\s["']?-\w*c""")
+                or has(r'\b(?:sed|perl)\b') and has(r'\s-(?:\w*i|-in-place)'))
 
 
 def calls_switch(command):
