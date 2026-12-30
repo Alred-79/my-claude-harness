@@ -11103,6 +11103,17 @@ class AgentViewTasks(unittest.TestCase):
         for i, line in enumerate(waits + over):
             self.assertEqual(self.listed(f'Job {i:02}', out), line in waits, line)
 
+    def test_a6_each_sentence_that_asks_is_listed_and_a_negated_or_done_one_is_not(self):
+        waits = ('Awaiting your approval.', 'Nothing else is open. I need your OK to delete the branch.',
+                 'Not pushed: needs your yes.', '- **Waiting on you:** the install.', 'Once you confirm the cost, I will start.')
+        over = ('Nothing needs your yes.', 'It no longer needs your approval.', "I didn't need the user to confirm it.",
+                "Got the user's yes, pushed.", 'You approved the spec, so I built it.', 'The login test needs a user id.')
+        for line in waits + over:
+            self.assertEqual(agentview.verdict('Built.\n' + line), 'asks' if line in waits else '', line)
+        start = time.process_time()
+        agentview.verdict('x ' + 'you need ' * 7000)
+        self.assertLess(time.process_time() - start, 1)
+
     def test_a6_needs_you_not_counted_nor_hidden_by_a_later_one_and_no_cap(self):
         for i in range(12):
             self.orch(f'o{i}', f'Job {i:02}', report=self.ASKS, finished=True, age=3600, quiet=60 * i)
