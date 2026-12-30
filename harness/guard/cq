@@ -200,6 +200,15 @@ def user_is_back(session):
     return said
 
 
+def give_back(sessions):
+    """/override: take the waiting auto-jobs of these chats out of the queue, as their agents wake them to do the work. Each
+    chat hears so then (user_is_back)."""
+    with changing(wait=2):
+        for job in [job for session in sessions for job in own_jobs(session, auto=True, status='waiting')]:
+            job.update(status='cancelled', told=None)
+            save(job)
+
+
 def alive(pid):
     try:
         os.kill(pid, 0)
@@ -228,9 +237,11 @@ def ready(job):
 
 def has_room():
     data = usage.refresh()
+    if guard.reserve_off():   # /override: only a lost login holds a job, not usage that cannot be read
+        return data is not None or usage.PROBLEM != usage.LOGGED_OUT
     if data is None or burst.tripped():
         return False
-    return guard.reserve_off() or all(usage.percent(data, key) < limit for key, limit in START_BELOW.items())
+    return all(usage.percent(data, key) < limit for key, limit in START_BELOW.items())
 
 
 def wait(job, problem):
@@ -520,6 +531,8 @@ def tick():
         ok, unfinished, out, said = run_claude(job, why)
         stop.set()
         limited = not ok and ('usage limit' in out.lower() or 'limit · resets' in out.lower() or not has_room())
+        lifted = guard.reserve_off()   # then a job may start at a real 100%, and such a try costs it nothing
+        full = not ok and lifted and (limited or any(usage.percent(usage.cached(), key) >= 100 for key in START_BELOW))
         if unfinished:
             job['continues'] = job.get('continues', 0) + 1
             job['status'] = 'failed' if job['continues'] > MAX_CONTINUES else 'waiting'
@@ -527,6 +540,8 @@ def tick():
             job['status'] = 'done' if said == 'DONE' else 'blocked'
         elif usage.refresh() is None and usage.PROBLEM == usage.LOGGED_OUT:   # the login went (usage unreadable, auth says so)
             job.update(status='waiting', problem=usage.LOGGED_OUT)   # it cost no try, and starts again once the login is back
+        elif full:
+            job['status'] = 'waiting'
         elif limited and job.get('limited', 0) < MAX_LIMITED:
             job['limited'] = job.get('limited', 0) + 1
             job['status'] = 'waiting'

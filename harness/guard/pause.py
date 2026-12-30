@@ -44,11 +44,23 @@ def read(state=None):
     return None
 
 
+def lifted(state=None):
+    """Whether the user's /override is on (burst.lifted): then no usage hold counts and none is set. A user hold stays."""
+    try:
+        sys.path.insert(0, HERE)
+        import burst
+        return bool(burst.lifted(state or STATE))
+    except Exception:
+        return False
+
+
 def held(now=None, state=None):
-    """The flag while it holds, else None: nothing set, a bad flag, a lapsed user hold, or a usage hold past `until`."""
+    """The flag while it holds, else None: nothing set, a bad flag, a lapsed user hold, or a usage hold past `until` or
+    lifted by /override."""
     now = time.time() if now is None else now
     flag = read(state)
-    if not flag or not now - LAPSE <= flag['since'] <= now + AHEAD or flag['reason'] == 'usage' and now >= flag['until']:
+    if (not flag or not now - LAPSE <= flag['since'] <= now + AHEAD
+            or flag['reason'] == 'usage' and (now >= flag['until'] or lifted(state))):
         return None
     return flag
 
@@ -110,28 +122,29 @@ def write(flag, state=None):
         raise
 
 
-def let_go(flag, state=None):
-    """Clear a usage hold past its time, with the lock held: the spawn records move forward by the time it held, as on
-    /unpause, and the flag goes even if that fails."""
+def let_go(flag, now, state=None):
+    """Clear a usage hold past its time or lifted by /override, with the lock held: the spawn records move forward by the
+    time it held, as on /unpause, and the flag goes even if that fails."""
     try:
-        shift(flag['since'], flag['until'], state)
+        shift(flag['since'], max(flag['since'], min(now, flag['until'])), state)
     finally:
         with contextlib.suppress(FileNotFoundError):
             os.remove(flag_path(state))
 
 
-def release(now=None, state=None):
-    """Clear a usage hold whose time has passed, once. Of hooks releasing at the same moment, the one that gets the lock
-    does it, and the rest skip or find it gone. Never raises."""
+def release(now=None, state=None, wait=False):
+    """Clear a usage hold whose time has passed or that /override lifted, once. Of hooks releasing at the same moment, the
+    one that gets the lock does it, and the rest skip or find it gone. guard.override waits for the lock. Never raises."""
     now = time.time() if now is None else now
+    def over(flag):
+        return flag and flag['reason'] == 'usage' and (now >= flag['until'] or lifted(state))
     try:
-        flag = read(state)   # no lock for the common case, nothing to release
-        if not flag or flag['reason'] != 'usage' or now < flag['until']:
+        if not over(read(state)):   # no lock for the common case, nothing to release
             return
-        with locked(state, wait=False) as mine:
+        with locked(state, wait) as mine:
             flag = read(state)
-            if mine and flag and flag['reason'] == 'usage' and now >= flag['until']:
-                let_go(flag, state)
+            if mine and over(flag):
+                let_go(flag, now, state)
     except Exception:
         pass
 
@@ -139,17 +152,19 @@ def release(now=None, state=None):
 def hold_for_usage(resets_at, now=None, state=None):
     """guard.py at the hard 5-hour limit: set a usage hold that ends AFTER past `resets_at`, or WINDOW from now when the
     reset is not known. A hold that stands is left alone, and a user hold of any age is never touched. Says which hold
-    stands, read under the lock: 'user' or 'usage', or False when none does."""
+    stands, read under the lock: 'user' or 'usage', or False when none does, as while /override is on."""
     now = time.time() if now is None else now
     until = resets_at + AFTER if number(resets_at) and now < resets_at <= now + WINDOW else now + WINDOW
     with locked(state):
         flag = read(state)
         if flag and flag['reason'] == 'user':
             return 'user' if held(now, state) is not None else False
+        if lifted(state):   # typed since guard.py looked
+            return False
         if flag and now < flag['until']:
             return 'usage'
         if flag:
-            let_go(flag, state)   # an earlier window's hold, not yet released
+            let_go(flag, now, state)   # an earlier window's hold, not yet released
         write({'since': now, 'reason': 'usage', 'until': until}, state)
     return 'usage'
 
@@ -246,7 +261,7 @@ def pause(now=None, state=None):
             return f'Already paused since {clock(begun)} ({int((now - begun) // 60)} min). Type /unpause to continue.'
         old = None if flag else read(state)
         if old and old['reason'] == 'usage':
-            let_go(old, state)   # a usage hold past its time goes first, with its own shift
+            let_go(old, now, state)   # a usage hold past its time goes first, with its own shift
         begun = flag['since'] if flag else now
         n, m = running(begun, state)   # counted first: a crash here leaves nothing set
         try:
