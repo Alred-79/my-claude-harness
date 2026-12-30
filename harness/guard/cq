@@ -19,6 +19,7 @@ START_BELOW = {'session': 85, 'week': 97}   # start a job only with this much ro
 MAX_ATTEMPTS = 2
 MAX_CONTINUES = 4    # times a job may carry on from its own handoff note
 MAX_LIMITED = 4      # times a failed run may be put down to the usage limit before it counts as an attempt
+MAX_FULL = 8         # free tries at a real 100% under /override; after them the job waits until usage drops
 # A job without --edits gets these tools only. Allow rules in settings cannot bring back a tool that is not there.
 READ_ONLY_TOOLS = 'Read,Grep,Glob,WebSearch,WebFetch,Agent'   # Agent: route.py allows web-researcher only
 NO_CHANGES = 'Write,Edit,NotebookEdit,Bash'   # denied by name too, because the searcher's own file lists Write
@@ -27,7 +28,7 @@ NAME = re.compile(r'[A-Za-z0-9][A-Za-z0-9._-]{0,63}')   # a job name is one fold
 NUMBER, NONE = (int, float), type(None)
 FIELDS = {'name': str, 'then': str, 'cwd': str, 'model': str, 'max_turns': int, 'created': NUMBER, 'status': str, 'attempts': int,
           'after': (str, NONE), 'command': (list, NONE), 'pid': (int, NONE)}
-LATER = {'started': NUMBER, 'continues': int, 'limited': int, 'problem': (str, NONE)}   # fields a job gets when it runs
+LATER = {'started': NUMBER, 'continues': int, 'limited': int, 'full': int, 'problem': (str, NONE)}   # fields a job gets when it runs
 TRANSCRIPT_END = 32 << 20   # bytes read from the end of a chat's transcript: two requests can lie 22 MB apart
 CARRY_ON = '''The usage limit stopped that chat in the middle of its work. The user's last request decides what to do. If it names work, do that. If it is only a follow-up ("continue", "yes", "progress?", `/heavy`), it means carrying on the earlier work that is still unfinished: find that in the earlier requests and the steps before it. Never revive an earlier request that was finished, replaced or stopped.
 Continue that unfinished request only. Start from the handoff note if there is one, else from the recent steps.
@@ -242,6 +243,11 @@ def has_room():
     if data is None or burst.tripped():
         return False
     return all(usage.percent(data, key) < limit for key, limit in START_BELOW.items())
+
+
+def at_limit():
+    """Whether the last reading has a window at 100%, which only /override lets a job start at."""
+    return any(usage.percent(usage.cached(), key) >= 100 for key in START_BELOW)
 
 
 def wait(job, problem):
@@ -522,6 +528,9 @@ def tick():
         if held() or not has_room():
             wait(job, usage.PROBLEM)
             return
+        if job.get('full', 0) >= MAX_FULL and at_limit():
+            wait(job, 'usage is at 100% and the tries at that are used up, so the job waits until it drops')
+            continue   # the jobs behind it have their own tries
         job = change(job['name'], ('waiting',), status='running', started=time.time(), problem=None)
         if not job:
             continue   # its chat took it back while usage was read
@@ -530,9 +539,9 @@ def tick():
         threading.Thread(target=watch_while_running, args=(stop,), daemon=True).start()
         ok, unfinished, out, said = run_claude(job, why)
         stop.set()
-        limited = not ok and ('usage limit' in out.lower() or 'limit · resets' in out.lower() or not has_room())
-        lifted = guard.reserve_off()   # then a job may start at a real 100%, and such a try costs it nothing
-        full = not ok and lifted and (limited or any(usage.percent(usage.cached(), key) >= 100 for key in START_BELOW))
+        room = ok or has_room()   # reads usage anew, so at_limit() sees what this run used
+        limited = not ok and ('usage limit' in out.lower() or 'limit · resets' in out.lower() or not room)
+        full = not ok and guard.reserve_off() and at_limit()   # words in the output do not count: any failure can hold them
         if unfinished:
             job['continues'] = job.get('continues', 0) + 1
             job['status'] = 'failed' if job['continues'] > MAX_CONTINUES else 'waiting'
@@ -541,7 +550,7 @@ def tick():
         elif usage.refresh() is None and usage.PROBLEM == usage.LOGGED_OUT:   # the login went (usage unreadable, auth says so)
             job.update(status='waiting', problem=usage.LOGGED_OUT)   # it cost no try, and starts again once the login is back
         elif full:
-            job['status'] = 'waiting'
+            job.update(status='waiting', full=job.get('full', 0) + 1)
         elif limited and job.get('limited', 0) < MAX_LIMITED:
             job['limited'] = job.get('limited', 0) + 1
             job['status'] = 'waiting'
@@ -600,7 +609,7 @@ def main():
             shutil.rmtree(path(args.name))
     elif args.cmd == 'retry':
         if not change(args.name, ('waiting', 'done', 'blocked', 'failed', 'cancelled'), status='waiting', attempts=0,
-                      continues=0, limited=0, problem=None):
+                      continues=0, limited=0, full=0, problem=None):
             sys.exit(f'{args.name} is running, or there is no such job')
     else:
         tick()

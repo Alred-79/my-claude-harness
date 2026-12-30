@@ -4749,6 +4749,46 @@ class Override(Chat):
             self.cq('tick', FAKE_FAIL='1', FAKE_PCT='40')   # a failure that is not the limit's counts as before
         self.assertEqual(self.status('job'), 'failed')
 
+    def job(self, name):
+        with open(os.path.join(self.q, name, 'job.json')) as f:
+            return json.load(f)
+
+    def test_o7_a_job_that_keeps_failing_under_override_stops(self):
+        self.used(5)
+        self.typed()
+        for name, env, starts in (('says', {'FAKE_RESULT': 'the usage limit test in this repo fails'}, 6), ('boom', {}, 2),
+                                  ('at 99', {'FAKE_RESULT': 'hit your usage limit', 'FAKE_PCT': '99'}, 6)):
+            with self.subTest(name):
+                name, before = name.replace(' ', '-'), len(self.calls())
+                self.cq('add', name, '--then', 'x', '--cwd', TMP)
+                for _ in range(12):
+                    self.cq('tick', FAKE_FAIL='1', **env)
+                self.assertEqual((self.status(name), len(self.calls()) - before), ('failed', starts))
+
+    def test_o7_a_job_at_a_real_100_stops_trying_and_gets_through_to_the_reset(self):
+        self.used(100)
+        self.typed()
+        self.cq('add', 'job', '--then', 'x', '--cwd', TMP)
+        hit = dict(FAKE_FAIL='1', FAKE_RESULT='hit your usage limit', FAKE_PCT='100')
+        for _ in range(20):
+            self.cq('tick', **hit)
+        job = self.job('job')
+        self.assertEqual((job['status'], job['attempts'], job.get('limited', 0), len(self.calls())), ('waiting', 0, 0, 8))
+        self.assertIn('100%', self.cq('list'))   # it says why it waits
+        self.cq('add', 'next', '--then', 'x', '--cwd', TMP)   # and it does not hold up the job behind it
+        self.cq('tick', FAKE_PCT='100')
+        self.assertEqual((self.status('job'), self.status('next')), ('waiting', 'done'))
+        self.cq('tick')   # the window has reset
+        self.assertEqual(self.status('job'), 'done')
+
+    def test_o7_a_job_that_brings_usage_to_100_itself_loses_no_try(self):
+        self.used(97)
+        self.typed()
+        self.cq('add', 'job', '--then', 'x', '--cwd', TMP)
+        self.cq('tick', FAKE_FAIL='1', FAKE_RESULT='hit your usage limit', FAKE_PCT='97', FAKE_PCT_AFTER='100')
+        job = self.job('job')
+        self.assertEqual((job['status'], job['attempts'], job.get('limited', 0)), ('waiting', 0, 0))
+
     def test_o7_a_chat_that_cannot_be_woken_is_named(self):
         self.used(91)
         for sid, name, status in (('told', 'Told\nchat', 'idle'), ('asks', '', 'waiting'), ('busy', 'Busy', 'busy'),
