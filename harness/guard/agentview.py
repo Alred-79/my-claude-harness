@@ -392,7 +392,10 @@ def report_of(info):
     return info['said'] if info['closing'] else ''
 
 
-ASKS_YOU = re.compile(r'(?i)\b(needs?|waits?|waiting)\b.*\byour (yes|call|decision)\b')
+# An orchestrator reports to the chat, so it writes "the user" for you. "Needs the user: nothing" asks nothing.
+ASKS_YOU = re.compile(r"(?i)(?<!no )(?<!not )(?<!nothing )\b(?:"
+                      r"(?:needs?|waits?|waiting)\b.*\b(?:your|the user['’]s) (?:yes|call|decision|approval)\b"
+                      r"|(?:needs? |decisions? for )(?:you|the user)(?=[*_]*(?:[:.,]|$)| to\b))(?!\W*(?:none|nothing)\b)")
 
 
 def verdict(report):

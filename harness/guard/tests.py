@@ -10892,6 +10892,17 @@ class AgentViewTasks(unittest.TestCase):
             self.says(0, busy=busy)
             self.assertNotIn(self.ENDED, check(False).splitlines())
 
+    def test_a6_a_report_that_waits_for_the_user_is_listed(self):
+        waits = ("Waiting for the user's yes: push to main.", '**Needs the user:** pick Postgres or MySQL.',
+                 'Decision for the user: A or B. I recommend A.', 'The push needs your approval.', 'Needs the user to pick a name.')
+        over = ('The user approved the push and it is done.', 'Told the user it is finished.', "Nothing needs the user's yes.",
+                'Needs the user: nothing.', "Waiting for the user's yes: none.", 'The table needs the user id.')
+        for i, line in enumerate(waits + over):
+            self.orch(f'o{i}', f'Job {i:02}', report=f'Built.\n{line}', finished=True)
+        out = self.view()
+        for i, line in enumerate(waits + over):
+            self.assertEqual(self.listed(f'Job {i:02}', out), line in waits, line)
+
     def test_a6_needs_you_not_counted_nor_hidden_by_a_later_one_and_no_cap(self):
         for i in range(12):
             self.orch(f'o{i}', f'Job {i:02}', report=self.ASKS, finished=True, age=3600, quiet=60 * i)
