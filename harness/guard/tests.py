@@ -10667,6 +10667,39 @@ class AgentViewTasks(unittest.TestCase):
         rest = lines[lines.index(title) + 1:]
         return rest[:rest.index('')] if '' in rest else rest
 
+    # H3 (held jobs)
+    HELD = 'Held by a limit, not sent'
+
+    def held_file(self, notes):
+        with open(os.path.join(route.STATE, 'held-jobs.json'), 'w') as f:
+            f.write(notes if isinstance(notes, str) else json.dumps(notes))
+
+    def test_h3_held_jobs_of_every_chat_show_after_the_ended_list(self):
+        self.orch('o1', 'Boss', report='Push it?', finished=True)
+        note = {'hash': 'x'}
+        self.held_file([{**note, 'id': 1, 'chat': 's1aaaaaa', 't': self.now - 720, 'description': 'Fix the bug'},
+                        {**note, 'id': 3, 'chat': 's2bbbbbb', 't': self.now - 60, 'description': 'Long ' * 30},
+                        {**note, 'id': 2, 'chat': 's2bbbbbb', 't': self.now - 2 * 86400, 'description': 'Old one'}])
+        out = self.view()
+        self.assertLess(out.index(self.ENDED), out.index(self.HELD))
+        rows = self.section(self.HELD, out)
+        self.assertEqual(len(rows), 3, out)   # two jobs and how to drop one
+        name = os.path.basename(self.root)[:10]
+        self.assertRegex(rows[0], rf'^  {name}[^#]*#s1aa +held-1 +12m +Fix the bug$')
+        self.assertRegex(rows[1], r'^  \?#s2bb +held-3 +1m +Long .*~$')
+        self.assertLessEqual(len(rows[1]), 100)
+        self.assertIn('`drop held-<n>` in a message', rows[2])
+        self.assertNotIn('Old one', out)
+
+    def test_h3_a_broken_or_empty_file_shows_nothing(self):
+        for notes in ('[{"id": 1,', '[]', '{"a": 1}', '[1, {"id": "x"}]'):
+            self.held_file(notes)
+            out = self.view()
+            self.assertNotIn('Held by', out)
+            self.assertIn('No agents running', out)
+        with unittest.mock.patch.object(route, 'held_jobs', side_effect=ValueError):
+            self.assertIn('No agents running', self.view())
+
     ENDED = 'Ended, needs a next step (not counted above)'
 
     def ended(self, out=None):

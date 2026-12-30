@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """/agentview: one small screen of every running agent in every chat, the ended orchestrators that need you and where
-running ones overlap. A script: it makes no model call, runs no git and changes nothing.
+running ones overlap, and the jobs a limit held back. A script: it makes no model call, runs no git and changes nothing.
 
 It reads the router's spawn logs (state/spawns-*.json) and the agents' own transcripts (projects/*/<chat>/subagents/),
 prints the usage line, a warning only for what looks wrong (idle, blocked, going in circles, no real work), one row per
@@ -484,6 +484,44 @@ def ended_lines(rows, counted):
             left = f'  {chat_name(t["sid"], [t])}  needs you  '
             out.append(left + short(t['task'], 100 - len(left)))
     return ['', ENDED] + out if out else []
+
+
+# --- the jobs a limit on agents at once held back
+
+HELD = 'Held by a limit, not sent'
+
+
+def chat_cwd(sid):
+    """The folder a chat works in, from the first lines of its own transcript, or ''."""
+    try:
+        with open(where_chat(sid), 'rb') as f:
+            for _, line in zip(range(50), f):
+                try:
+                    cwd = json.loads(line).get('cwd')
+                except (ValueError, AttributeError):
+                    continue
+                if isinstance(cwd, str) and cwd:
+                    return cwd
+    except (OSError, TypeError):
+        pass
+    return ''
+
+
+def where_chat(sid):
+    """The chat's own transcript, or None."""
+    found = glob.glob(os.path.join(PROJECTS_NOW[0], '*', f'{glob.escape(sid)}.jsonl'))
+    return found[0] if found else None
+
+
+def held_lines(now, cwds):
+    """One row per held job of every chat (H3). `cwds` holds the folders already known by chat."""
+    out = []
+    for job in route.held_jobs():
+        sid = job['chat']
+        name = name_of(sid, cwds.get(sid) or chat_cwd(sid))
+        left = f'  {clean(name):<16}  held-{job["id"]:<3} {span(max(0, now - job["t"])):>5}  '
+        out.append(left + short(job['description'], 100 - len(left)))
+    return ['', HELD] + out + ['  `drop held-<n>` in a message drops one.'] if out else []
 
 
 # --- the plans those tasks wrote
@@ -989,6 +1027,12 @@ def screen(now=None, state=None, projects=None):
     except Exception:
         pass   # a section that cannot be read is left out
     try:
+        cwds = {a['sid']: a['info']['cwd'] for a in rows if a['info'] and a['info']['cwd']}
+        cwds.update((t['sid'], t['info']['cwd']) for t in day if t['info']['cwd'])
+        out += held_lines(now, cwds)
+    except Exception:
+        pass
+    try:
         out += overlaps(day)
     except Exception:
         pass
@@ -1005,7 +1049,11 @@ def by_chat(rows):
 
 def chat_name(sid, group):
     cwd = next((a['info']['cwd'] for a in group if a['info'] and a['info']['cwd']), '')
-    return f'{short(os.path.basename(cwd) or "?", 11)}#{sid[:4]}'
+    return name_of(sid, cwd)
+
+
+def name_of(sid, cwd):
+    return f'{short(os.path.basename(cwd) or "?", 11)}#{clean(sid[:4])}'
 
 
 def heading(sid, group, state, now):
