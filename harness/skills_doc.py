@@ -12,7 +12,7 @@ import menus
 
 SOURCE = {
     'this repo': '3d-ui-optimizer adr adversarial-verify agentview better-tools cost-optimizer explain-changes fix-issue '
-                 'handsoff handson heavy pause productionize quick revamp-ui save skill-sourcer statistician think unpause',
+                 'handsoff handson heavy override pause productionize quick revamp-ui save skill-sourcer statistician think unpause',
     'superpowers (four of its skills, in skills/third-party/)': 'brainstorming test-driven-development '
                    'verification-before-completion writing-plans',
     'Trail of Bits': 'differential-review semgrep codeql sarif-parsing',
@@ -32,6 +32,7 @@ MAIN_CHAT = {
     'handsoff': 'Only when you type /handsoff: real forks in this chat go ahead on the recommendation, marked assumed.',
     'handson': 'Only when you type /handson: real forks in this chat are asked again. Every chat starts this way.',
     'heavy': 'Only when you type /heavy: lifts the limits on fast usage and many agents, and uses Opus at high effort, until the 5-hour window resets.',
+    'override': 'Only when you type /override: lifts every usage guard for all chats until the 5-hour window resets. The agent limits stay. /override off ends it early.',
 }
 
 
