@@ -4,7 +4,7 @@
 
 **A Claude Code harness that remembers what you agreed and watches your context and usage.**
 
-![skills](https://img.shields.io/badge/skills-20-blue) ![tests](https://img.shields.io/badge/tests-862%20passing-brightgreen)
+![skills](https://img.shields.io/badge/skills-21-blue) ![tests](https://img.shields.io/badge/tests-862%20passing-brightgreen)
 
 </div>
 
@@ -68,7 +68,7 @@ Each kind of worker has its own context window, set by `autoCompactWindow` in [a
 | 150k | 99k | `worker-sonnet`, `engineering-worker`, `frontend-worker`, `data-worker`, `writing-worker`, `research-worker`, `browser-worker`, `vercel-worker` (Sonnet) |
 | 200k | 142k | `review-worker` (Sonnet), `worker-opus`, `security-worker`, `orchestrator` (Sonnet or Opus, picked per task) |
 
-Unless you type `/quick`, the main chat is told to send every task except a save or a single lookup to one `orchestrator`. Independent parts get one orchestrator each. Each owns its task end to end. It runs its own workers and reviews, and the main chat gets one report. Tasks whose files overlap run one after another. Across all chats a hook allows 10 orchestrators at once and 3 other agents started by main chats, counted apart. An orchestrator runs up to 10 workers at once. When your next message carries on that task, the main chat is told to send it to the same orchestrator while its context has room. When an agent it started finishes, the main chat writes a `## Wrap-up`, even while others run. Saves and lookups by `Explore`, `web-researcher`, `web-fetch` or `claude-code-guide` get none.
+Unless you type `/quick`, the main chat is told to send every task except a save or a single lookup to one `orchestrator`. Independent parts get one orchestrator each. Each owns its task end to end. It runs its own workers and reviews, and the main chat gets one report. Tasks whose files overlap run one after another. A hook lets one main chat run at most 4 orchestrators at once, and 6 agents in all that it started. Orchestrators count in the 6 and saves do not. Across all chats 36 agents run at once. An orchestrator runs up to 10 workers at once. When your next message carries on that task, the main chat is told to send it to the same orchestrator while its context has room. When an agent it started finishes, the main chat writes a `## Wrap-up`, even while others run. Saves and lookups by `Explore`, `web-researcher`, `web-fetch` or `claude-code-guide` get none.
 
 A full worker ends with a `HANDOFF` block. It holds the goal, what is done, what is left and where the files are. A fresh worker of the same kind starts from that block alone. After 2 handoffs on one worker task it stops. The main chat asks you and an orchestrator returns the task as open. Orchestrators have no such limit. A full one ends on a `HANDOFF` that names its plan, and the main chat starts the next in the same turn without asking. This was tested in a headless run only. A build stops when it is done, truly blocked, no longer improving or at the 90% usage reserve. One yes covers the whole build. Done means a test for each requirement, seen failing first.
 
@@ -89,20 +89,24 @@ Many agents at once can use up your limit before you notice. A window below mean
 | When | What happens |
 |---|---|
 | 30% of the window goes in 30 minutes (40% if Fable was in use) | New agents, workflows, headless `claude -p` runs and `cq run` are refused. Queued `cq` jobs wait. Headless `claude -p` runs already going are paused. |
-| 20 subagents and headless runs are already going, across all chats | The next one is refused |
+| 36 subagents and headless runs are already going, across all chats | The next one is refused |
 | A subagent or headless run passes 90 minutes | You are told once. It is not stopped. |
 
-Typing `/heavy` lifts the first two. A hook stops the easy ways for an agent to type it for you. The lift lasts until the window resets. It also resumes paused runs. Until then orchestrators and most workers run on Opus at high effort. The burst guard never pauses your open chats. Agents inside a Workflow are not counted toward the 20.
+Typing `/heavy` lifts the first two. A hook stops the easy ways for an agent to type it for you. The lift lasts until the window resets. It also resumes paused runs. Until then orchestrators and most workers run on Opus at high effort. The burst guard never pauses your open chats. Agents inside a Workflow are not counted toward the 36.
 
 The usage guard keeps a reserve so a limit does not catch you in the middle of a step.
 
 | Level | What happens |
 |---|---|
-| 90% of the window, or 95% of the week | No new agents. The chat is asked for a handoff note. |
+| 90% of the window, or 97% of the week | No new agents. The chat is asked for a handoff note. |
 | 95% of the window | Running agents are held until after the reset, unless the week is at 98% |
 | 95% of the window, or 98% of the week | The main chat stops once and queues the rest as a read only job |
 
 At 90% the chat is also told to set a wake up for 3 minutes after the reset if work is unfinished. That wake up needs the chat to stay open. The queued job needs the `cq` scheduler. The code is [`guard/burst.py`](harness/guard/burst.py) and [`guard/guard.py`](harness/guard/guard.py).
+
+At 97% of the week no queued job starts either, and the note names when the week resets. When you are at the keyboard, a refusal queues the rest of the chat's work by itself. Queued jobs start below 85% of the window and 97% of the week.
+
+Typing `/override` lifts the window reserve, the hard stop, the weekly guard and the block on fast use. It covers all chats, agents and queued jobs until the 5 hour window resets, and `/override off` ends it early. Only you can type it. Agent limits and the steps that ask first stay.
 
 ## How memory is stored
 
@@ -139,7 +143,7 @@ A save also checks the notes. The save is refused when a link in `PROJECT.md` or
 | Push guard | A hook checks every Bash call for a `git push` to GitHub. It refuses the push if an outgoing commit has an author or committer email that is not a GitHub noreply address. It says how many commits and how to fix them. It is a safety net and not a sandbox, so it does not see a push hidden in a script or alias. |
 | Safety hook | Checks commands and edits in the main chat and in workers. At every level it refuses sweeping git such as `reset --hard` or `add -A`, `git worktree add` and a commit holding a known secret pattern. A push, publish, deploy or other outward step asks you under hands on. It is refused under hands off or in an unattended run. It matches text, so a script or alias gets past it. The code is [`guard/invariants.py`](harness/guard/invariants.py). |
 | Retry rule | A rule for the agents. They try the same step up to 3 times and ask you before a 4th. On a sign in, missing tool or permission failure they stop at once. |
-| `/agentview` | Every running agent in every chat on one screen, with warnings. A Tasks section has one row per orchestrator from the last 24 hours with its state, progress line and whether it needs you. An Overlaps section flags a file two running plans own, a file changed since a task started that no plan owns, two plans on one spec and decision files changed after a task started. It calls no model. |
+| `/agentview` | A tree by chat of every running agent, with type, run time, state and time left, and warnings. It also lists paused agents, ended orchestrators that need a next step and jobs a limit held back. An Overlaps section flags a file two running plans own, a file changed since a task started that no plan owns, two plans on one spec and decision files changed after a task started. It calls no model. |
 | `/pause` | Holds every subagent at its next tool call and refuses new ones. `/unpause` lets them carry on. |
 | Security review switch | If you have the security-guidance plugin, it reviews commits and pushes, and the working diff when a turn ends. The harness does not install it. Its findings come back into the chat, and no harness hook can catch them. The main chat is told to pass each one to the orchestrator that owns the work, or to a fresh worker. That is a rule, not a hook. To turn the plugin off for one project, merge `{"enabledPlugins": {"security-guidance@claude-plugins-official": false}}` into `.claude/settings.local.json` for just you. In a shared `.claude/settings.json` it turns the plugin off for everyone on the project. Then run `/reload-plugins` or start a new session. This also removes its edit warnings. A project setting beats your user setting, and a managed setting beats both. That project then has no automatic security review, so use `/security-review` or a PR review instead. |
 
@@ -172,14 +176,14 @@ Files go into your config folder. [docs/HARNESS.md](docs/HARNESS.md) lists where
 
 ## Skills and plugins
 
-It builds on Matt Pocock's skills, Superpowers, Trail of Bits and the Karpathy rules, and goes beyond them with 20 custom skills and the hooks above.
+It builds on Matt Pocock's skills, Superpowers, Trail of Bits and the Karpathy rules, and goes beyond them with 21 custom skills and the hooks above.
 
 | For | Skills |
 |---|---|
 | Checking and fixing | [adversarial-verify](skills/adversarial-verify/), [fix-issue](skills/fix-issue/), [explain-changes](skills/explain-changes/), [productionize](skills/productionize/) |
 | Cost and tooling | [cost-optimizer](skills/cost-optimizer/), [better-tools](skills/better-tools/), [skill-sourcer](skills/skill-sourcer/) |
 | Data and UI | [statistician](skills/statistician/), [revamp-ui](skills/revamp-ui/), [3d-ui-optimizer](skills/3d-ui-optimizer/) |
-| Commands | [save](skills/save/), [quick](skills/quick/), [think](skills/think/) (three directions, one recommendation), [heavy](skills/heavy/), [handsoff](skills/handsoff/), [handson](skills/handson/), [adr](skills/adr/), [agentview](skills/agentview/), [pause](skills/pause/), [unpause](skills/unpause/) |
+| Commands | [save](skills/save/), [quick](skills/quick/), [think](skills/think/) (three directions, one recommendation), [heavy](skills/heavy/), [override](skills/override/), [handsoff](skills/handsoff/), [handson](skills/handson/), [adr](skills/adr/), [agentview](skills/agentview/), [pause](skills/pause/), [unpause](skills/unpause/) |
 
 It also copies 9 skills into [skills/third-party/](skills/third-party/) and installs plugins from Trail of Bits and Anthropic. [Which worker gets which skill](docs/SKILLS.md) · [What each skill does, and installing just one](docs/REPO-SKILLS.md)
 
