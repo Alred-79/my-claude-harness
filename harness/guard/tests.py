@@ -3247,6 +3247,8 @@ class ResetNote(Chat):
         self.assertEqual(set(burst.read('note-chat-main.json')['limits']), {'session', 'week'})
         self.used(5, 97, time.time() + 18_000)
         self.assertIn('weekly usage is at 97%', self.told())    # the week's own first note
+        self.assertEqual(self.told(), '')
+        self.assertRegex(self.prompt(), r'^The job auto-chat-\S+ is cancelled: [^.]*\.$')   # the refusal had queued it (W6)
         self.assertEqual([self.told(), self.prompt()], ['', ''])
         note = burst.read('note-chat-main.json')
         note['limits']['week'] = time.time() - 1
@@ -3546,7 +3548,9 @@ class WakeUp(Chat):
                 told = self.refusal(sid=name, **hook)
             self.assertIn('Keep the reserve', told, name)
             self.assertNotIn('CronCreate', told, name)
-            if name != 'queue run':
+            if name in ('week only', 'both limits'):   # the guard queued it (W6)
+                self.assertIn('do not queue that work again', told, name)
+            elif name != 'queue run':
                 self.assertIn('queue the rest with: ', told, name)
 
     def ask(self, tool):
@@ -3607,6 +3611,71 @@ class HardStop(Chat):
         self.cq('add', 'mine', '--then', 'x', '--cwd', TMP, CLAUDE_CODE_SESSION_ID='own')
         self.used(5, 98)
         self.assertIn('Only the job mine, which this chat added, is queued: it starts after the weekly reset', self.stop(sid='own'))
+
+    def refused(self, tool='Agent', **hook):
+        """Why an agent start is refused. The turn goes on."""
+        out = self.guard('PreToolUse', tool, **hook)
+        self.assertNotIn('continue', out)
+        self.assertEqual(out['hookSpecificOutput']['permissionDecision'], 'deny')
+        return out['hookSpecificOutput']['permissionDecisionReason']
+
+    def test_w6_a_weekly_refusal_queues_the_chat(self):
+        self.used(5, 97)
+        said = self.refused()
+        job, = self.jobs()
+        want = dict(auto=True, edits=False, session='chat', transcript=self.path, cwd=TMP, status='waiting', command=None)
+        self.assertEqual({k: job[k] for k in want}, want)
+        for text in ('weekly usage is at 97%', 'write a short handoff note', job['name'], 'read-only', 'starts after the weekly reset',
+                     'do not queue that work again', 'message from the user here cancels that job'):
+            self.assertIn(text, said)
+        self.assertNotIn('queue the rest with', said)
+        self.assertNotIn(' add <name>', said)
+        self.assertEqual(self.told(), '')   # the note would tell the chat to queue the same work
+        for tool in ('Task', 'Workflow'):
+            self.assertIn(job['name'], self.refused(tool))
+        self.assertEqual(self.guard('PreToolUse', 'Bash'), {})
+        self.assertEqual(len(self.jobs()), 1)
+        self.assertIn('is cancelled', self.prompt())
+        self.assertEqual(self.jobs(), [])
+        self.assertIn('auto-chat-', self.refused())
+        self.assertEqual(len(self.jobs(auto=True, status='waiting')), 1)
+        self.used(5, 98)
+        self.assertIn(self.jobs()[0]['name'], self.stop())   # the stop finds the same job
+        self.assertEqual(len(self.jobs()), 1)
+
+    def test_w6_both_limits_queue_too(self):
+        self.used(91, 97)
+        said = self.refused()
+        self.assertIn(self.jobs()[0]['name'], said)
+        self.assertNotIn('CronCreate', said)
+
+    def test_w6_a_job_the_chat_added_itself_stays_the_only_one(self):
+        self.used(5, 97)
+        self.assertIn('queue the rest with', self.told())
+        self.cq('add', 'mine', '--then', 'x', '--cwd', TMP, CLAUDE_CODE_SESSION_ID='chat')
+        said = self.refused()
+        self.assertEqual([j['name'] for j in self.jobs()], ['mine'])
+        for text in ('Only the job mine, which this chat added, is queued', 'starts after the weekly reset', 'Queue anything else with: '):
+            self.assertIn(text, said)
+        self.assertNotIn('cancels', said)
+
+    def test_w6_nothing_else_is_queued(self):
+        for name, args, hook, env in (('subagent', (5, 97), {'agent_id': 'w'}, {}), ('5 hours', (91, 96), {}, {}),
+                                      ('queue run', (5, 97), {}, {'CLAUDE_UNATTENDED': '1'}),
+                                      ('headless', (5, 97), {}, {'CLAUDE_CODE_ENTRYPOINT': 'sdk-cli'})):
+            self.used(*args)
+            with unittest.mock.patch.dict(os.environ, env):
+                self.assertNotIn('auto-' + guard.safe(name)[:8], self.refused(sid=name, **hook), name)
+            self.assertEqual(self.jobs(), [], name)
+        self.used(5, 97)
+        self.assertIn('Keep the reserve', self.told(sid='note'))   # the note alone queues nothing
+        self.assertEqual(self.jobs(), [])
+
+    def test_w6_a_failure_keeps_the_text_with_the_command(self):
+        self.used(5, 97)
+        with unittest.mock.patch.object(guard, 'load_cq', side_effect=SystemExit), contextlib.redirect_stderr(io.StringIO()):
+            self.assertIn('queue the rest with: ', self.refused())
+        self.assertIn('Keep the reserve', self.told())   # and the note is still to come
 
     def test_a_subagents_stop_queues_in_the_folder_of_the_chat(self):
         self.used(95, 98)

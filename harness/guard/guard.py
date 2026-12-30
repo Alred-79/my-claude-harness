@@ -2,7 +2,7 @@
 """PreToolUse/PostToolUse hook: keep a reserve of the 5-hour and weekly limits.
 
 Interactive sessions: at SOFT, no new subagents or workflows and a one-time wrap-up
-note; at HARD, a main chat stops once and queues the rest for after the reset (your next message cancels that and carries
+note, and a refusal of the weekly limit queues the main chat's work (queue_refused); at HARD, a main chat stops once and queues the rest for after the reset (your next message cancels that and carries
 on), and the subagents of every chat are held by pause.py until just after the reset (usage_hold).
 Once the limits it was told about have reset, a chat or subagent hears so (reset_note).
 Unattended queue runs (CLAUDE_UNATTENDED=1): wrap up at SOFT, stop at UNATTENDED_STOP.
@@ -20,6 +20,7 @@ HARD = {'session': 95, 'week': 98}
 UNATTENDED_STOP = {'session': 93, 'week': 98}
 CQ = os.path.join(usage.HERE, 'cq')
 AGAIN = 'Send another message to carry on.'
+QUEUE_WITH = ', and queue the rest with: '
 LINE_EVERY = 600   # seconds between the usage lines that tool calls of one chat may give
 LINE_FOR = 'For State now, if you write a wrap-up: '
 
@@ -110,7 +111,7 @@ def decide(hook, data, unattended):
             f"note (a file with `handoff` in its name: done, next step, file paths; the main chat's tool limit is lifted, so "
             f"it writes the note itself)")
     queue = f"{CQ} add <name> --cwd <dir> --then '<instructions that point at the note>'"
-    wrap = f'{head}, and queue the rest with: {queue}'
+    wrap = head + QUEUE_WITH + queue
     if unattended:
         wrap = soft + UNATTENDED_WRAP
     if event == 'PreToolUse':
@@ -287,19 +288,41 @@ def chat_folder(transcript, tail):
     return None
 
 
+def queue_job(hook, data):
+    """The queued job for what the chat leaves unfinished, made now unless one waits already."""
+    session, transcript = hook['session_id'], hook['transcript_path']
+    # A subagent's work belongs to its chat. Hooks should name the chat's transcript, but do not rely on it.
+    head, own, _ = transcript.partition(f'{os.sep}{session}{os.sep}subagents{os.sep}')
+    if own:
+        transcript = f'{head}{os.sep}{session}.jsonl'
+    told = [read_note(n) for n in os.listdir(usage.STATE) if n.startswith(f'note-{safe(session)}-') and n.endswith('.json')]
+    since = min((note['at'] for note in told if going(note, data)), default=time.time())
+    cq = load_cq()
+    cwd = hook.get('agent_id') and chat_folder(transcript, cq.tail) or hook.get('cwd')
+    return cq.add_auto(auto_prefix(session) + time.strftime('%m%d-%H%M%S'), session, transcript, cwd, since)
+
+
+def queue_refused(hook, data, reason):
+    """The weekly limit refused an agent start of a main chat, and the reset can be days away: queue the chat's work now,
+    and give the refusal with the job in place of the queue command. If that fails, `reason` stands as it is."""
+    try:
+        job = queue_job(hook, data)
+    except (Exception, SystemExit) as e:
+        print(f'usage guard: {e}', file=sys.stderr)
+        return reason
+    once(data, f"warn-{hook.get('session_id', 'x')}-main")   # the note would tell the chat to queue the same work again
+    head, _, queue = reason.partition(QUEUE_WITH)
+    if not job.get('auto'):
+        return (f"{head}. Only the job {job['name']}, which this chat added, is queued, and it starts after the weekly reset. "
+                f'Queue anything else with: {queue}')
+    return (f"{head}. The rest of this chat's work is queued as {job['name']}, a read-only run that starts after the weekly "
+            'reset, so do not queue that work again. A message from the user here cancels that job.')
+
+
 def queue_rest(hook, data):
     """Queue what the stopped chat leaves unfinished, and say so for the stop message."""
     try:
-        session, transcript = hook['session_id'], hook['transcript_path']
-        # A subagent's work belongs to its chat. Hooks should name the chat's transcript, but do not rely on it.
-        head, own, _ = transcript.partition(f'{os.sep}{session}{os.sep}subagents{os.sep}')
-        if own:
-            transcript = f'{head}{os.sep}{session}.jsonl'
-        told = [read_note(n) for n in os.listdir(usage.STATE) if n.startswith(f'note-{safe(session)}-') and n.endswith('.json')]
-        since = min((note['at'] for note in told if going(note, data)), default=time.time())
-        cq = load_cq()
-        cwd = hook.get('agent_id') and chat_folder(transcript, cq.tail) or hook.get('cwd')
-        job = cq.add_auto(auto_prefix(session) + time.strftime('%m%d-%H%M%S'), session, transcript, cwd, since)
+        job = queue_job(hook, data)
     except (Exception, SystemExit) as e:
         print(f'usage guard: {e}', file=sys.stderr)
         return f'The unfinished work was not queued. {AGAIN}'
@@ -408,6 +431,10 @@ def reserve(hook, unattended):
         if out.get('continue') is False:
             reason = out['stopReason'].replace(AGAIN, queue_rest(hook, data))
             out['stopReason'] = out['hookSpecificOutput']['permissionDecisionReason'] = reason
+        elif (hook.get('hook_event_name') == 'PreToolUse' and not hook.get('agent_id')
+              and usage.percent(data, 'week') >= SOFT['week']):
+            said = out['hookSpecificOutput']
+            said['permissionDecisionReason'] = queue_refused(hook, data, said['permissionDecisionReason'])
     except Exception as e:
         print(f'usage guard: {e}', file=sys.stderr)
     return out
