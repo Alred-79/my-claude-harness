@@ -392,22 +392,30 @@ def report_of(info):
     return info['said'] if info['closing'] else ''
 
 
-# An orchestrator reports to the chat, so it writes "the user" for you. A sentence asks when it names one of them with a
-# word for asking, and neither says no nor says it is done. In "Not pushed: needs your yes" the "not" is an aside.
+# An orchestrator reports to the chat, so it writes "the user" for you. A sentence asks when it names one of them and a
+# clause of it has a word for asking, and that clause neither says no nor says it is done. In "Not pushed: needs your
+# yes" the "not" is an aside. Code in backticks is left out, as `None` says no to nothing.
 WHO = re.compile(r"(?i)\byour?s?\b|\bplease\b|\bthe user\b(?! (?:id|name|table|record|model|object|account)\b)")
 ASK = re.compile(r"(?i)\b(?:a?wait(?:s|ing)?|need(?:s|ed)?|requir\w+|block(?:ed|s)?|approv\w+|decid\w+|decisions?"
                  r"|confirm\w*|pick|choose|open for|yes|ok(?:ay)?|go-ahead|call|sign)\b")
 NO_ASK = re.compile(r"(?i)\b(?:no|not|nothing|none|never|without(?! your)|n/a)\b|n['’]t\b"
                     r"|(?<!be )\b(?:approved|confirmed|decided|signed|answered|got|gave|came)\b")
 ASIDE = re.compile(r"(?i)^\W{0,6}(?:no|not)\b(?:(?!\byou|\buser)[^:,]){0,40}[:,]")
+SENTENCE = re.compile(r'(?<=[.!?;])[*_]*\s+')          # "**Needs your yes.** I did not" is two sentences
+CLAUSE = re.compile(r'(?i),\s+|\s(?=(?:and|but|so|because)\s)')
+TICKED = re.compile(r'`[^`]*`')
+
+
+def waits(sentence):
+    s = ASIDE.sub('', TICKED.sub('', sentence))
+    return bool(WHO.search(s)) and any(ASK.search(c) and not NO_ASK.search(c) for c in CLAUSE.split(s))
 
 
 def verdict(report):
     """"asks" when the last lines of a final report ask the user something or wait for their yes, call or decision, else
     "". Handing back alone asks nothing."""
     lines = [x.strip().rstrip('*_)"\'` ') for x in re.sub(r'```.*?```', '', report, flags=re.S).splitlines() if x.strip()]
-    return 'asks' if any(x.endswith('?') or any(WHO.search(s) and ASK.search(s) and not NO_ASK.search(ASIDE.sub('', s))
-                                                for s in re.split(r'(?<=[.!?;])\s+', x)) for x in lines[-12:]) else ''
+    return 'asks' if any(x.endswith('?') or any(map(waits, SENTENCE.split(x))) for x in lines[-12:]) else ''
 
 
 def last_written(path):

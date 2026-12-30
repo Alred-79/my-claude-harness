@@ -11114,6 +11114,19 @@ class AgentViewTasks(unittest.TestCase):
         agentview.verdict('x ' + 'you need ' * 7000)
         self.assertLess(time.process_time() - start, 1)
 
+    def test_a6_a_no_or_done_word_in_one_part_does_not_hide_a_request_in_another(self):
+        waits = ('The build is approved, the push waits for your yes.',
+                 'I confirmed the tests, but the install needs your approval.',
+                 'The review came back clean, and the push waits for your yes.',
+                 'Needs the user: approve the push, nothing else.',
+                 "The install needs your approval, so I didn't run it.",
+                 '**Needs your yes.** I did not run the install.',
+                 'Decision for you: should `None` be kept or dropped, as in the plan')
+        over = ('Nothing needs your yes.', 'You approved the spec, so I built it.', "Got the user's yes, pushed.",
+                'It no longer needs your approval.')
+        for line in waits + over:
+            self.assertEqual(agentview.verdict('Built.\n' + line), 'asks' if line in waits else '', line)
+
     def test_a6_needs_you_not_counted_nor_hidden_by_a_later_one_and_no_cap(self):
         for i in range(12):
             self.orch(f'o{i}', f'Job {i:02}', report=self.ASKS, finished=True, age=3600, quiet=60 * i)
