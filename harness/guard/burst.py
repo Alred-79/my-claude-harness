@@ -507,15 +507,12 @@ _WORK = re.compile(rf'(?:cd (?:{_ARG}) && )?(?:git (?:add|commit)(?: (?:{_ARG}))
 # Where Python code in a command could run or be saved, looked for anywhere in the text, quoted or not.
 _PIPE = r'(?<!\|)\|(?!\|)&?'
 _PYTHON = r'\b(?:(?:i?python|pypy)[\d.]*|uv[ \t]+run)(?![\w./])'
-_ROOT = r'(?:\.\./[./]*|/(?:[./]*|\S*\.\./+))(?:dev|proc)/'   # /dev/stdin and /proc/self/fd/0, also as //dev or ../../dev
-_PATH = rf"""(?:(?P<q>["'])(?!{_ROOT}|\d)[\w./~][\w./~@+ -]*(?P=q)|(?!{_ROOT}|\d)[\w./~])"""
-_SCRIPT = rf"""["']?(?:[ \t]+-(?-i:[BEIOSbsuv]+))*[ \t]+(?:-m[ \t]+(?:unittest|pytest|mypy|ruff|black)\b|{_PATH})"""
+_MODULE = r"""["']?(?:[ \t]+-(?-i:[BEIOSbsuv]+))*[ \t]+-m[ \t]+(?:unittest|pytest|mypy|ruff|black)\b"""
 _VARIABLE = r'\$\{?[\w@*!]'
-_RUNS = rf'{_PYTHON}(?!{_SCRIPT})|{_PIPE}(?:\s*\n)?[^;&|\n]*(?:{_PYTHON}|{_VARIABLE})'
+_RUNS = rf'{_PYTHON}(?!{_MODULE})|{_PIPE}(?:\s*\n)?[^;&|\n]*(?:{_PYTHON}|{_VARIABLE})'
 _SAVES = r'>(?![>|]?[ \t]*(?:&[ \t]*[\d-]+|/dev/null)(?![^\s;&|)]))|\b(?:tee|sponge)\b|\bof='
 _COMPOUND = re.compile(rf'{_PIPE}\s*(?:(?:!|time(?:[ \t]+-p)?)\s+)*(?:[({{]|(?:while|until|if|for|case|select)\b)')
 _FED = re.compile(rf"""{_PYTHON}|(?:[;&|({{\n]|\b(?:do|then|else|env|exec|command)\b)[ \t]*["']?{_VARIABLE}""", re.I)
-_AWK = re.compile(r"\b[gmn]?awk\b[^;&|\n']{0,60}'[^']*'")   # $1 is a column in it
 # The first form of the check, for _carries_code.
 _ANY_PYTHON = re.compile(r'\b(?:i?python|pypy)[\d.]*\b|\buv\s+run\b', re.I)
 _STARTS = r"""(?:^|[;&|({\n])[ \t]*["']?\$\{?\w+\}?["']?"""   # a variable where a step starts
@@ -537,10 +534,10 @@ def _carries_code(command):
 
 def runs_code(command):
     """Whether a shell command could run Python code that it carries, or save it. It fails closed: an interpreter passes
-    only with a script or a known module right after it and nothing fed to it."""
+    only with a known module right after it and nothing fed to it."""
     def has(pattern):
         return re.search(pattern, text, re.I)
-    text = _AWK.sub(lambda m: re.sub(r'\$(?=\d)', '', m[0]), command.replace('\\\n', ''))
+    text = command.replace('\\\n', '')
     variable, compound = has(_VARIABLE), _COMPOUND.search(text)
     return bool(has(_RUNS) or has(_SAVES) or '<' in text and (variable or has(_PYTHON))
                 or compound and _FED.search(text, compound.end())

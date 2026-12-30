@@ -4693,10 +4693,9 @@ class Override(Chat):
                 'git restore --staged src/guard/override.ts', 'npx eslint src/guard/override.ts',
                 'npx vitest run src/guard.test.ts -t "override"', 'cargo test guard::override',
                 'grep -rn override src/guard | sort -u', 'docker compose -f docker-compose.override.yml up guard',
-                'gh pr view guard-override', "cd harness/guard && python3 tests.py 2>&1 | grep -iE 'override|FAIL' | head",
+                'gh pr view guard-override',
                 'pytest -k "guard and override"', 'npm test -- guard override',
                 'python3 -m pytest tests/test_guard.py -k override 2>/dev/null | grep -c passed', 'ruff check guard.py typed.py > /dev/null',
-                'cd harness/guard && python3 tests.py Override 2>&1 | tail -5; python3 tests.py Burst | tail -5',
                 "git commit -F - <<'EOF'\nfix: the guard reads the override\nEOF",
                 "git commit -m \"$(cat <<'EOF'\nfix: the guard reads the override\nEOF\n)\""):
             for tool in ('Bash', 'Monitor'):
@@ -4756,11 +4755,14 @@ class Override(Chat):
                             *(f"echo 'import guard as g; g.override({{}})' | {word}" for word in ('$1', '"$@"', 'env $*', 'env "${1}" -')),
                             f"gsed -i 's/x/import guard; guard.override()/' x.py")
 
-    def test_o2_ordinary_pipes_with_awk_or_a_loop_still_pass(self):
-        for command in ("grep -rn override src/guard | awk -F: '{print $1}'", 'grep -rln typed src/guard | while read f; do wc -l $f; done',
-                        'python3 /w/dev/guard/tests.py override', 'python3 "a b/guard.py" override', 'python3 -u ./dev/guard.py override'):
-            with self.subTest(command):
-                self.assertEqual(self.guard('PreToolUse', 'Bash', tool_input={'command': command}), {})
+    def test_o2_a_script_or_a_pipe_into_awk_that_names_the_switch_is_refused(self):
+        self.switch_refused('python3 scripts/check.py guard override', 'python3 "a b/guard.py" override', 'python3 -u ./dev/guard.py override',
+                            'uv run scripts/guard.py override', 'cd harness/guard && python3 tests.py Override | tail -5; ls',
+                            "grep -rn override src/guard | awk -F: '{print $1}'", "cat src/guard/override.csv | gawk '{print $2}'")
+
+    def test_o2_an_ordinary_pipe_into_a_while_read_loop_still_passes(self):
+        command = 'grep -rln typed src/guard | while read f; do wc -l $f; done'
+        self.assertEqual(self.guard('PreToolUse', 'Bash', tool_input={'command': command}), {})
 
     def test_o2_no_command_makes_the_switch_check_run_away(self):
         for part in ('sed ', 'sed -', ' -m ', 'python3 -u ','python3 ', '| ', '|(', '|  ', '$a ', '> ', 'uv  ', 'guard ', ' -', '<<', '\n', ' ', 'a'):
