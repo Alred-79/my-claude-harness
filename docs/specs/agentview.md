@@ -131,3 +131,13 @@ Rejected: adding the script to the guard's allow-list (weakens the main-chat lim
 
 ## Done-check
 Tests for each requirement in `harness/guard/tests.py` (classes AgentView, AgentViewTasks and the Used most tests); the full guard suite passes; a live run against the real logs prints the screen and its rows match `all n`.
+
+## Check results
+All at commit 678a4f5 unless a line says otherwise. The full suite (1382 tests) passed in a clean clone outside `/tmp`. Scenarios ran on made up data with `python3 harness/guard/agentview.py`.
+- R8: passed 2026-12-30, scenario 1, `agentview.py`, printed `30%    600k  sonnet  worker  Quiet job thirty min  30m`; `test_r8_*`.
+- R9: passed 2026-12-30, scenario 2, `agentview.py`, printed `67%    6.5M  opus  orchestrator  First orchestrator`, and the top rows with the last line added to 100; `test_r9_*`. One real row added up another way at dde5d18: screen 17.4M, separate count 17,383,566.
+- R10: passed 2026-12-30, scenario 3, `agentview.py`, printed `No listed price for zeta-9, counted as opus-5-6.`; `test_r10_*`.
+- R11: passed 2026-12-30, scenario 4, `agentview.py`, printed `100%    1.0M  Straddling agent`; `test_r11_*`.
+- R12: failed 2026-12-30, scenario 5. Damaged, half written and unreadable files are said (`Could not read: 1 transcript, 22 damaged lines.`). A missing or unreadable `projects` folder, or an unreadable `subagents` folder, is passed over in silence, and in the last case the shares leave that agent out. `test_r12_*` pass but do not cover folders.
+- R13: passed 2026-12-30, the section timed on the real transcripts at load 3 to 6: 0.11 to 0.17 s for 5 hours, 1.19 to 1.91 s for the week. Earlier runs at load 20 to 45 took 2.0 to 2.4 s for the week, over the limit. No test times the limit.
+- R14: passed 2026-12-30, scenario 7, `agentview.py` and `agentview.py week` against 7c5bcf3, printed `above identical: True`; `test_r14_*`.
