@@ -1,22 +1,74 @@
 # Spec: /agentview
 
-Status: Agreed (agreed by the user 2026-12-20). Built and merged to main, not pushed or installed. Decision notes: [AgentView and /pause notes](../notes/agentview.md).
+Status: Agreed (agreed by the user 2026-12-20). The screen was redesigned on 2026-12-29, with time left and held jobs. Built and merged to main, not pushed or installed. Decision notes: [AgentView and /pause notes](../notes/agentview.md).
 
 ## Why
-The user waits on agents a lot and cannot see what is using the slots, what is wasting tokens, or when work will finish. `/agentview` is one small screen for all of that, across every chat.
+The user waits on many agents across several chats and cannot see which are orchestrators, what is wasting tokens, or how much longer each will take. `/agentview` is one screen for all of that.
 
 ## Not included
 - Stopping or changing agents. The screen only reads.
 - Any model call. The command is a script.
-- History over past days. Past runs are used only for the median duration behind a finish estimate.
+- History over past days. Past runs are used only for the time left.
 
 ## Must hold
-- Instant (under 1 s) and free (no model call, no probe).
-- Works when all 20 slots are full, and in the main chat, whose tools are limited.
+- Free (no model call, no probe).
+- Works when every limit is full, and in the main chat, whose tools are limited.
 - Read-only: it changes no file and no state.
 
+## The screen
+
+Top to bottom. A part with nothing to show is left out.
+
+1. Pause lines, when a pause is on.
+2. The first line: the 5 hour percent with its reset, the weekly percent and `all n/36`, the count and limit across all chats. A missing or old reading shows `?`.
+3. When `/override` is on, one line that names the chats it could not wake.
+4. `Warnings` (R2 to R5).
+5. The agent rows. Exactly `all n` of them.
+6. `Paused, not counted`: agents a pause holds that the limits no longer count.
+7. At most 3 suggestions, `Cut:` or `Cheaper:` (R6).
+8. `Ended, needs a next step (not counted above)`: orchestrators of the last 24 hours whose last report lines ask the user something or wait for their yes. A row goes once the user writes in that chat.
+9. `Held by a limit, not sent`: the jobs of all chats that a limit on agents at once refused and nobody has sent again, no older than a day. Each row has its chat, `held-<n>`, age and description. `drop held-<n>` in a message drops one. A broken notes file shows nothing.
+10. `Overlaps`.
+
+```
+5h 42% (resets 18:40)  week 61%  all 4/36
+
+agent                                  model    tok   run  state          left
+shop#4f1a  orchestrators 1/4  agents 1/6
+  orchestrator  Checkout rebuild       opus    210k   38m  waiting on 2   ~30m-1h40 left, 2/5 steps
+    worker      Cart totals            sonnet   64k   12m  idle 1m        4-19m left
+    reviewer    Audit tax rounding     sonnet   31k    6m  idle 0m        2-9m left
+background
+  background    claude -p, pid 48213   ?          ?    4m                 no estimate
+
+Held by a limit, not sent
+  blog#9c02         held-3     12m  Fix broken feed links
+  `drop held-<n>` in a message drops one.
+```
+
+## Rows
+
+- Rows are built from the records the limits count. An agent silent for over an hour leaves both. One that was interrupted or died on the usage limit is neither counted nor shown. Background runs (`claude -p`) are counted and have no tokens or state.
+- Rows are grouped by chat. A chat heading gives `orchestrators n/4` and `agents n/6`. Each agent stands indented under the one that started it. An agent whose parent has no row stands at the top, marked `parent?`.
+- Each row starts with its type: `save`, `orchestrator`, `reviewer`, `worker`, else the stored type.
+- A row gives model, tokens, run time and one state: `starting`, `waiting on N` or `idle Nm`. Then time left.
+- No line of a row is over 100 columns. A cut shows `~`. A long `left` takes the spare room of the state column.
+
+## Time left
+
+Past runs are finished runs with the same stored `agentType`, the newest 100 of the last 14 days. Runs of temp folder projects are left out. The shown name and the model are not looked at. First match wins.
+
+| When | The row shows |
+|---|---|
+| fewer than 10 past runs | `no estimate` |
+| it has run longer than 90% of them | `longer than usual` |
+| fewer than 10 past runs took longer | `no estimate` |
+| else | the middle half of what was left in those longer runs, `4-19m left` |
+
+An orchestrator's range starts with `~`, as it is rough. Its plan steps follow, `2/5 steps`, when it has a plan file. A starting row and a background run show `no estimate`. A paused row shows nothing. A range misses about half the time.
+
 ## Requirements
-- R1. WHEN the user runs /agentview THEN it shows in under 1 s every running agent in every chat: chat, task, model, minutes running, tokens, and an estimated finish time or "?". Orchestrators estimate from plan steps done/total; workers from the median duration of similar past runs.
+- R1. WHEN the user runs /agentview THEN it shows every running agent in every chat as the rows above.
 - R2. WHEN an agent has had no activity for 10 min THEN warn idle.
 - R3. WHEN an agent has waited over 5 min on a slot or a permission prompt THEN warn blocked.
 - R4. WHEN an agent repeats the same command, file edit or failing test 3+ times with nothing changing between THEN warn circles.
@@ -24,19 +76,15 @@ The user waits on agents a lot and cannot see what is using the slots, what is w
 - R6. WHEN an Opus agent that is not one of the read-only kinds listed under R5 is mostly reading (Opus reviewers are deliberate policy), or the full test suite has run more than 3 times, or the agent's chat is closed THEN suggest a cheaper model or a cut. (Recheck needed: the R6 check result predates this exemption.)
 - R7. WHEN nothing is wrong THEN no warnings section appears.
 
-## Output shape
-A usage line with slots used, then warnings (only if any), then one row per agent, then at most 3 suggestions (`Cut:`, `Cheaper:`). Small.
-
 ## How it reaches the user
 Chosen: the `UserPromptSubmit` hook in `route.py` sees the typed `/agentview`, runs the script and answers `decision: block` with the screen as `reason`. The prompt never reaches the model, so there is no model call and no tool call, and the main chat's Bash limit is untouched. A skill `agentview` makes the command exist and is the fallback: its `` !`...` `` shell injection runs the same script when the skill loads (the docs say PreToolUse hooks do not fire for it), and the chat prints the output as is.
 Rejected: adding the script to the guard's allow-list (weakens the main-chat limit); skill injection alone (needs a model turn to show the output).
 
 ## Accepted gaps
 - Heuristics, not facts. Tokens are input, cache-creation and output tokens (cache reads excluded). A "report" is a SendMessage, a delegated Agent call or a final text turn. "Chat closed" means the chat's transcript has been quiet for 30 min and the agent for 10 min.
-- A spawn that never started (denied) stops counting toward the slots after 300 s, as in route.py (START_GRACE), but still shows as blocked until 15 min.
+- A spawn that never started (denied) stops counting after 300 s, as in route.py (START_GRACE), but still shows as blocked until 15 min.
 - An agent waiting on a child that is still running is never warned idle; the child's own quiet time is what counts.
-- Headless `claude -p` runs count toward the slots and get a row, but have no tokens or estimate.
 - Agents started inside a Workflow are not in the guard's spawn log, so they are not shown.
 
 ## Done-check
-One test per requirement in `harness/guard/tests.py` (class AgentView); full guard suite passes; a live run against the real logs prints the screen in under 1 s.
+Tests for each requirement in `harness/guard/tests.py` (classes AgentView and AgentViewTasks); the full guard suite passes; a live run against the real logs prints the screen and its rows match `all n`.
