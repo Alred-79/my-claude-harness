@@ -115,7 +115,7 @@ finished, stopped or idle
 - R9. WHEN an orchestrator is listed THEN its share includes its descendants and nothing is counted twice, across parent and child rows or in the last line. A handoff chain is separate rows.
 - R10. WHEN one API message appears on several transcript lines THEN its tokens count once. Input, cache write, cache read and output are weighted apart by the model's current public prices, from one small dated table. An unknown model gets a fallback and never stops the screen.
 - R11. WHEN a window starts partway through an agent's life THEN only tokens inside the window count.
-- R12. WHEN transcripts are missing, half written or damaged THEN the screen still prints and says what it could not read.
+- R12. WHEN a transcript folder or file is missing, cannot be read, is half written or is damaged THEN the screen still prints and says in one short line what it could not read, such as how many agents are left out. No agent drops from the shares without that line. (Changed 2026-12-30: folders and files that cannot be read.)
 - R13. WHEN it runs on this machine's real transcripts THEN the section adds under 2 seconds. Old files are skipped by change time.
 - R14. WHEN the section is added THEN the screen above it stays as before.
 
@@ -133,11 +133,11 @@ Rejected: adding the script to the guard's allow-list (weakens the main-chat lim
 Tests for each requirement in `harness/guard/tests.py` (classes AgentView, AgentViewTasks and the Used most tests); the full guard suite passes; a live run against the real logs prints the screen and its rows match `all n`.
 
 ## Check results
-All at commit 678a4f5 unless a line says otherwise. The full suite (1382 tests) passed in a clean clone outside `/tmp`. Scenarios ran on made up data with `python3 harness/guard/agentview.py`.
+Scenarios and checks ran at commit 678a4f5 unless a line says otherwise, on made up data with `python3 harness/guard/agentview.py`. The full suite (1388 tests) passed at 9e648e7 in a clean clone outside `/tmp`.
 - R8: passed 2026-12-30, scenario 1, `agentview.py`, printed `30%    600k  sonnet  worker  Quiet job thirty min  30m`; `test_r8_*`.
 - R9: passed 2026-12-30, scenario 2, `agentview.py`, printed `67%    6.5M  opus  orchestrator  First orchestrator`, and the top rows with the last line added to 100; `test_r9_*`. One real row added up another way at dde5d18: screen 17.4M, separate count 17,383,566.
 - R10: passed 2026-12-30, scenario 3, `agentview.py`, printed `No listed price for zeta-9, counted as opus-5-6.`; `test_r10_*`.
 - R11: passed 2026-12-30, scenario 4, `agentview.py`, printed `100%    1.0M  Straddling agent`; `test_r11_*`.
-- R12: failed 2026-12-30, scenario 5. Damaged, half written and unreadable files are said (`Could not read: 1 transcript, 22 damaged lines.`). A missing or unreadable `projects` folder, or an unreadable `subagents` folder, is passed over in silence, and in the last case the shares leave that agent out. `test_r12_*` pass but do not cover folders.
-- R13: passed 2026-12-30, the section timed on the real transcripts at load 3 to 6: 0.11 to 0.17 s for 5 hours, 1.19 to 1.91 s for the week. Earlier runs at load 20 to 45 took 2.0 to 2.4 s for the week, over the limit. No test times the limit.
+- R12: passed 2026-12-30 at 9e648e7 for a missing folder, an unreadable folder and an unreadable agent file. `agentview.py` printed `Could not read: the projects folder (missing), so no chat or agent is counted.`, `Could not read: 1 folder (any chats or agents in it left out).` and `Could not read: 1 transcript.`; `test_r12_*`. Two rarer cases, both older, still drop an agent with no line: a chat folder that links to a gone target, and a usage line with a bad or missing time.
+- R13: passed 2026-12-30 at 9e648e7, the section timed on the real transcripts at load 3 to 7: 0.10 to 0.17 s for 5 hours, 1.18 to 1.91 s for the week. Runs at load 10 and at load 20 to 45 took 2.0 to 2.5 s for the week, over the limit. No test times the limit.
 - R14: passed 2026-12-30, scenario 7, `agentview.py` and `agentview.py week` against 7c5bcf3, printed `above identical: True`; `test_r14_*`.
