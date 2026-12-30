@@ -47,6 +47,9 @@
 13. An orchestrator whose brief names a project folder outside the working folders is told at its start that edits there
    raise a permission prompt and which setting stops that (folder_note). Nothing is refused for it.
 
+14. A main chat's job that a limit on agents at once refused is noted (hold_job), and the user's next message names it to
+   the model once (held_line). It leaves when it is sent, dropped or a day old. No hook sends it.
+
 Running children are tracked per session. An allowed Agent call is recorded; SubagentStart binds it to the
 child's agent_id (the oldest unbound call of that type, since no hook field names a child's parent) and
 SubagentStop marks it done. A resumed agent starts again under its old id and gets its own record back. A call that never starts (auto mode or the user denied it) does not block the same call sent
@@ -54,7 +57,7 @@ again, but it keeps its slot until START_GRACE, so denials gain no extra agents.
 SubagentStop never arrives stops counting after RUN_TTL. Nesting depth is left to Claude Code: three layers
 below the main conversation by default (CLAUDE_CODE_MAX_SUBAGENT_SPAWN_DEPTH changes it).
 """
-import itertools, json, os, re, sys, time
+import hashlib, itertools, json, os, re, sys, time
 
 RUNNING = {'orchestrator': 10, 'other': 2}  # subagents running at once per parent; a main chat's limits are the next two
 ORCHESTRATORS_AT_ONCE = 4  # orchestrators one main chat runs at once
@@ -326,6 +329,7 @@ ORCHESTRATORS_FULL = ('Not started: this chat already runs {n} orchestrators and
 AGENTS_FULL = ('Not started: this chat already runs {n} agents that it started itself and the limit is {cap} per chat, '
                'orchestrators included. Running: {what}. Wait until one finishes, then send it again.')
 IDLE_LOG = 86400  # seconds after which another chat's unwritten spawn log is skipped unread
+HELD_FOR = 86400  # seconds a refused job stays noted
 NAMED, NAME_LENGTH = 6, 40  # a refusal names at most this many running agents, each cut to this many characters
 
 
@@ -409,9 +413,104 @@ def rules_changed(hook):
         return None
 
 
-def check_spawn(hook, kind, prompt, description='', full=None):
+# The notes of refused jobs, of all chats in one file. Whoever writes it holds spawns.lock.
+
+def held_notes():
+    """The notes no older than HELD_FOR. A broken file counts as empty, and an odd note as none."""
+    try:
+        with open(os.path.join(STATE, 'held-jobs.json')) as f:
+            notes = json.load(f)
+        return [n for n in notes if isinstance(n, dict) and isinstance(n.get('id'), int) and isinstance(n.get('chat'), str)
+                and isinstance(n.get('description'), str) and isinstance(n.get('t'), (int, float))
+                and abs(time.time() - n['t']) < HELD_FOR]
+    except Exception:
+        return []
+
+
+def held_jobs():
+    """The jobs of all chats that a limit on agents at once refused and that wait to be sent again."""
+    return [{k: n[k] for k in ('id', 'chat', 'description', 't')} for n in held_notes()]
+
+
+def keep_notes(notes):
+    path = os.path.join(STATE, 'held-jobs.json')
+    with open(path + '.tmp', 'w') as f:
+        json.dump(notes, f)
+    os.replace(path + '.tmp', path)
+
+
+def one_line(description):
+    return ' '.join(str(description or '').split())[:100]
+
+
+def brief_hash(text):
+    return hashlib.sha256(text.encode('utf-8', 'replace')).hexdigest()
+
+
+def hold_job(hook, kind, text, description):
+    """Note a main chat's job that a limit on agents at once refused, unless it is noted or nobody attends the run. `text`
+    is its prompt with single spaces, of which only the hash is kept. Never raises: the refusal stands without a note."""
+    try:
+        sys.path.insert(0, HERE)
+        import burst
+        notes, chat, mark = held_notes(), str(hook.get('session_id')), brief_hash(text)
+        if any(n['chat'] == chat and n.get('hash') == mark for n in notes) or burst.unattended():   # ps last
+            return
+        keep_notes(notes + [{'id': max((n['id'] for n in notes), default=0) + 1, 'chat': chat, 't': time.time(),
+                             'description': one_line(description) or kind, 'hash': mark}])
+    except Exception as e:
+        print(f'held jobs: {e}', file=sys.stderr)
+
+
+def job_sent(hook, text, description):
+    """Take a job that starts now off the notes: the one with its prompt, or the chat's only one with its description."""
+    try:
+        notes, chat, mark = held_notes(), str(hook.get('session_id')), brief_hash(text)
+        mine = [n for n in notes if n['chat'] == chat]
+        sent = [n for n in mine if n.get('hash') == mark]
+        if not sent:
+            sent = [n for n in mine if n['description'] == one_line(description)]
+        if len(sent) == 1:
+            keep_notes([n for n in notes if n is not sent[0]])
+    except Exception as e:
+        print(f'held jobs: {e}', file=sys.stderr)
+
+
+def held_line(hook, quick):
+    """UserPromptSubmit: drop the jobs the user names with `drop held-<n>`, of any chat, and one line for the model with
+    those and this chat's jobs not told yet, or None. Under /quick no agent may start, so the telling waits. Fails open."""
+    try:
+        sys.path.insert(0, HERE)
+        import burst, guard
+        if hook.get('agent_id') or guard.is_report(hook.get('prompt')) or not held_notes() or burst.unattended():   # ps last
+            return None
+        named = {int(i) for i in re.findall(r'\bdrop\s+held-(\d{1,9})(?![\w-])', str(hook.get('prompt') or ''), re.I)}
+        with locked_file(os.path.join(STATE, 'spawns.lock')):
+            notes = held_notes()
+            gone = [n for n in notes if n['id'] in named]
+            notes = [n for n in notes if n['id'] not in named]
+            new = [n for n in notes if n['chat'] == str(hook.get('session_id')) and not n.get('told') and not quick]
+            if not gone and not new:
+                return None
+            for n in new:
+                n['told'] = True
+            keep_notes(notes)
+        def say(some):
+            return ', '.join(f'held-{n["id"]} ({n["description"]})' for n in some)
+        said = [f'Dropped, as the user asked: {say(gone)}. Do not send it again.'] if gone else []
+        if new:
+            said.append(f'Refused earlier because too many agents were running, and not started since: {say(new)}. Send each '
+                        'again if there is room and it is still wanted. The user drops one by writing '
+                        f'`drop held-{new[0]["id"]}` in a message.')
+        return ' '.join(said)
+    except Exception as e:
+        print(f'held jobs: {e}', file=sys.stderr)
+        return None
+
+
+def check_spawn(hook, kind, prompt, description='', full=None, at_once=False):
     """The reason to deny this Agent call, or None after recording it as running. `full` is burst.py's reason, given when
-    nothing about this call itself rules it out."""
+    nothing about this call itself rules it out, and `at_once` says that it is the limit across all chats."""
     session = hook.get('session_id')
     if not session:
         return full
@@ -449,19 +548,24 @@ def check_spawn(hook, kind, prompt, description='', full=None):
         if tier == 'main' and not save:
             reason = main_full(kind, spawns, now)
             if reason:
+                hold_job(hook, kind, text, description)
                 return reason
         if full:
+            if at_once and tier == 'main':
+                hold_job(hook, kind, text, description)
             return full
         log.data['spawns'].append({'parent': parent, 'type': kind, 'prompt': text, 't': now, 'save': save,
-                                   'desc': ' '.join(str(description or '').split())[:100]})
+                                   'desc': one_line(description)})
         log.data['counts'][parent] = log.data['counts'].get(parent, 0) + 1
+        if tier == 'main':
+            job_sent(hook, text, description)
     return None
 
 
 def start_spawn(hook, kind, args):
     """check_spawn with the limit across all chats, under one lock for all chats: calls made at the same moment then
     count each other, and a refused one is not recorded."""
-    runs = []
+    runs, at_once = [], False
     try:
         sys.path.insert(0, HERE)
         import burst, guard
@@ -477,11 +581,12 @@ def start_spawn(hook, kind, args):
         try:
             full = burst.refusal(runs, agent_type(hook.get('agent_type')) == 'orchestrator')
             if full:
+                at_once = not burst.tripped()   # else it is fast use
                 burst.refused(hook, guard.once)
         except Exception as e:
             print(f'burst guard: {e}', file=sys.stderr)
             full = None
-        return check_spawn(hook, kind, args.get('prompt'), args.get('description'), full)
+        return check_spawn(hook, kind, args.get('prompt'), args.get('description'), full, at_once)
 
 
 def send_back(kind, args):
@@ -1723,7 +1828,7 @@ def decide(hook):
         out = guard.prompted(hook)
         if lifted:
             out = guard.add_context(out, 'UserPromptSubmit', f'Tell the user in one line: {lifted}')
-        for line in (hands('main_line', hook), rules_changed(hook), running_count(hook)):
+        for line in (hands('main_line', hook), rules_changed(hook), running_count(hook), held_line(hook, quick)):
             out = guard.add_context(out, 'UserPromptSubmit', line)
         if quick and pid and not re.match(r'/quick(?!\S)', prompt):   # a leading /quick loads the skill, which says this itself
             out = guard.add_context(out, 'UserPromptSubmit', QUICK_NOTE)

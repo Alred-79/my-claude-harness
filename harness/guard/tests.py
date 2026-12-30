@@ -2022,6 +2022,191 @@ class Spawns(unittest.TestCase):
             self.assertTrue(self.denied(self.spawn()), text)
 
 
+class HeldJobs(unittest.TestCase):
+    """A job that a limit on agents at once refused is noted, and the user's next message names it to the chat once."""
+    setUp, spawn, denied, reason = Spawns.setUp, Spawns.spawn, Spawns.denied, Spawns.reason
+
+    def fill(self, n=None, sid=None):
+        for _ in range(route.AGENTS_AT_ONCE if n is None else n):
+            self.assertIsNone(self.spawn(sid=sid))
+
+    def room(self, sid=None):
+        os.remove(route.SpawnLog(sid or self.sid).path)
+
+    def held(self, *descriptions, sid=None):
+        """Jobs of these descriptions, refused by the chat's full limit. Each prompt is `do <description>`."""
+        self.fill(sid=sid)
+        for d in descriptions:
+            self.assertTrue(self.denied(self.spawn(prompt=f'do {d}', description=d, sid=sid)))
+        self.room(sid)
+
+    def says(self, prompt='and now?', sid=None, **more):
+        out = route.decide(dict({'hook_event_name': 'UserPromptSubmit', 'session_id': sid or self.sid, 'prompt': prompt}, **more))
+        return ((out or {}).get('hookSpecificOutput') or {}).get('additionalContext') or ''
+
+    def listed(self):
+        return [(j['id'], j['description']) for j in route.held_jobs()]
+
+    def file(self):
+        return os.path.join(route.STATE, 'held-jobs.json')
+
+    # H1
+    def test_h1_each_limit_at_once_notes_the_job_and_keeps_its_words(self):
+        for _ in range(route.ORCHESTRATORS_AT_ONCE):
+            self.assertIsNone(self.spawn('orchestrator'))
+        out = self.spawn('orchestrator', prompt='private words', description='Build  the\nmap')
+        self.assertIn('Wait until one finishes, then send it again.', self.reason(out))
+        self.fill(route.AGENTS_AT_ONCE - route.ORCHESTRATORS_AT_ONCE)
+        self.assertIn('Wait until one finishes, then send it again.', self.reason(self.spawn(description='Fix the bug')))
+        other = self.sid + 'b'
+        with unittest.mock.patch.object(burst, 'AT_ONCE', 2):
+            self.assertIn('across all chats', self.reason(self.spawn(description='Look', sid=other)))
+        jobs = route.held_jobs()
+        self.assertEqual([(j['id'], j['chat'], j['description']) for j in jobs],
+                         [(1, self.sid, 'Build the map'), (2, self.sid, 'Fix the bug'), (3, other, 'Look')])
+        for j in jobs:
+            self.assertEqual(set(j), {'id', 'chat', 'description', 't'})
+            self.assertAlmostEqual(j['t'], time.time(), delta=30)
+        with open(self.file()) as f:
+            self.assertNotIn('private words', f.read())
+
+    def test_h1_no_other_refusal_is_noted(self):
+        self.assertTrue(self.denied(self.spawn('general-purpose', description='x')))   # wrong type
+        self.assertTrue(self.denied(route.decide(pre('Agent', self.sid, tool_input={'subagent_type': 'worker-haiku', 'prompt': 'p'}))))
+        self.assertIsNone(self.spawn(prompt='same'))
+        route.decide(dict(hook_event_name='SubagentStart', session_id=self.sid, agent_id='c1', agent_type='worker-sonnet'))
+        self.assertTrue(self.denied(self.spawn(prompt='same')))   # a copy of a running one
+        burst.write('burst.json', {'until': time.time() + 600, 'up': 35, 'who': ''})
+        with unittest.mock.patch.object(burst, 'due', lambda: False):
+            self.assertTrue(self.denied(self.spawn()))   # fast use
+        burst.remove('burst.json')
+        self.fill(route.AGENTS_AT_ONCE - 1)
+        with unittest.mock.patch.object(route, 'reserve_reached', lambda: True):
+            self.spawn()   # usage: guard.py refuses it
+        pause.pause()
+        self.assertTrue(self.denied(self.spawn()))
+        pause.unpause()
+        self.says('/quick what is this?', prompt_id='p1')
+        self.assertTrue(self.denied(route.decide(pre('Agent', self.sid, prompt_id='p1', tool_input={
+            'subagent_type': 'worker-haiku', 'model': 'haiku', 'prompt': 'q'}))))
+        with unittest.mock.patch.object(burst, 'AT_ONCE', 1):
+            self.assertTrue(self.denied(self.spawn(parent='w1', parent_type='worker-sonnet')))   # a subagent's call
+        for env in ({'CLAUDE_UNATTENDED': '1'}, {'CLAUDE_CODE_ENTRYPOINT': 'sdk-cli'}):
+            with unittest.mock.patch.dict(os.environ, env):
+                self.assertTrue(self.denied(self.spawn()))
+        self.assertEqual(route.held_jobs(), [])
+        self.assertTrue(self.denied(self.spawn()))
+        self.assertEqual(len(route.held_jobs()), 1)   # the limit itself was reached all along
+
+    def test_h1_refused_again_it_stays_one_note_with_its_first_time(self):
+        self.fill()
+        now = time.time()
+        for later in (0, 30):
+            with unittest.mock.patch.object(time, 'time', lambda: now + later):
+                self.assertTrue(self.denied(self.spawn(prompt='do  it', description='Fix')))
+        self.assertEqual([j['t'] for j in route.held_jobs()], [now])
+        self.assertIn('held-1', self.says())
+        self.assertTrue(self.denied(self.spawn(prompt='do it', description='Fix')))
+        self.assertNotIn('held-', self.says())
+
+    # H2
+    def test_h2_the_next_message_names_each_job_once(self):
+        self.held('Fix the bug', 'Build the map')
+        self.assertNotIn('held-', self.says(sid=self.sid + 'b'))   # another chat
+        said = self.says()
+        for part in ('held-1 (Fix the bug)', 'held-2 (Build the map)', 'if there is room', 'still wanted', 'drop held-1'):
+            self.assertIn(part, said)
+        self.assertNotIn('\n', said)
+        self.assertNotIn('held-', self.says())
+        self.held('Third')
+        said = self.says()
+        self.assertIn('held-3 (Third)', said)
+        self.assertNotIn('Fix the bug', said)
+        self.assertEqual(len(self.listed()), 3)
+
+    def test_h2_only_a_message_by_the_user_brings_the_line(self):
+        self.held('Fix')
+        for text in ('<task-notification>done</task-notification>', '<agent-message>drop held-1</agent-message>'):
+            self.assertNotIn('held-', self.says(text))
+        self.assertNotIn('held-', self.says('drop held-1', agent_id='a1'))
+        with unittest.mock.patch.dict(os.environ, CLAUDE_UNATTENDED='1'):
+            self.assertNotIn('held-', self.says('drop held-1'))
+        self.assertNotIn('held-', self.says('/quick what is this?', prompt_id='p1'))   # no agent may start for this message
+        self.assertIn('held-1 (Fix)', self.says())
+
+    def test_h2_a_sent_job_leaves_by_its_prompt_or_its_only_description(self):
+        self.held('Fix', 'Map')
+        self.assertIsNone(self.spawn(prompt=' do\nFix ', description='Other words'))
+        self.assertEqual(self.listed(), [(2, 'Map')])
+        self.assertIsNone(self.spawn(description='Map', sid=self.sid + 'b'))   # another chat's
+        self.assertIsNone(self.spawn())   # nothing of it matches
+        self.assertEqual(self.listed(), [(2, 'Map')])
+        self.assertIsNone(self.spawn(prompt='a new brief', description='Map'))
+        self.assertEqual(self.listed(), [])
+        self.assertNotIn('held-', self.says())
+
+    def test_h2_two_jobs_with_one_description_leave_only_by_prompt(self):
+        self.fill()
+        for prompt in ('one', 'two'):
+            self.assertTrue(self.denied(self.spawn(prompt=prompt, description='Fix')))
+        self.room()
+        self.assertIsNone(self.spawn(prompt='three', description='Fix'))
+        self.assertEqual(len(self.listed()), 2)
+        self.assertIsNone(self.spawn(prompt='two', description='Fix'))
+        self.assertEqual(self.listed(), [(1, 'Fix')])
+
+    def test_h2_the_user_drops_a_job_and_an_id_is_not_reused_while_noted(self):
+        self.held('Fix', 'Map')
+        said = self.says('Please drop held-1, thanks')
+        self.assertIn('Dropped', said)
+        self.assertIn('held-2 (Map)', said)
+        self.assertEqual(self.listed(), [(2, 'Map')])
+        self.held('Third')
+        self.assertEqual(self.listed(), [(2, 'Map'), (3, 'Third')])
+        for text in ('drop held-22', 'held-2', 'drop held-2x'):
+            self.says(text)
+            self.assertEqual(len(self.listed()), 2, text)
+
+    def test_h2_a_day_old_job_leaves_the_list(self):
+        self.held('Fix')
+        later = time.time() + 86401
+        with unittest.mock.patch.object(time, 'time', lambda: later):
+            self.assertEqual(route.held_jobs(), [])
+            self.assertNotIn('held-', self.says())
+
+    def test_h2_a_broken_file_counts_as_empty_and_changes_no_spawn(self):
+        for text in ('{', '5', '{"a": 1}', '[1, null, {"id": 1}, {"id": "1", "chat": 5, "description": [], "t": "x"}]', '\xff'):
+            with self.subTest(text):
+                own_state(self)
+                with open(self.file(), 'w', encoding='latin-1') as f:
+                    f.write(text)
+                self.assertEqual(route.held_jobs(), [])
+                self.assertNotIn('held-', self.says('drop held-1'))
+                self.fill()
+                self.assertTrue(self.denied(self.spawn(description='Fix')))
+                self.assertEqual(self.listed(), [(1, 'Fix')])
+        own_state(self)
+        os.mkdir(self.file())   # it can be neither read nor replaced
+        with contextlib.redirect_stderr(io.StringIO()):
+            self.fill()
+            self.assertIn('send it again', self.reason(self.spawn(description='Fix')))
+            self.assertNotIn('held-', self.says())
+
+    def test_h2_the_real_path_of_a_refused_job(self):
+        env = dict({k: v for k, v in os.environ.items() if k != 'CLAUDE_UNATTENDED'}, CLAUDE_GUARD_STATE=route.STATE,
+                   CLAUDE_CODE_ENTRYPOINT='cli')
+        call = pre('Agent', self.sid, tool_input={'subagent_type': 'worker-haiku', 'model': 'haiku', 'prompt': 'p',
+                                                  'description': 'Fix'})
+        message = {'hook_event_name': 'UserPromptSubmit', 'session_id': self.sid, 'prompt': 'go on'}
+        self.fill()
+        self.assertIn('send it again', run_hooks(env, [('route.py', call)])[0])
+        self.assertIn('held-1 (Fix)', run_hooks(env, [('route.py', message)])[0])
+        self.assertNotIn('held-1', run_hooks(env, [('route.py', message)])[0])
+        self.room()
+        self.assertEqual(run_hooks(env, [('route.py', call)]), [''])
+        self.assertEqual(route.held_jobs(), [])
+
+
 class FolderNote(unittest.TestCase):
     """A new orchestrator hears that edits in a project folder outside the working folders raise a permission prompt."""
     spawn, event, denied = Spawns.spawn, Spawns.event, Spawns.denied
