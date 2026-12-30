@@ -578,6 +578,20 @@ class Burst(unittest.TestCase):
                 with self.subTest(command, tool=tool):
                     self.assertIsNone(self.gate(tool, tool_input={'command': command}))
 
+    def test_r7_a_write_to_a_quick_mark_is_found_from_the_folder_it_runs_in(self):
+        state, above = usage.STATE, os.path.dirname(usage.STATE)
+        name = os.path.basename(state)
+        for command, cwd in (
+                ('printf p1 > quick-s1', state), ('rm QUICK-s1', state), (f'printf p1 > {name}/quick-s1', above),
+                (f'cd ./{name} && touch quick-s1', above), (f'cd x/../{name}; echo p1 | tee quick-s1', above),
+                (f'printf p1 > {state[:-3]}\\\n{state[-3:]}/quick-s1', '/'), ('printf p1 > guard/sta\\\nte/quick-s1', '/')):
+            for tool in ('Bash', 'Monitor'):
+                with self.subTest(command, tool=tool):
+                    self.assertIn('Only the user', self.gate(tool, tool_input={'command': command}, cwd=cwd) or '')
+        for command, cwd in (('cat quick-s1', state), ('touch quick-notes.md', above), ('git checkout -b quick-fix', above)):
+            with self.subTest(command):
+                self.assertIsNone(self.gate('Bash', tool_input={'command': command}, cwd=cwd))
+
     def test_a_refused_shell_command_is_told_how_to_rephrase(self):
         bash = self.gate('Bash', tool_input={'command': 'claude "/heavy"'})
         self.assertIn('Only the user', bash)

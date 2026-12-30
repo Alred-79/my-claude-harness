@@ -566,19 +566,23 @@ def searches(command):
     return all(map(_reads, steps)) and any(s[0] != 'cd' for s in steps)
 
 
-def names_quick_mark(command):
-    """Whether a shell command names a quick- file and the guard's state folder: by its path, as guard/state, or by a step
-    from the guard folder into state. Other spellings get past it, an accepted limit."""
-    text = command.casefold()
+def names_quick_mark(command, cwd=None):
+    """Whether a shell command names a quick- file and the guard's state folder: by its path, as guard/state, by a step
+    from the guard folder into state, or by a write that lands there from `cwd` (lock.bash_targets, which does not see
+    code or scripts, so the names count too). Other spellings get past it, an accepted limit."""
+    import lock
+    command = command.replace('\\\n', '')
+    text, mark = command.casefold(), os.path.join(os.path.realpath(usage.STATE), 'quick-').casefold()
     return 'quick-' in text and bool(
-        any(path.casefold() in text for path in (usage.STATE, os.path.realpath(usage.STATE)))
+        any(os.path.realpath(path).casefold().startswith(mark) for path in lock.bash_targets(command, cwd or os.getcwd()))
+        or any(path.casefold() in text for path in (usage.STATE, os.path.realpath(usage.STATE)))
         or re.search(r'\bguard/+state(?![\w.-])', text)
         or re.search(r'\bguard\b', text) and re.search(r'\bstate/+quick-|\bcd\s+["\']?state(?![\w.-])', text))
 
 
-def forges_heavy(tool, args):
-    """Whether a tool call would lift the limits in the user's place: type /heavy or /override, touch the marks (/quick's
-    too) or resume a paused run.
+def forges_heavy(tool, args, cwd=None):
+    """Whether a tool call, run in `cwd`, would lift the limits in the user's place: type /heavy or /override, touch the
+    marks (/quick's too) or resume a paused run.
 
     It stops the shortcuts, not a program written to get around it: anything that runs as the user can write these files.
     """
@@ -586,7 +590,7 @@ def forges_heavy(tool, args):
         try:
             command = str(args.get('command'))
             names = (types_heavy(command) or calls_switch(command) or re.search(r'\b(heavy|burst|paused)\.json\b', command)
-                     or re.search(r'\bkill\s+(-s\s*)?-?(SIG)?(CONT|18|19)\b', command) or names_quick_mark(command))
+                     or re.search(r'\bkill\s+(-s\s*)?-?(SIG)?(CONT|18|19)\b', command) or names_quick_mark(command, cwd))
             return bool(names) and not PLAIN.fullmatch(command) and not searches(command)
         except Exception:   # guard.py lets a call through when gate() fails, so a check that fails refuses here
             return True
@@ -635,7 +639,7 @@ def gate(hook, once):
     def out(**fields):
         return {'hookSpecificOutput': dict(hookEventName=event, **fields)}
 
-    if event == 'PreToolUse' and forges_heavy(tool, args):
+    if event == 'PreToolUse' and forges_heavy(tool, args, hook.get('cwd')):
         more = (" If the command only mentions /heavy or /override, run the grep or the git commit -m '...' on its own, or write the text "
                 'with the Write or Edit tool.' if tool in ('Bash', 'Monitor') else '')
         return out(permissionDecision='deny', permissionDecisionReason='Only the user can lift the usage limits, by '
