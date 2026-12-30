@@ -1255,6 +1255,78 @@ class Spawns(unittest.TestCase):
         self.assertFalse(self.denied(save(sid=other)))
         self.assertFalse(self.denied(self.spawn('orchestrator', sid=other)))
 
+    def begun(self, child, kind='worker-sonnet', sid=None, stop=False, **kw):
+        self.assertIsNone(self.spawn(kind, sid=sid, **kw))
+        self.assertIsNone(self.event('SubagentStart', child, kind, sid=sid))
+        if stop:
+            self.assertIsNone(self.event('SubagentStop', child, kind, sid=sid))
+
+    def message(self, to, sid=None, **extra):
+        return route.decide(pre('SendMessage', sid or self.sid, tool_input={'to': to, 'message': 'go on'}, **extra))
+
+    def test_restart_of_a_stopped_agent_is_held_to_the_agent_limit(self):
+        self.begun('old', stop=True)
+        for i in range(route.AGENTS_AT_ONCE - 1):
+            self.begun(f'c{i}')
+        self.assertIsNone(self.message('old'))   # one slot is free
+        self.begun('last')
+        out = self.message('old')
+        self.assertTrue(self.denied(out))
+        self.assertIn(f'limit is {route.AGENTS_AT_ONCE}', self.reason(out))
+        with unittest.mock.patch.object(route, 'quick_on', return_value=True):
+            self.assertTrue(self.denied(self.message('old')))   # /quick lifts the tool limit, not this one
+        for to in ('c0', 'last', 'nobody', '', None, 5, ['old'], {'to': 'old'}):   # running, unknown or unclear
+            self.assertIsNone(self.message(to), to)
+        self.assertIsNone(self.message('old', agent_id='c0', agent_type='worker-sonnet'))   # only the main chat is held
+        self.assertIsNone(self.message('old', sid=self.sid + 'b'))
+        self.event('SubagentStop', 'c0')
+        self.assertIsNone(self.message('old'))
+        self.event('SubagentStart', 'old')   # it runs again, so it is never refused, and it takes the slot
+        self.assertIsNone(self.message('old'))
+        self.assertTrue(self.denied(self.message('c0')))
+
+    def test_restart_of_a_stopped_orchestrator_is_held_to_its_limit(self):
+        self.begun('old', 'orchestrator', stop=True)
+        self.begun('helper', stop=True)
+        for i in range(route.ORCHESTRATORS_AT_ONCE):
+            self.begun(f'o{i}', 'orchestrator')
+        out = self.message('old')
+        self.assertTrue(self.denied(out))
+        self.assertIn('orchestrators', self.reason(out))
+        self.assertIsNone(self.message('helper'))   # another agent still has a slot
+
+    def test_restart_of_an_interrupted_agent_is_held_and_a_save_or_nested_one_is_not(self):
+        self.begun('cut')
+        self.begun('saver', 'worker-haiku', stop=True, description='Save: entry')
+        self.begun('nested', parent='o1', parent_type='orchestrator', stop=True)
+        log = os.path.join(route.STATE, 'cut.jsonl')
+        with open(log, 'w') as f:
+            f.write(json.dumps({'type': 'user', 'message': {'content': [
+                {'type': 'text', 'text': route.INTERRUPTED + ' for tool use]'}]}}) + '\n')
+        with route.SpawnLog(self.sid) as spawns:
+            next(s for s in spawns.data['spawns'] if s.get('child') == 'cut')['log'] = log
+        for i in range(route.AGENTS_AT_ONCE):
+            self.begun(f'c{i}')
+        self.assertTrue(self.denied(self.message('cut')))
+        self.assertIsNone(self.message('saver'))
+        self.assertIsNone(self.message('nested'))
+
+    def test_restart_is_held_to_the_limit_over_all_chats(self):
+        self.begun('old', stop=True)
+        self.begun('going')
+        with unittest.mock.patch.object(burst, 'headless', lambda: []), unittest.mock.patch.object(burst, 'AT_ONCE', 2):
+            self.assertIsNone(self.message('old'))
+            self.begun('far', sid=self.sid + 'b')
+            self.assertTrue(self.denied(self.message('old')))
+            self.assertIsNone(self.message('going'))
+        with unittest.mock.patch.object(burst, 'refusal', return_value='the window went too fast'):
+            self.assertIsNone(self.message('old'))   # below the limits, nothing else holds a restart
+
+    def test_restart_goes_through_when_the_log_cannot_be_read(self):
+        with open(route.SpawnLog(self.sid).path, 'w') as f:
+            f.write('{"spawns": 5')
+        self.assertIsNone(self.message('old'))
+
     ODD = ([1], 'x', None, 7, {}, {'t': 'soon', 'parent': 'main'}, {'t': 1, 'child': ['c']})
 
     def test_s1_an_odd_record_does_not_open_the_gate(self):

@@ -16,6 +16,7 @@
    start counts toward neither. A save takes no slot. A started one keeps its slot past RUN_TTL while its transcript or a child's
    still changes within RUN_TTL. One that was interrupted (TaskStop) or ended on a usage limit, and what stopped with
    it, stop counting at once: no hook fires for that, so the end of its transcript is read. A child that works on after that stop still counts (live()).
+   A main chat's SendMessage that would restart its own stopped agent is held to the same limits (restart_full).
    Only the main chat starts an orchestrator. One near its limit ends on a block that opens `HANDOFF: <plan path>`, and
    the main chat starts the next one from it, so a chain is one running agent and one slot.
    burst.py's limit across all chats (AT_ONCE) and its burst check are applied here too, so that only a call that may start is recorded.
@@ -349,6 +350,40 @@ def main_agents(spawns, now):
     return [s for s in live(spawns) if is_main_agent(s, now, spawns)]
 
 
+def main_full(kind, spawns, now):
+    """Why a main chat with these spawn records may not have one more running agent of this type, or None."""
+    going = main_agents(spawns, now)
+    heads = [s for s in going if s.get('type') == 'orchestrator']
+    if kind == 'orchestrator' and len(heads) >= ORCHESTRATORS_AT_ONCE:
+        return ORCHESTRATORS_FULL.format(n=len(heads), cap=ORCHESTRATORS_AT_ONCE, what=names(heads))
+    if len(going) >= AGENTS_AT_ONCE:
+        return AGENTS_FULL.format(n=len(going), cap=AGENTS_AT_ONCE, what=names(going))
+    return None
+
+
+def restart_full(hook, to):
+    """Why a main chat's message may not restart its own stopped agent `to` now, or None. A running, unknown or unclear
+    target goes through, and so does any error. It only reads the log, so two restarts sent at once may both pass."""
+    try:
+        with open(SpawnLog(hook.get('session_id')).path) as f:
+            data = json.load(f)
+        spawns, now = sound(data['spawns']), time.time()
+        known = next((s for s in spawns + sound(data.get('ended') or [])[::-1] if to and s.get('child') == to), None)
+        if (not known or known.get('parent') != 'main' or known.get('save')
+                or not (known.get('stopped') or interrupted(known, limits=True))):
+            return None
+        reason = main_full(known.get('type'), spawns, now)
+        if not reason:
+            sys.path.insert(0, HERE)
+            import burst
+            runs = burst.headless()
+            if len(burst.subagents()) + len(runs) >= burst.AT_ONCE:
+                reason = burst.refusal(runs)
+        return reason
+    except Exception:
+        return None
+
+
 def running_count(hook):
     """One line with this chat's running count when one of its limits is close, else None. It only reads the log: SpawnLog
     would write it again and make it look fresh. Fails open."""
@@ -412,12 +447,9 @@ def check_spawn(hook, kind, prompt, description='', full=None):
             return (f'You already have {len(mine)} subagents running and the limit is {RUNNING[tier]}. Running: {names(mine)}. '
                     'Wait until one reports back, then spawn this one, or add it to the brief of a later worker.')
         if tier == 'main' and not save:
-            going = main_agents(spawns, now)
-            heads = [s for s in going if s.get('type') == 'orchestrator']
-            if kind == 'orchestrator' and len(heads) >= ORCHESTRATORS_AT_ONCE:
-                return ORCHESTRATORS_FULL.format(n=len(heads), cap=ORCHESTRATORS_AT_ONCE, what=names(heads))
-            if len(going) >= AGENTS_AT_ONCE:
-                return AGENTS_FULL.format(n=len(going), cap=AGENTS_AT_ONCE, what=names(going))
+            reason = main_full(kind, spawns, now)
+            if reason:
+                return reason
         if full:
             return full
         log.data['spawns'].append({'parent': parent, 'type': kind, 'prompt': text, 't': now, 'save': save,
@@ -1732,6 +1764,10 @@ def decide(hook):
     if (tool in ('Agent', 'Task') and agent_type(args.get('subagent_type')) == 'web-fetch'
             and (not hook.get('agent_id') or orchestrator)):   # rule 11, even under /quick
         return deny(WEB_FETCH_REASON)
+    if tool == 'SendMessage' and not hook.get('agent_id'):   # rule 4 for a restart, even under /quick
+        reason = restart_full(hook, args.get('to'))
+        if reason:
+            return deny(reason)
     if not hook.get('agent_id') and quick_on(hook):
         if tool in ('Agent', 'Task', 'Workflow') and not str(args.get('description')).startswith('Save:'):
             return deny('The user asked for quick (/quick or "quick question"): do this yourself, without subagents. Your tool limit is off for this message.')
