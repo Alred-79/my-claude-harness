@@ -168,8 +168,8 @@ def shared(key, make):
         if slot[1] is None:
             out = os.path.join(ARGS.out, key)
             if not ARGS.grade:
-                shutil.rmtree(out, ignore_errors=True)
-                os.makedirs(os.path.join(out, 'project'))
+                os.makedirs(out)   # fails if it is there: a folder this run did not make is never deleted or written into
+                os.mkdir(os.path.join(out, 'project'))
                 make(out)
             slot[1] = out
             COSTS[key] = sum(e.get('total_cost_usd') or 0 for p in glob.glob(os.path.join(out, '*.jsonl'))
@@ -530,6 +530,9 @@ def main():
         for name, job in [(n, pool.submit(TESTS[n])) for n in names]:
             try:
                 notes = job.result()
+            except KeyboardInterrupt:   # Ctrl-C: the tests still waiting do not start
+                pool.shutdown(wait=False, cancel_futures=True)
+                raise
             except Exception as e:  # one broken run does not hide the others
                 notes = [(False, f'{type(e).__name__}: {e}')]
             ok = all(c for c, _ in notes)

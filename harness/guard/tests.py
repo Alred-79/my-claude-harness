@@ -9928,6 +9928,38 @@ class SpawnEvalGrader(unittest.TestCase):
 
 
 @unittest.skipUnless(os.path.isdir(os.path.join(ROOT, 'skills', 'third-party')), 'needs the repo, not an installed copy')
+class BuildEval(unittest.TestCase):
+    """Where run_build_eval.py keeps its runs. No model is started: each run here only writes a file."""
+
+    def setUp(self):
+        sys.path.insert(0, os.path.join(ROOT, 'harness', 'rules', 'evals'))
+        import run_build_eval
+        self.ev, self.out = run_build_eval, tempfile.mkdtemp(dir=TMP)
+        for name, value in (('RUNS', {}), ('COSTS', {}), ('ARGS', run_build_eval.argparse.Namespace(out=self.out, grade=False))):
+            patch = unittest.mock.patch.object(run_build_eval, name, value)
+            patch.start()
+            self.addCleanup(patch.stop)
+
+    def make(self, out):
+        self.ev.put(out, 'made.txt', 'x')
+
+    def test_a_folder_that_was_there_is_not_deleted_or_written_into(self):
+        os.makedirs(os.path.join(self.out, 'build'))
+        self.ev.put(os.path.join(self.out, 'build'), 'mine.txt', 'work')
+        with self.assertRaises(FileExistsError):
+            self.ev.shared('build', self.make)
+        self.assertEqual(os.listdir(os.path.join(self.out, 'build')), ['mine.txt'])
+
+    def test_a_run_gets_a_new_folder_that_grade_finds(self):
+        made = self.ev.shared('sort', self.make)
+        self.assertEqual(sorted(os.listdir(made)), ['made.txt', 'project'])
+        self.ev.RUNS.clear()
+        self.ev.ARGS.grade = True
+        self.assertEqual(self.ev.shared('sort', self.fail), made)
+        self.assertEqual(sorted(os.listdir(made)), ['made.txt', 'project'])
+
+
+@unittest.skipUnless(os.path.isdir(os.path.join(ROOT, 'skills', 'third-party')), 'needs the repo, not an installed copy')
 class Smoke(unittest.TestCase):
     """smoke.py with a stand-in `claude`: it makes the calls its prompt lists and runs the scratch project's own hooks on
     them, so the planted state and the installed hooks are real and no model is called (R15 to R17)."""
