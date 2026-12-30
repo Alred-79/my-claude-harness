@@ -505,11 +505,34 @@ _WORK = re.compile(rf'(?:cd (?:{_ARG}) && )?(?:git (?:add|commit)(?: (?:{_ARG}))
 
 
 # Where Python code in a command could run or be saved, looked for anywhere in the text, quoted or not.
+_PIPE = r'(?<!\|)\|(?!\|)&?'
 _PYTHON = r'\b(?:(?:i?python|pypy)[\d.]*|uv[ \t]+run)(?![\w./])'
-_SCRIPT = r"""["']?(?:[ \t]+-[BEIOsSuv]+)*[ \t]+(?:-m[ \t]+(?:unittest|pytest|mypy|ruff|black)\b|["']?(?!/dev/|\d)[\w./~])"""
-_VARIABLE = r'\$\{?[a-z_]'
-_RUNS = rf'{_PYTHON}(?!{_SCRIPT})|(?<!\|)\|(?!\|)&?(?:\s*\n)?[^;&|\n]*(?:{_PYTHON}|{_VARIABLE})'
+_ROOT = r'(?:\.\./[./]*|/(?:[./]*|\S*\.\./+))(?:dev|proc)/'   # /dev/stdin and /proc/self/fd/0, also as //dev or ../../dev
+_PATH = rf"""(?:(?P<q>["'])(?!{_ROOT}|\d)[\w./~][\w./~@+ -]*(?P=q)|(?!{_ROOT}|\d)[\w./~])"""
+_SCRIPT = rf"""["']?(?:[ \t]+-(?-i:[BEIOSbsuv]+))*[ \t]+(?:-m[ \t]+(?:unittest|pytest|mypy|ruff|black)\b|{_PATH})"""
+_VARIABLE = r'\$\{?[\w@*!]'
+_RUNS = rf'{_PYTHON}(?!{_SCRIPT})|{_PIPE}(?:\s*\n)?[^;&|\n]*(?:{_PYTHON}|{_VARIABLE})'
 _SAVES = r'>(?![>|]?[ \t]*(?:&[ \t]*[\d-]+|/dev/null)(?![^\s;&|)]))|\b(?:tee|sponge)\b|\bof='
+_COMPOUND = re.compile(rf'{_PIPE}\s*(?:(?:!|time(?:[ \t]+-p)?)\s+)*(?:[({{]|(?:while|until|if|for|case|select)\b)')
+_FED = re.compile(rf"""{_PYTHON}|(?:[;&|({{\n]|\b(?:do|then|else|env|exec|command)\b)[ \t]*["']?{_VARIABLE}""", re.I)
+_AWK = re.compile(r"\b[gmn]?awk\b[^;&|\n']{0,60}'[^']*'")   # $1 is a column in it
+# The first form of the check, for _carries_code.
+_ANY_PYTHON = re.compile(r'\b(?:i?python|pypy)[\d.]*\b|\buv\s+run\b', re.I)
+_STARTS = r"""(?:^|[;&|({\n])[ \t]*["']?\$\{?\w+\}?["']?"""   # a variable where a step starts
+_IMPORT = r'(?:\b|__)import'
+_CODE = re.compile(rf"""\s["']?-\w*c|{_IMPORT}""", re.I)   # -c, or the code of `-m timeit "import x"`
+
+
+def _carries_code(command):
+    """The first form of runs_code. It stays as it was, so that nothing it refused passes."""
+    import handslevel
+    text = re.sub(r'\|(&?)\s+', r'|\1', command.replace('\\\n', ''))   # `| python3` as `|python3`
+    group = re.search(_PIPE + r'[({]', text)
+    return bool('<' in text and (_ANY_PYTHON.search(text) or re.search(_STARTS, text))
+                or handslevel.follows(text, r'[;&|\n]', _ANY_PYTHON, _CODE)
+                or re.search(_STARTS + r"""\s+["']?-\w*c""", text)
+                or any(_ANY_PYTHON.search(step) or re.match(r'["\']?\$', step) for step in re.findall(_PIPE + r'([^;&|\n]+)', text))
+                or group and _ANY_PYTHON.search(text, group.end()))
 
 
 def runs_code(command):
@@ -517,11 +540,12 @@ def runs_code(command):
     only with a script or a known module right after it and nothing fed to it."""
     def has(pattern):
         return re.search(pattern, text, re.I)
-    text = command.replace('\\\n', '')
-    variable = has(_VARIABLE)
+    text = _AWK.sub(lambda m: re.sub(r'\$(?=\d)', '', m[0]), command.replace('\\\n', ''))
+    variable, compound = has(_VARIABLE), _COMPOUND.search(text)
     return bool(has(_RUNS) or has(_SAVES) or '<' in text and (variable or has(_PYTHON))
-                or (variable or '<<' in text) and has(r'(?:\b|__)import') or variable and has(r"""\s["']?-\w*c""")
-                or has(r'\b(?:sed|perl)\b') and has(r'\s-(?:\w*i|-in-place)'))
+                or compound and _FED.search(text, compound.end())
+                or (variable or '<<' in text) and has(_IMPORT) or variable and has(r"""\s["']?-\w*c""")
+                or has(r'\b(?:g?sed|perl)\b') and has(r'\s-(?:\w*i|-in-place)') or _carries_code(command))
 
 
 def calls_switch(command):
@@ -586,18 +610,38 @@ def searches(command):
     return all(map(_reads, steps)) and any(s[0] != 'cd' for s in steps)
 
 
+def _writes_mark(command, cwd):
+    """Whether a shell command writes a quick- file in the state folder, or to that folder itself, as lock.py reads it. A `cd`
+    may hold for one part only, as in a subshell, so each step is read from every folder so far. What cannot be read counts."""
+    import handslevel, lock
+    text = re.sub(r'>&(?![ \t]*(?:\d+|-)(?![^\s;&|)]))', '>', command)   # `>& file` as `> file`
+    text = lock.strip_heredocs(re.sub(r'([;|()]|&&)(?=[<>])', r'\1 ', text))
+    steps = lock.parse(text) if len(text) <= handslevel.LOOK_CAP else None
+    if steps is None:
+        return True
+    folders, paths, state = [cwd], set(), os.path.realpath(usage.STATE).casefold()
+    for words, files in steps:
+        for here in list(folders):
+            out = [os.path.join(here, os.path.expanduser(f)) for f in files if '$' not in f]
+            after = os.path.normpath(lock.seg_targets(words, here, out))
+            paths.update(out)
+            if after not in folders:
+                folders.append(after)
+        if len(folders) > 50 or len(paths) > 1000:
+            return True
+    return any(p == state or p.startswith(os.path.join(state, 'quick-')) for p in (os.path.realpath(p).casefold() for p in paths))
+
+
 def names_quick_mark(command, cwd=None):
     """Whether a shell command names a quick- file and the guard's state folder: by its path, as guard/state, by a step
-    from the guard folder into state, or by a write that lands there from `cwd` (lock.bash_targets, which does not see
-    code or scripts, so the names count too). Other spellings get past it, an accepted limit."""
-    import lock
-    command = command.replace('\\\n', '')
-    text, mark = command.casefold(), os.path.join(os.path.realpath(usage.STATE), 'quick-').casefold()
-    return 'quick-' in text and bool(
-        any(os.path.realpath(path).casefold().startswith(mark) for path in lock.bash_targets(command, cwd or os.getcwd()))
-        or any(path.casefold() in text for path in (usage.STATE, os.path.realpath(usage.STATE)))
+    from the guard folder into state, or by a write that lands there from `cwd` (_writes_mark, which does not see code or
+    scripts, so the names count too). Other spellings get past it, an accepted limit."""
+    joined = command.replace('\\\n', '')
+    return any('quick-' in text and bool(
+        any(path.casefold() in text for path in (usage.STATE, os.path.realpath(usage.STATE)))
         or re.search(r'\bguard/+state(?![\w.-])', text)
         or re.search(r'\bguard\b', text) and re.search(r'\bstate/+quick-|\bcd\s+["\']?state(?![\w.-])', text))
+        for text in {command.casefold(), joined.casefold()}) or 'quick-' in joined.casefold() and _writes_mark(joined, cwd or os.getcwd())
 
 
 def forges_heavy(tool, args, cwd=None):

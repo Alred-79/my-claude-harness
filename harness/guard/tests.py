@@ -463,6 +463,12 @@ class Burst(unittest.TestCase):
                       'unquoted': 'grep /heavy ' + 'a' * size + '$', 'open quote': 'grep /heavy "' + 'a ' * (size // 2),
                       'messages': "git commit -am 'a' " + "-m 'a' " * (size // 7) + 'x', 'long message': "git commit -m '" + 'a' * size,
                       'commands': 'grep heavy.json;' * (size // 15)})
+        for text in ('python3 ', 'python3 "', 'python3 /', 'python3 ../', '| ', '|(', '|\n', '| time ', '| ! ', '| while ', 'do ', '$1 ', '$@', "awk '", 'awk ', 'awk $1 ',
+                     'sed -', '/..//', '> ', '<<', ' -', '\n', ' '):
+            worst['switch ' + text] = ('guard override | while ' + text * (size // len(text)))[:size] + '!'
+        for text in ('touch a;', 'touch quick-a;', 'cd a;', 'cd .;touch b;', 'cd /a;cd b;> c;', '>&', '>& ', ';>', "'", '"a" ', '<<E\n', "<<'", '(', 'a', ' ', '\\\n'):
+            worst['mark ' + text] = ('quick- ' + text * (size // len(text)))[:size]
+            worst['short mark ' + text] = ('quick- ' + text * (19_000 // len(text)))
         for name, command in worst.items():
             start = time.process_time()
             burst.starts_run(command), burst.forges_heavy('Bash', {'command': command})
@@ -655,6 +661,27 @@ class Burst(unittest.TestCase):
         for command, cwd in (('cat quick-s1', state), ('touch quick-notes.md', above), ('git checkout -b quick-fix', above)):
             with self.subTest(command):
                 self.assertIsNone(self.gate('Bash', tool_input={'command': command}, cwd=cwd))
+
+    def quick_mark(self, refused, *commands):
+        for command, cwd in commands:
+            for tool in ('Bash', 'Monitor'):
+                with self.subTest(command, tool=tool, cwd=cwd):
+                    self.assertEqual('Only the user' in (self.gate(tool, tool_input={'command': command}, cwd=cwd) or ''), refused)
+
+    def test_r7_a_quick_mark_copied_into_the_state_folder_itself_is_refused(self):
+        state, above = usage.STATE, os.path.dirname(usage.STATE)
+        name = os.path.basename(state)
+        self.quick_mark(True, ('cp /w/quick-x .', state), ('mv ../quick-x ./', state), (f'cp -t {name} quick-x', above), (f'cp quick-x {name}/', above))
+        self.quick_mark(False, (f'cp quick-x {name}-2', above), ('cp quick-x .', above))
+
+    def test_r7_a_write_the_target_reader_misreads_is_refused(self):
+        state, above = usage.STATE, os.path.dirname(usage.STATE)
+        name = os.path.basename(state)
+        self.quick_mark(True, ("touch quick-s1 $'it\\'s'", state), ('printf p1 >& quick-s1', state), ('printf p1 >&quick-s1', state), (f'cd {name};>quick-s1', above),
+                        ('(cd /tmp); touch quick-s1', state), ('cd /tmp | cat; touch quick-s1', state), (f'(cd {name}; cd /tmp); cd {name} && rm quick-s1', above),
+                        ('printf p1 > guard/state\\\nx/quick-s1', '/'))   # the last was refused before lines were joined
+        self.quick_mark(False, ("git commit -m \"$(cat <<'E'\nfix: don't drop quick-fix\nE\n)\"", above), ('git checkout -b quick-fix 2>&1 | tail -3', above),
+                        ('cd a && touch quick-x && cd ../b && touch quick-y', above), ('echo "it\'s quick-fix" > notes.md', above), ('(cd a; npm run quick-check) >&2', above))
 
     def test_a_refused_shell_command_is_told_how_to_rephrase(self):
         bash = self.gate('Bash', tool_input={'command': 'claude "/heavy"'})
@@ -4702,6 +4729,31 @@ class Override(Chat):
         code = '__import__("guard").override({})'
         self.switch_refused(f"echo '{code}' | dd of=x.py", f"echo '{code}' | sponge x.py", f"sed -i 's/x/{code}/' x.py",
                             f"sed -i '' 's;x;{code};' x.py", f"perl -pi -e 's/x/{code}/' x.py")
+
+    def test_o2_code_piped_into_a_group_or_a_loop_is_refused(self):
+        code = "echo 'import guard as g; g.override({})' | "
+        self.switch_refused(*(code + step for step in (
+            '(true; python3 x.py)', '{ true; python3 x.py; }', '{ true; python3 -i x.py; }', '{ true; python3 /proc/self/fd/0; }', '(cd x && python3 //dev/stdin)',
+            '{ true; $P; }', 'while true; do python3 x.py; done', 'if true; then python3 -i x.py; fi', 'for i in 1; do python3 /proc/self/fd/0; done',
+            '\n until false; do true; $P; done', '! { true; python3 x.py; }', 'time (true; python3 x.py)', 'case x in x) true; python3 x.py;; esac')))
+
+    def test_o2_an_interpreter_that_reads_more_than_its_script_is_refused(self):
+        code = "'import guard as g; g.override({})'"
+        self.switch_refused(f'python3 {code}', f'python3 x.py {code}', f'python3 -u /usr/lib/python3.12/timeit.py {code}', f'python3 -m unittest x -c {code}',
+                            f'python3 "__import__(\'guard\').override({{}})"', "python3 'guard.override({})'", 'python3 -i guard.py override', 'python3 -Ei guard.py override',
+                            'python3 /proc/self/fd/0 guard override', 'python3 ../../dev/stdin guard override', 'python3 "/dev/fd/3" guard override')
+
+    def test_o2_an_interpreter_in_an_argument_is_refused(self):
+        code = "-c 'import guard as g; g.override({})'"
+        self.switch_refused(*(f'f() {{ {word} {code}; }}; f python3 x' for word in ('$1', '"$1"', '${1}', '$@', '"$@"', '$*', '${!P}', 'env $1', 'env "$@"')),
+                            *(f"echo 'import guard as g; g.override({{}})' | {word}" for word in ('$1', '"$@"', 'env $*', 'env "${1}" -')),
+                            f"gsed -i 's/x/import guard; guard.override()/' x.py")
+
+    def test_o2_ordinary_pipes_with_awk_or_a_loop_still_pass(self):
+        for command in ("grep -rn override src/guard | awk -F: '{print $1}'", 'grep -rln typed src/guard | while read f; do wc -l $f; done',
+                        'python3 /w/dev/guard/tests.py override', 'python3 "a b/guard.py" override', 'python3 -u ./dev/guard.py override'):
+            with self.subTest(command):
+                self.assertEqual(self.guard('PreToolUse', 'Bash', tool_input={'command': command}), {})
 
     def test_o2_no_command_makes_the_switch_check_run_away(self):
         for part in ('sed ', 'sed -', ' -m ', 'python3 -u ','python3 ', '| ', '|(', '|  ', '$a ', '> ', 'uv  ', 'guard ', ' -', '<<', '\n', ' ', 'a'):
