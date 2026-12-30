@@ -7,7 +7,7 @@ prints the usage line, a warning only for what looks wrong (idle, blocked, going
 agent with its estimated finish, and at most three suggestions on what to cut or run on a cheaper model. Then the ended
 orchestrators of the last 24 hours that ask you something, and Overlaps (from their plans, docs/STATE.md and file modification times).
 Rules and accepted gaps: docs/specs/agentview.md."""
-import collections, fnmatch, glob, hashlib, json, os, re, shlex, stat, statistics, sys, time
+import collections, fnmatch, functools, glob, hashlib, json, os, re, shlex, stat, statistics, sys, time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
@@ -195,8 +195,9 @@ def where(sid, rest):
 PROJECTS_NOW = [PROJECTS]   # set by screen(), so that tests and the hook can point at another folder
 
 
-def history(kind, now):
-    """Durations (seconds) of the newest finished runs of this kind of agent in the last HISTORY_DAYS days."""
+def past_runs(now):
+    """{kind: durations (seconds) of its newest HISTORY_RUNS finished runs} in the last HISTORY_DAYS days, among the
+    newest HISTORY_RUNS * 4 runs of every kind. One read serves every row of a screen."""
     metas = []
     for path in glob.glob(os.path.join(PROJECTS_NOW[0], '*', '*', 'subagents', 'agent-*.meta.json')):
         try:
@@ -204,12 +205,15 @@ def history(kind, now):
         except OSError:
             pass
     metas.sort(reverse=True)
-    found = []
+    found = collections.defaultdict(list)
     for mtime, path in metas[:HISTORY_RUNS * 4]:
-        if now - mtime > HISTORY_DAYS * 86400 or len(found) >= HISTORY_RUNS:
+        if now - mtime > HISTORY_DAYS * 86400:
             break
         meta = load(path)
-        if not isinstance(meta, dict) or not meta.get('finished') or meta.get('agentType') != kind:
+        if not isinstance(meta, dict) or not meta.get('finished') or not isinstance(meta.get('agentType'), str):
+            continue
+        kind = meta['agentType']
+        if len(found.get(kind, ())) >= HISTORY_RUNS:
             continue
         log = path[:-len('.meta.json')] + '.jsonl'
         began = first_time(log)
@@ -218,11 +222,9 @@ def history(kind, now):
         except OSError:
             continue
         if began and ended > began:
-            found.append(ended - began)
-    return found
+            found[kind].append(ended - began)
+    return dict(found)
 
-
-# --- what each agent has been doing
 
 def key_of(action):
     """What makes two actions 'the same': the command or edit plus what came back."""
@@ -899,6 +901,7 @@ def screen(now=None, state=None, projects=None):
     state = state or usage.STATE
     PROJECTS_NOW[0] = projects or PROJECTS
     paused = pause.since(now, state)
+    past = functools.lru_cache(None)(lambda: past_runs(now))   # read once, when a row first needs it
     counted, held, waited = agents(now, state, paused)
     rows = counted + held + waited
     for a in rows:
@@ -959,7 +962,7 @@ def screen(now=None, state=None, projects=None):
         out += ['', f'{"agent":<{LEFT}} {"model":<6} {"tok":>5} {"run":>5}  {"state":<14} done']
         for sid, group in by_chat(counted):
             out.append(heading(sid, group, state, now))
-            out += [row_line(a, depth, lost and (sid, a['parent']) not in held_ids, now) for a, depth, lost in tree(group)]
+            out += [row_line(a, depth, lost and (sid, a['parent']) not in held_ids, now, past) for a, depth, lost in tree(group)]
         if headless:
             out.append('background')
         for run in headless:
@@ -971,7 +974,7 @@ def screen(now=None, state=None, projects=None):
         out += ['', 'Paused, not counted']
         for sid, group in by_chat(held):
             out.append(chat_name(sid, group))
-            out += [row_line(a, depth, lost and (sid, a['parent']) not in ids, now) for a, depth, lost in tree(group)]
+            out += [row_line(a, depth, lost and (sid, a['parent']) not in ids, now, past) for a, depth, lost in tree(group)]
     out += [line for _, line in sorted(cuts + cheaper)[:3]]
     day = []
     try:
@@ -1036,7 +1039,7 @@ def minutes(seconds):
     return f'{int(max(0, seconds) // 60)}m'
 
 
-def row_line(a, depth, lost, now):
+def row_line(a, depth, lost, now, past):
     info, elapsed = a['info'], max(0, now - a['start'])
     left = f'{"  " * (min(depth, DEPTH) + 1)}{short(a["type"], 15):<16}'
     mark = ' parent?' if lost else ''
@@ -1048,11 +1051,11 @@ def row_line(a, depth, lost, now):
     else:
         state = f'idle {minutes(now - max(a["start"], a["written"]))}'
     line = (f'{left:<{LEFT}} {a["model"]:<6} {tokens_text(a["tokens"]):>5} {minutes(elapsed):>5}  {state:<14} '
-            + estimate(a, info, now, elapsed))
-    return line[:100]
+            + estimate(a, info, now, elapsed, past))
+    return line if len(line) <= 100 else line[:99] + '~'
 
 
-def estimate(a, info, now, elapsed):
+def estimate(a, info, now, elapsed, past):
     """The 'done' column: an orchestrator by its plan steps, a worker by the median of similar past runs, else ?"""
     if a.get('unbound'):
         return 'starting' if now - a['start'] < BLOCKED else '?'
@@ -1066,9 +1069,9 @@ def estimate(a, info, now, elapsed):
         if not done:
             return f'? 0/{total}'
         return f'~{clock(now + elapsed * (total - done) / done)} {done}/{total}'
-    past = history(a['kind'], now)
-    if len(past) >= MIN_SAMPLES:
-        median = statistics.median(past)
+    runs = past().get(a['kind'], [])
+    if len(runs) >= MIN_SAMPLES:
+        median = statistics.median(runs)
         if elapsed < median:
             return f'~{clock(a["start"] + median)}'
     return '?'

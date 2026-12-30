@@ -8974,6 +8974,63 @@ class AgentView(unittest.TestCase):
         self.assertEqual(len(self.rows(out)), 1)
         self.assertNotIn('Limit death', out)
 
+    def test_a8_width_and_reads(self):
+        self.headless({'pid': 48213, 'start': self.now - 240})
+        for n, minutes in ((3, 10), (3, 20)):
+            self.past('engineering-worker', minutes, n)
+        self.past('data-worker', 30, 3)
+        long = 'Very long title ' * 13
+        kinds = ('engineering-worker', 'data-worker', 'Explore')
+        for i in range(20):
+            sid, parent = f's{i // 5}aaaaaa', 'main' if i % 5 == 0 else f'a{i - 1}' if i % 5 < 3 else f'a{i - i % 5}'
+            self.add(sid, f'a{i}', parent=parent, kind='orchestrator' if i % 5 == 0 else kinds[i % 3], age=300,
+                     desc=f'J{i:02} {long}', steps=[('Read', {'file_path': 'x'}, 'ok')])
+        self.transcript('s0aaaaaa', 'done1', [('SubagentHandback', {'message': 'Push it?'}, 'ok')], kind='orchestrator',
+                        desc='Ended ' + long, finished=True)
+        def files():
+            return {os.path.join(d, f): os.stat(os.path.join(d, f)).st_mtime_ns for root in (self.state, self.cfg)
+                    for d, _, names in os.walk(root) for f in names}
+        def new_rows(out):
+            lines = out.splitlines()
+            return [lines[0]] + [l for l in lines[1:] if l.startswith('  ')]
+        before, real = files(), agentview.past_runs
+        with unittest.mock.patch.object(agentview, 'past_runs', side_effect=real) as reader, \
+                unittest.mock.patch.object(subprocess, 'Popen') as ran:
+            out = self.view()
+        self.assertEqual(reader.call_count, 1)
+        ran.assert_not_called()
+        self.assertEqual(files(), before)
+        rows = new_rows(out)
+        self.assertEqual(len(rows), 1 + 21 + 1, out)   # the first line, 20 agents and the background run, one ended
+        self.assertEqual([l for l in rows if len(l) > 100], [])
+        self.assertTrue(all('~' in l for l in rows if 'J' in l or 'Ended ' in l), out)
+        self.assertIn(' ' * 6 + 'worker', out)   # the third level
+        # finish times by the median of each kind: 15 of 20 min left for one, 25 of 30 for the other
+        self.assertIn('~' + self.clock(600), self.row(out, 'J03 '))
+        self.assertIn('~' + self.clock(1500), self.row(out, 'J01 '))
+        with unittest.mock.patch.object(agentview, 'estimate', lambda *a: 'x' * 60):
+            cut = [l for l in new_rows(self.view()) if 'xxx' in l]
+        self.assertEqual({(len(l), l[-1]) for l in cut}, {(100, '~')})
+
+    def test_a8_the_past_runs_are_the_ones_counted_per_kind(self):
+        def run(name, kind, ago, minutes):
+            self.transcript('old', name, [('Read', {'file_path': 'a'}, 'x')], age=ago + minutes * 60, quiet=ago, kind=kind,
+                            finished=True)
+            meta = os.path.join(self.proj, 'old', 'subagents', f'agent-{name}.meta.json')   # its time orders the runs
+            os.utime(meta, (self.now - ago, self.now - ago))
+        for i in range(6):
+            run(f'w{i}', 'engineering-worker', 100 + i, 10 + i)   # newest first
+        run('d0', 'data-worker', 200, 7)
+        for i in range(9):
+            run(f'x{i}', 'Explore', 300 + i, 1)
+        run('d1', 'data-worker', 400, 9)   # past the newest HISTORY_RUNS * 4 runs
+        run('s0', 'save-worker', 20 * 86400, 5)   # past HISTORY_DAYS
+        agentview.PROJECTS_NOW[0] = self.projects
+        with unittest.mock.patch.object(agentview, 'HISTORY_RUNS', 4):
+            past = agentview.past_runs(self.now)
+        self.assertEqual({k: [round(s / 60) for s in v] for k, v in past.items()},
+                         {'engineering-worker': [10, 11, 12, 13], 'data-worker': [7], 'Explore': [1, 1, 1, 1]})
+
     # R1
     def test_r1_every_running_agent_of_every_chat_with_its_numbers(self):
         self.add('s1aaaaaa', 'a1', age=600, tokens=412000, desc='Fix the lock', model='claude-opus-5',
