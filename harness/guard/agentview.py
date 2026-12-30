@@ -54,7 +54,7 @@ PLAN_CAP = 65_536     # bytes of one plan Overlaps reads; a longer plan is skipp
 ENTRY_CAP = 1024      # characters of one owned entry; a longer one is dropped and Overlaps says cut short
 SHOWN = 5             # paths named on one Overlaps line
 NAME_CAP = 60         # characters of one path on an Overlaps line, so five fit a wide terminal line
-USED_ROWS, USED_UNDER = 10, 3   # Used most: rows in all, and indented rows under one top row
+USED_ROWS, USED_UNDER = 10, 3   # Used most: top rows, and indented rows under one top row
 SERIAL = 32_000_000   # Used most: below this many bytes of transcripts no extra process starts
 # Used most: USD per million tokens (input, 5 minute cache write, 1 hour cache write, cache read, output), read 2026-12-30
 # from https://platform.claude.com/docs/en/about-claude/pricing. The newest of each family comes first.
@@ -1118,14 +1118,15 @@ def used_lines(now, week=False):
             total[one] = [t[0] + cost, t[1] + tokens, max(t[2], wrote), t[3] or going]
 
     ups = {node: line_up(node) for node, t in total.items() if t[1]}
-    shown, under = [], collections.Counter()
-    for node in sorted(ups, key=lambda n: (-round(total[n][0]), len(ups[n]), n)):   # a parent comes before its children
-        top = ups[node][-1]
-        if len(shown) < USED_ROWS and (node == top or (above[node] in shown and under[top] < USED_UNDER)):
-            shown.append(node)
-            under[top] += node != top
-    tops = [n for n in shown if n not in above]
     everything = [sum(total[n][i] for n in ups if n not in above) for i in (0, 1)]
+    order = sorted(ups, key=lambda n: (-round(total[n][0]), len(ups[n]), n))   # a parent comes before its children
+    tops = [n for n in order if n not in above][:USED_ROWS]
+    shown, under = set(tops), collections.Counter()
+    for node in order:
+        top = ups[node][-1]
+        if node != top and above[node] in shown and under[top] < USED_UNDER and 100 * total[node][0] >= everything[0]:
+            shown.add(node)
+            under[top] += 1
     rest = [everything[i] - sum(total[n][i] for n in tops) for i in (0, 1)]
     exact = [100 * w / (everything[0] or 1) for w in [total[n][0] for n in tops] + [max(0, rest[0])]]
     share = [int(x) for x in exact]
@@ -1137,22 +1138,30 @@ def used_lines(now, week=False):
         size = f'{tokens / 1e9:.1f}B' if tokens >= 1e9 else tokens_text(tokens)
         return f'{f"{percent}%" if percent else "<1%":>7}  {size:>6}  {model:<6}  '
 
-    def rows(node):
-        depth, meta = len(ups[node]) - 1, records[node]
+    def label(node):
         if node[1]:
-            kind, what = type_of({'type': meta.get('agentType')}), meta.get('description') or 'no description'
-        else:
-            sid = os.path.basename(node[0])
-            kind, what = 'main chat', name_of(sid, chat_cwd(sid))
+            return type_of({'type': records[node].get('agentType')}), records[node].get('description') or 'no description'
+        sid = os.path.basename(node[0])
+        return 'main chat', name_of(sid, chat_cwd(sid))
+
+    def rows(node, depth=0):
+        """Its row, then the rows of the shown agents under it that are in the same part."""
+        (kind, what), meta = label(node), records[node]
         models = own[node][2] if node in own else {}
         percent = shares[node] if node in shares else min(shares[ups[node][-1]], round(100 * total[node][0] / everything[0]))
         text = f'{"  " * depth}{short(kind, 12):<{max(14 - 2 * depth, len(short(kind, 12)) + 2)}}'
         out = [(numbers(percent, total[node][1], family(max(models, key=models.get) if models else meta.get('model') or '')),
                 text + short(what, 68 - len(text)), span(max(0, now - total[node][2])))]
-        for child in shown:
-            if above.get(child) == node:
-                out += rows(child)
+        for child in order:
+            if child in shown and above.get(child) == node and total[child][3] == total[node][3]:
+                out += rows(child, depth + 1)
         return out
+
+    def ended(top):
+        """The shown agents under a running row that ended, below a line that names the row."""
+        out = [r for n in order if n in shown and n in above and ups[n][-1] == top and not total[n][3] and total[above[n]][3]
+               for r in rows(n, 1)]
+        return out and [(' ' * len(numbers(0, 0)), f'under {short(label(top)[1], 34)}, still running, counted above', ''), *out]
 
     notes = [f'No listed price for {short(m, 40)}, counted as {price(m)[0]}.' for m, _ in unlisted.most_common(3)]
     if lost or damaged or broken:
@@ -1163,10 +1172,11 @@ def used_lines(now, week=False):
     out = [title, 'Estimates from tokens weighted by model price. Share of what this machine used.', *notes]
     for part, going in (('running now', True), ('finished, stopped or idle', False)):
         lines = [r for n in tops if total[n][3] == going for r in rows(n)]
+        lines += [r for n in tops if total[n][3] and not going for r in ended(n)]
         if lines:
             wide = max(len(text) for _, text, _ in lines)
             out += ['', part, '  share  tokens  model   what' + ('' if going else f'{"ago":>{wide + 3}}')]
-            out += [head + (text if going else f'{text:<{wide}}  {ago:>5}') for head, text, ago in lines]
+            out += [head + (text if going else f'{text:<{wide}}  {ago:>5}'.rstrip()) for head, text, ago in lines]
     if rest[1]:
         out += ['', numbers(share[-1], rest[1]) + 'everything not listed']
     return out

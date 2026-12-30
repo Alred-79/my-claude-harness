@@ -90,10 +90,13 @@ finished, stopped or idle
 ```
 
 - `/agentview week` shows the same for the weekly window. Nothing above the section changes.
-- The window starts 5 hours, or 7 days, before the reset time of the cached reading. With no usable reading the section covers the last 5 hours or 7 days, says so and shows `?` for the percent.
+- The window starts 5 hours, or 7 days, before the reset time of the cached reading. A reading with a percent but no reset time keeps the percent, covers the last 5 hours or 7 days and says the reset time is unknown. With no usable reading the section shows `?` and says so.
+- Agents with no saved transcript are named apart from damaged files, as not counted.
+- The skill fallback takes no argument, so `week` works only as a typed command.
 - A row is one agent that the main chat started, together with every agent under it at any depth. A main chat is its own row and counts only its own messages. A handoff chain is separate rows.
-- Its costliest agents stand indented under it. Their numbers are part of its number.
-- At most 10 rows across both parts, indented ones included. The last line holds everything not listed.
+- Its costliest agents stand indented under it, at most 3 and only those with 1% or more. Their numbers are part of its number.
+- An indented agent stands in the part that fits its own state. One that ended under a row that is still running is listed in the second part, under a line that names that row and says it is counted above.
+- At most 10 top level rows across both parts. Indented ones come on top of those. The last line holds everything not listed.
 - Share is of the weighted total on this machine, so the top level rows and the last line add up to 100%. Indented rows are not added again.
 - Tokens are input, cache write, cache read and output together, so they run higher than the `tok` column above.
 - A row is under `running now` while it or an agent under it wrote its transcript in the last 10 minutes and has not finished or been stopped. Else it is in the second part with how long ago it last wrote.

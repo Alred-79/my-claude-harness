@@ -11756,6 +11756,32 @@ class AgentViewUsed(unittest.TestCase):
         self.agent('a1', [self.out('m2', 30, 1)], 'Helper', parent='o1')
         self.assertEqual({v[3] for v in self.rows(self.used()).values()}, {'running now'})
 
+    def test_r8_ended_agents_of_a_running_row_stand_in_the_second_part_under_its_name(self):
+        self.agent('o1', [self.out('m1', 60, 4)], 'Boss', 'orchestrator')
+        self.agent('a1', [self.out('m2', 60, 3)], 'Helper', parent='o1')
+        self.agent('a2', [self.out('m3', 300, 2)], 'Reported', parent='o1', finished=True, quiet=300)
+        self.agent('a3', [self.out('m4', 900, 1)], 'Went quiet', parent='a1', quiet=900)
+        self.agent('b1', [self.out('m5', 1200, 6)], 'Over', 'orchestrator', quiet=1200)
+        self.agent('b2', [self.out('m6', 1200, 4)], 'Over too', parent='b1', quiet=1200)
+        lines = self.used()
+        rows = self.rows(lines)   # which fails on a row listed twice
+        self.assertEqual({k: v[3] for k, v in rows.items()},
+                         {'Boss': 'running now', 'Helper': 'running now', 'Reported': 'finished', 'Went quiet': 'finished',
+                          'Over': 'finished', 'Over too': 'finished'})
+        self.assertEqual((rows['Boss'][:2], rows['Reported'][0], rows['Over'][0]), ((50, '10.0M'), 10, 50))
+        at = next(i for i, l in enumerate(lines) if l.strip() == 'under Boss, still running, counted above')
+        self.assertGreater(at, next(i for i, l in enumerate(lines) if 'Over too' in l))
+        self.assertRegex('\n'.join(lines[at + 1:]), r'^.* 10% .*Reported +5m\n.* 5% .*Went quiet +15m$')
+        self.assertEqual([rows[k][4] for k in ('Reported', 'Went quiet', 'Over too')], [2, 2, 2])
+        self.assertEqual(sum('counted above' in l for l in lines), 1)
+
+    def test_r8_an_ended_agent_keeps_its_own_agents_under_it(self):
+        self.agent('o1', [self.out('m1', 60, 5)], 'Boss', 'orchestrator')
+        self.agent('a1', [self.out('m2', 900, 3)], 'Middle', parent='o1', quiet=900)
+        self.agent('a2', [self.out('m3', 900, 2)], 'Deep', parent='a1', quiet=900)
+        rows = self.rows(self.used())
+        self.assertEqual([(rows[k][3], rows[k][4]) for k in ('Middle', 'Deep')], [('finished', 2), ('finished', 4)])
+
     def test_r8_at_most_ten_rows_and_the_rest_in_the_last_line(self):
         for i in range(15):
             self.agent(f'a{i}', [self.out(f'm{i}', 60, 1 + i)], f'Job {i:02}', quiet=0 if i % 2 else 3600)
@@ -11795,6 +11821,23 @@ class AgentViewUsed(unittest.TestCase):
         rows = self.rows(self.used())
         self.assertIn('Alone', rows)
         self.assertEqual([k for k in rows if k.startswith('Child')], ['Child 11', 'Child 10', 'Child 09'])
+
+    def test_r9_ten_big_orchestrators_still_name_their_agents(self):
+        for i in range(12):
+            self.agent(f'o{i}', [self.out(f'm{i}', 60, 5)], f'Boss {i:02}', 'orchestrator')
+            for k, millions in enumerate((3, 2, 2, 1.8, .5)):
+                self.agent(f'c{i}x{k}', [self.out(f'n{i}x{k}', 60, millions)], f'Child {i:02} {k}', parent=f'o{i}')
+        lines = self.used()   # of 171.6M, so 1% is 1.7M
+        rows = self.rows(lines)
+        self.assertEqual(sum(k.startswith('Boss') for k in rows), 10)
+        self.assertEqual([k[-1] for k in rows if k.startswith('Child')], ['0', '1', '2'] * 10)
+        self.assertEqual(sum(v[0] for v in rows.values() if v[4] == 0), 100, rows)
+
+    def test_r9_an_agent_under_one_percent_is_not_named(self):
+        self.agent('o1', [self.out('m1', 60, 97.2)], 'Boss', 'orchestrator')
+        self.agent('a1', [self.out('m2', 60, 1.9)], 'Enough', parent='o1')
+        self.agent('a2', [self.out('m3', 60, .9)], 'Too little', parent='o1')
+        self.assertEqual({k: v[0] for k, v in self.rows(self.used()).items()}, {'Boss': 100, 'Enough': 2})
 
     def test_r9_a_handoff_chain_is_separate_rows(self):
         self.agent('o1', [self.out('m1', 4000, 1)], 'Rebuild', 'orchestrator', finished=True, quiet=4000)
