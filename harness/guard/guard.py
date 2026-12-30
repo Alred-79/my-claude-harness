@@ -4,14 +4,14 @@
 Interactive sessions: at SOFT, no new subagents or workflows and a one-time wrap-up
 note, and a refusal of the weekly limit queues the main chat's work (queue_refused); at HARD, a main chat stops once and queues the rest for after the reset (your next message cancels that and carries
 on), and the subagents of every chat are held by pause.py until just after the reset (usage_hold).
-Once the limits it was told about have reset, a chat or subagent hears so (reset_note).
+Once the limits it was told about have reset, a chat or subagent hears so (reset_note), or once the user lifts them (carry_note).
 Unattended queue runs (CLAUDE_UNATTENDED=1): wrap up at SOFT, stop at UNATTENDED_STOP.
 Turn off until the 5-hour window resets: the user types /override (override()), and /override off ends it early.
 By hand, for 5 hours: touch <this folder>/state/reserve-off
 burst.py, called from here, stops background work that uses the window too fast.
 handoff.py, called from here on PostToolUse, tells a subagent near the end of its window to hand off.
 """
-import json, os, re, sys, time
+import glob, json, os, re, sys, time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import burst, handoff, usage
@@ -19,6 +19,7 @@ import burst, handoff, usage
 SOFT = {'session': 90, 'week': 97}
 HARD = {'session': 95, 'week': 98}
 UNATTENDED_STOP = {'session': 93, 'week': 98}
+LAST = {'session': 98, 'week': 98}   # while /override is on: one handoff note, and no stop (last_note)
 CQ = os.path.join(usage.HERE, 'cq')
 AGAIN = 'Send another message to carry on.'
 QUEUE_WITH = ', and queue the rest with: '
@@ -127,6 +128,7 @@ def decide(hook, data, unattended):
             return {'continue': False, 'stopReason': reason, 'hookSpecificOutput': {
                 'hookEventName': event, 'permissionDecision': 'deny', 'permissionDecisionReason': reason}}
         if hook.get('tool_name') in ('Agent', 'Task', 'Workflow'):
+            once(data, f'refused-{who}')   # so that it hears of an /override (carry_note)
             return {'hookSpecificOutput': {'hookEventName': event, 'permissionDecision': 'deny',
                     'permissionDecisionReason': wake_wrap(hook, data, unattended, head, queue) or wrap}}
         return None
@@ -193,16 +195,20 @@ def remember(hook, data):
 
 
 def reset_note(hook):
-    """Once every limit this chat or subagent was told about has reset: the word to carry on, given once. Else ''."""
+    """Once every limit this chat or subagent was told about has reset, or the user has lifted them with /override: the word
+    to carry on, given once. Else ''."""
     name = note_name(hook)
-    if not os.path.exists(burst.state_file(name)):
+    noted, on = os.path.exists(burst.state_file(name)), reserve_off()
+    if not noted and not on:
         return ''
-    if hook.get('hook_event_name') == 'UserPromptSubmit':
+    if noted and hook.get('hook_event_name') == 'UserPromptSubmit':
         usage.refresh_in_background()   # a chat that uses no tools would miss an early reset
     data, note = usage.cached(), read_note(name)
     known = isinstance(data, dict) and all(isinstance(data.get(key), dict) and isinstance(data[key].get('pct'), (int, float))
                                            for key in SOFT)
-    if not known or over(data, SOFT) or going(note, data) or burst.unattended():
+    if not noted or not known or over(data, SOFT) or going(note, data):
+        return carry_note(hook, data, note) if on else ''
+    if burst.unattended():
         return ''
     try:
         # Hooks run in parallel, and the one that renames it speaks. (Removals at the same moment can all succeed on macOS.)
@@ -213,7 +219,27 @@ def reset_note(hook):
         return ''
     names = [{'session': '5-hour', 'week': 'weekly'}[key] for key in SOFT if key in note.get('limits', {})]
     which = f"{' and '.join(names) or 'usage'} {'limits have' if len(names) > 1 else 'limit has'} reset"
-    text = f'The {which}, so the earlier usage note no longer applies.'
+    return f'The {which}, so the earlier usage note no longer applies.' + queued_words(hook, note)
+
+
+def carry_note(hook, data, note):
+    """While /override is on: the word to carry on for whoever was told to wait in this window, given once, or ''. A main chat
+    takes back its queued work with it. A queued run keeps no note, so the marks count too."""
+    who = f"{hook.get('session_id', 'x')}-{hook.get('agent_id') or 'main'}"
+    told = os.path.exists(burst.state_file(note_name(hook))) or any(
+        os.path.exists(mark(data, f'{kind}-{who}')) for kind in ('warn', 'halt', 'refused', 'burst'))
+    if not told or not once(data, f'carry-{who}'):   # the mark is the claim, as hooks run in parallel
+        return ''
+    burst.remove(note_name(hook))
+    text = 'The user lifted the usage guards with /override, so the earlier usage note no longer applies.'
+    if hook.get('agent_id') or burst.unattended():
+        return text + ' Carry on with the unfinished work.'
+    text += ' If you set a wake-up for the unfinished work, delete it with CronDelete, so that the work does not run twice.'
+    return ' '.join(filter(None, (text, user_back(hook)))) + queued_words(hook, note)
+
+
+def queued_words(hook, note):
+    """The end of both notes: to carry on, and what the queue did or still holds of this chat's work since `note`."""
     left, ran = [], []
     try:
         cq = load_cq()
@@ -228,12 +254,61 @@ def reset_note(hook):
                and (job.get('told') != job['status'] or job.get('started', 0) >= note.get('at', time.time()))]
     except (Exception, SystemExit) as e:
         print(f'usage guard: {e}', file=sys.stderr)
-    text += (f" {' '.join(ran)} Do not repeat that work. Carry on only with what it does not cover." if ran
-             else ' Carry on with the unfinished work.')
+    text = (f" {' '.join(ran)} Do not repeat that work. Carry on only with what it does not cover." if ran
+            else ' Carry on with the unfinished work.')
     if left:
         text += (f" Still queued from this chat, and left alone: {', '.join(left)}. Do not do that work twice: leave it to the "
                  'queue, or ask the user.')
     return text
+
+
+def last_note(hook):
+    """While /override is on: at LAST a main chat is told once in a window to write a handoff note and carry on, as the limit
+    itself may end it soon. Else ''."""
+    if hook.get('agent_id') or os.environ.get('CLAUDE_UNATTENDED') or not reserve_off():
+        return ''
+    data = usage.cached()
+    full = over(data, LAST)
+    if not full or not once(data, f"last-{hook.get('session_id', 'x')}") or burst.unattended():   # ps last
+        return ''
+    return (f'{full}. The /override of the user is on, so no guard stops you, but the limit itself may. Write a short handoff note '
+            'now (a file with `handoff` in its name: done, next step, file paths; you can write it yourself), then carry on with '
+            'the work. Do not wait and do not queue it.')
+
+
+# --- the chats that /override cannot reach
+
+def open_chats():
+    """{session: (name, status)} of the chats open now, from the file Claude Code keeps for each."""
+    root, found = os.environ.get('CLAUDE_CONFIG_DIR') or os.path.expanduser('~/.claude'), {}
+    for path in glob.glob(os.path.join(root, 'sessions', '*.json')):
+        try:
+            with open(path) as f:
+                chat = json.load(f)
+            os.kill(chat['pid'], 0)   # a chat that crashed leaves its file
+            sid = str(chat['sessionId'])
+            name = chat.get('name') or os.path.basename(str(chat.get('cwd') or '')) or sid[:8]
+            found[sid] = (' '.join(str(name).split())[:40], chat.get('status'))
+        except (OSError, ValueError, KeyError, TypeError, AttributeError, OverflowError):
+            continue
+    return found
+
+
+def with_agents():
+    """The sessions that have subagents running. Their reports wake the chat."""
+    return {safe(agent['sid']) for agent in burst.subagents()}
+
+
+def waiting_chats(but=None):
+    """One sentence that names the open chats that were told to wait and that nothing wakes, or ''. A busy chat hears to carry
+    on at its next tool call. `but` is the session that is being told now."""
+    data, agents = usage.cached() or {}, with_agents()
+    names = [name for sid, (name, status) in open_chats().items()
+             if sid != but and status != 'busy' and safe(sid) not in agents
+             and (going(read_note(note_name({'session_id': sid})), data) or os.path.exists(mark(data, f'refused-{sid}-main')))
+             and not os.path.exists(mark(data, f'carry-{sid}-main'))]
+    return (f'Told to wait before, and cannot be woken, so send a message there to carry on: {", ".join(sorted(names))}.'
+            if names else '')
 
 
 # --- the usage line: for State now in a wrap-up
@@ -318,6 +393,11 @@ def queue_refused(hook, data, reason):
         print(f'usage guard: {e}', file=sys.stderr)
         return reason
     once(data, f"warn-{hook.get('session_id', 'x')}-main")   # the note would tell the chat to queue the same work again
+    return name_job(reason, job)
+
+
+def name_job(reason, job):
+    """`reason` with the job that has the chat's work in place of the queue command."""
     head, _, queue = reason.partition(QUEUE_WITH)
     if not job.get('auto'):
         return (f"{head}. Only the job {job['name']}, which this chat added, is queued, and it starts after the weekly reset. "
@@ -403,15 +483,12 @@ def main():
             print(f'burst guard: {e}', file=sys.stderr)
         if hook.get('hook_event_name') == 'PostToolUse' and hook.get('agent_id'):   # queued runs' workers too
             out = handoff_note(out, hook)
-        if hook.get('hook_event_name') == 'PostToolUse' and not unattended:
-            try:
-                out = add_context(out, 'PostToolUse', reset_note(hook))
-            except Exception as e:
-                print(f'usage guard: {e}', file=sys.stderr)
-            try:
-                out = add_context(out, 'PostToolUse', usage_note(hook))
-            except Exception as e:
-                print(f'usage guard: {e}', file=sys.stderr)
+        if hook.get('hook_event_name') == 'PostToolUse':
+            for part in (reset_note, last_note, usage_note):
+                try:
+                    out = add_context(out, 'PostToolUse', part(hook))
+                except Exception as e:
+                    print(f'usage guard: {e}', file=sys.stderr)
     if out:
         print(json.dumps(out))
 
@@ -443,16 +520,31 @@ def override(hook):
             burst.resume()
     except Exception as e:   # the lift stands, and the next check resumes them
         print(f'usage guard: {e}', file=sys.stderr)
-    # A usage hold on the subagents (pause.py) is released here, and its `usage-hold` mark goes in override_off().
+    waiting = ''
+    try:
+        import pause
+        pause.release(state=usage.STATE, wait=True)   # the usage hold on the subagents; a /pause by the user stays
+        agents = with_agents()
+        woken = [sid for sid in open_chats() if safe(sid) in agents]
+        if woken:   # their agents wake them and they do the work, so the queue must not
+            load_cq().give_back(woken)
+    except (Exception, SystemExit) as e:
+        print(f'usage guard: {e}', file=sys.stderr)
+    try:
+        waiting = waiting_chats(but=hook.get('session_id'))
+    except Exception as e:
+        print(f'usage guard: {e}', file=sys.stderr)
     known = ((data or {}).get('session') or {}).get('resets_at') or 0
     at = time.strftime('%H:%M', time.localtime(end))
     when = f'resets at {at}' if known > now else f'resets, at {at} at the latest'
     return (f'Override on: the 5-hour reserve, the hard stop, the weekly guard and the block on fast usage are lifted for all '
-            f'chats, their agents and queued jobs until the 5-hour window {when}. The agent limits stay. /override off ends it early.')
+            f'chats, their agents and queued jobs until the 5-hour window {when}. The agent limits stay. /override off ends it early.'
+            + (f' {waiting}' if waiting else ''))
 
 
 def override_off():
-    """End the override. Chats that were warned or stopped in this window before can be warned and stopped again."""
+    """End the override. Chats that were warned or stopped in this window before can be warned and stopped again, and their
+    agents held again."""
     was_on = reserve_off()
     burst.remove('reserve-off')
     if reserve_off():
@@ -460,7 +552,7 @@ def override_off():
     if not was_on:
         return 'The override was not on. The usage guards hold as usual.'
     for name in os.listdir(usage.STATE):
-        if re.match(r'mark-\d+-(halt|warn|carry|refused)-', name):
+        if re.match(r'mark-\d+-(?:(?:halt|warn|carry|refused|burst)-|usage-hold$)', name):
             burst.remove(name)
     return 'Override off: the usage guards are back for every chat, agent and queued job.'
 
@@ -470,6 +562,8 @@ def reserve(hook, unattended):
         return None
     data = usage.cached()
     out = decide(hook, data, unattended)
+    if out and reserve_off():   # typed while this looked
+        return None
     try:   # whatever fails from here on, the answer above stands
         if not out or unattended or burst.unattended():
             return out
@@ -484,7 +578,15 @@ def reserve(hook, unattended):
               and usage.percent(data, 'week') >= SOFT['week']):
             said = out['hookSpecificOutput']
             said['permissionDecisionReason'] = queue_refused(hook, data, said['permissionDecisionReason'])
-    except Exception as e:
+        elif (hook.get('hook_event_name') == 'PostToolUse' and not hook.get('agent_id')
+              and usage.percent(data, 'week') >= SOFT['week']):   # in a new window the work may be queued since the last one
+            cq = load_cq()
+            with cq.changing(wait=2):
+                mine = cq.own_jobs(hook.get('session_id'), auto=True, status='waiting')
+            if mine:
+                said = out['hookSpecificOutput']
+                said['additionalContext'] = name_job(said['additionalContext'], mine[0])
+    except (Exception, SystemExit) as e:
         print(f'usage guard: {e}', file=sys.stderr)
     return out
 

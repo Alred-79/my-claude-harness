@@ -4347,6 +4347,304 @@ class Override(Chat):
         self.typed()
         self.assertIsNone(route.decide({'hook_event_name': 'SessionStart', 'session_id': 'new', 'source': 'startup'}))
 
+    # O7, O3 and O5: who was told to wait hears to carry on
+    def fast(self):
+        """Usage went too fast, so burst.py blocks new background work."""
+        burst.write('burst.json', {'until': self.end['session'], 'up': 35, 'who': ''})
+
+    def spawned(self, sid='chat', child='a1', age=60):
+        with open(os.path.join(self.state, f'spawns-{sid}.json'), 'w') as f:
+            json.dump({'spawns': [{'parent': 'main', 'type': 'worker-haiku', 'prompt': 'x', 't': time.time() - age,
+                                   'child': child}], 'counts': {}}, f)
+
+    def chat_open(self, sid='chat', name='My chat', status='idle', pid=None):
+        """A session file as Claude Code keeps one for each open chat."""
+        folder = os.path.join(self.cfg, 'sessions')
+        os.makedirs(folder, exist_ok=True)
+        with open(os.path.join(folder, f'{sid}.json'), 'w') as f:
+            json.dump({'sessionId': sid, 'name': name, 'cwd': '/w/app', 'pid': pid or os.getpid(), 'status': status}, f)
+
+    def agent_call(self, sid='chat', **who):
+        return route.decide(pre('Agent', sid, tool_input={'subagent_type': 'worker-haiku', 'model': 'haiku',
+                                                          'prompt': os.urandom(8).hex()}, **who))
+
+    def unattended(self):
+        return unittest.mock.patch.dict(os.environ, CLAUDE_UNATTENDED='1')
+
+    def test_o7_a_held_subagent_goes_on_and_a_chat_may_start_agents(self):
+        self.used(96)
+        self.spawned()
+        self.told(agent_id='a1')
+        self.assertEqual(self.guard('PreToolUse', agent_id='a1'), {})
+        self.assertIsNotNone(pause.since())
+        self.assertTrue(self.refused(self.agent_call()))
+        self.typed()
+        self.assertIsNone(pause.read())
+        self.assertIsNone(self.agent_call())
+        told = self.told(agent_id='a1')
+        self.assertIn('Carry on', told)
+        self.assertNotIn('CronDelete', told)
+        self.assertEqual(self.told(agent_id='a1'), '')
+        self.typed('/override off')
+        self.guard('PreToolUse', agent_id='a1')
+        self.assertEqual(pause.held()['reason'], 'usage')
+
+    def test_o7_a_usage_hold_moves_the_records_only_by_the_time_it_held(self):
+        self.used(96)
+        pause.hold_for_usage(self.end['session'], now=time.time() - 600)
+        self.spawned(age=1000)
+        self.typed()
+        with open(os.path.join(self.state, 'spawns-chat.json')) as f:
+            self.assertAlmostEqual(json.load(f)['spawns'][0]['t'], time.time() - 400, delta=5)
+
+    def test_o7_no_usage_hold_counts_or_is_set_while_it_is_on(self):
+        self.used(96)
+        pause.hold_for_usage(self.end['session'])
+        open(burst.state_file(self.MARK), 'w').close()   # by hand, so nothing released the hold
+        self.assertIsNone(pause.held())
+        pause.hold({'agent_id': 'a1'}, sleep=lambda s: self.fail('held'))
+        self.assertIsNone(pause.read())
+        pause.hold_for_usage(self.end['session'])
+        self.assertIsNone(pause.read())
+        pause.pause()
+        self.assertEqual(pause.held()['reason'], 'user')
+
+    def test_o7_a_check_that_began_before_it_stops_nobody(self):
+        self.used(96)
+        real = guard.decide
+        def late(*args):
+            out = real(*args)
+            self.typed()
+            return out
+        with unittest.mock.patch.object(guard, 'decide', late):
+            self.assertEqual(self.guard('PreToolUse', sid='late'), {})
+        self.assertEqual(self.jobs(), [])
+
+    def test_o7_a_chat_told_to_wait_hears_once_to_carry_on(self):
+        for session, week in ((91, 10), (10, 97), (96, 10)):
+            name = f'c{session}-{week}'
+            self.used(session, week)
+            self.assertIn('Keep the reserve', self.told(sid=name))
+            self.typed()
+            told = self.told(sid=name)
+            for text in ('/override', 'Carry on', 'CronDelete'):
+                self.assertIn(text, told)
+            self.assertNotIn('has reset', told)
+            self.assertEqual((self.told(sid=name), self.prompt(sid=name)), ('', ''))
+            self.assertEqual(self.told(sid='new' + name), '')
+            self.typed('/override off')
+            self.assertIn('Keep the reserve', self.told(sid=name))   # the guard is back, and it can be lifted again
+            self.typed()
+            self.assertIn('Carry on', self.told(sid=name))
+            self.typed('/override off')
+
+    def test_o7_the_chat_that_types_it_hears_it_at_once(self):
+        self.used(91)
+        self.told(sid='mine')
+        said = self.typed()
+        self.assertIn('Carry on', said)
+        self.assertIn('Override on', said)
+
+    def test_o7_a_real_reset_keeps_its_own_words(self):
+        self.used(91)
+        self.told()
+        self.reset()
+        self.typed()
+        self.assertIn('5-hour limit has reset', self.told())
+
+    def test_o7_an_unattended_run_told_to_wrap_up_carries_on(self):
+        self.used(91)
+        for sid, kind in (('q1', 'PostToolUse'), ('q2', 'PreToolUse')):   # the note, or a refused agent
+            with self.unattended():
+                self.guard(kind, 'Agent', sid=sid)
+            self.assertEqual(self.notes(), [])
+            self.typed()
+            with self.unattended():
+                told = self.told(sid=sid)
+                self.assertIn('Carry on', told)
+                self.assertNotIn('CronDelete', told)
+                self.assertEqual(self.told(sid=sid), '')
+            self.typed('/override off')
+            with self.unattended():
+                self.assertIn('Keep the reserve', self.told(sid=sid))
+
+    def test_o7_a_chat_and_a_subagent_refused_for_fast_use_carry_on(self):
+        self.used(40)
+        self.fast()
+        self.assertTrue(self.refused(self.agent_call('one')))
+        self.assertTrue(self.refused(self.guard('PreToolUse', 'Workflow', sid='two')))
+        self.assertIn('too fast', self.told(sid='one', agent_id='a1'))
+        self.typed()
+        self.assertIsNone(self.agent_call('three'))
+        for who in ({'sid': 'one'}, {'sid': 'two'}, {'sid': 'one', 'agent_id': 'a1'}):
+            self.assertIn('Carry on', self.told(**who), who)
+            self.assertEqual(self.told(**who), '', who)
+        self.typed('/override off')
+        self.assertTrue(self.refused(self.agent_call('one')))
+        self.assertIn('too fast', self.told(sid='one', agent_id='a1'))
+
+    def test_o7_a_queued_job_starts_whatever_usage_says(self):
+        full = 'Current session: 99% used\nCurrent week (all models): 99% used'
+        for name, env in (('full', {'FAKE_USAGE': full}), ('fast', {}), ('unread', {'FAKE_USAGE': 'no idea'})):
+            self.used(40)
+            if name == 'fast':
+                self.fast()
+            self.typed('/override off')
+            self.cq('add', name, '--then', 'x', '--cwd', TMP)
+            self.cq('tick', **env)
+            self.assertEqual(self.status(name), 'waiting', name)
+            self.typed()
+            self.cq('tick', **env)
+            self.assertEqual(self.status(name), 'done', name)
+
+    def test_o7_a_queued_job_still_waits_for_the_login_and_for_a_slot(self):
+        self.used(40)
+        self.typed()
+        self.cq('add', 'job', '--then', 'x', '--cwd', TMP)
+        self.cq('tick', FAKE_USAGE='Total cost: $0', FAKE_LOGGED_OUT='1')
+        self.assertEqual(self.status('job'), 'waiting')
+        for i in range(burst.AT_ONCE):
+            self.spawned(f's{i}', f'a{i}')
+        self.cq('tick')
+        self.assertEqual((self.status('job'), self.calls()), ('waiting', []))
+
+    def test_o7_tries_at_a_real_100_do_not_use_up_a_job(self):
+        self.used(100)
+        self.typed()
+        self.cq('add', 'job', '--then', 'x', '--cwd', TMP)
+        for _ in range(8):
+            self.cq('tick', FAKE_FAIL='1', FAKE_PCT='100')
+        with open(os.path.join(self.q, 'job', 'job.json')) as f:
+            job = json.load(f)
+        self.assertEqual((job['status'], job['attempts'], job.get('limited', 0), len(self.calls())), ('waiting', 0, 0, 8))
+        for _ in range(2):
+            self.cq('tick', FAKE_FAIL='1', FAKE_PCT='40')   # a failure that is not the limit's counts as before
+        self.assertEqual(self.status('job'), 'failed')
+
+    def test_o7_a_chat_that_cannot_be_woken_is_named(self):
+        self.used(91)
+        for sid, name, status in (('told', 'Told\nchat', 'idle'), ('asks', '', 'waiting'), ('busy', 'Busy', 'busy'),
+                                  ('gone', 'Gone', 'idle'), ('agents', 'Agents', 'idle'), ('mine', 'Mine', 'idle')):
+            self.chat_open(sid, name, status, pid=2 ** 30 if sid == 'gone' else None)
+            self.told(sid=sid)
+        self.chat_open('fine', 'Fine')
+        self.spawned('agents')
+        self.used(40)
+        self.chat_open('fast', 'Fast')
+        self.fast()
+        self.agent_call('fast')
+        with open(os.path.join(self.cfg, 'sessions', 'bad.json'), 'w') as f:
+            f.write('[]')
+        self.assertNotIn('Told chat', agentview.screen())
+        said = self.typed()
+        self.assertIn('cannot be woken', said)
+        named = [l for l in agentview.screen().split('\n') if 'cannot be woken' in l]
+        self.assertEqual(len(named), 1)
+        for text in (said, named[0]):
+            for name in ('Told chat', 'app', 'Fast'):
+                self.assertIn(name, text)
+            for name in ('Busy', 'Gone', 'Agents', 'Mine', 'Fine'):
+                self.assertNotIn(name, text)
+        for sid in ('told', 'asks', 'fast'):
+            self.assertIn('Carry on', self.prompt(sid=sid))
+        self.assertNotIn('cannot be woken', agentview.screen())
+        self.assertNotIn('cannot be woken', self.typed())
+
+    def test_o3_a_busy_chat_takes_its_queued_work_back(self):
+        self.used(96)
+        self.stop()
+        self.assertEqual(len(self.jobs(status='waiting')), 1)
+        self.typed()
+        told = self.told()
+        self.assertIn('is cancelled', told)
+        self.assertIn('Carry on', told)
+        self.cq('tick')
+        self.assertEqual((self.jobs(), self.calls()), ([], []))
+
+    def test_o3_work_that_the_queue_ran_is_not_done_again(self):
+        self.used(96)
+        self.stop()
+        self.typed()
+        self.cq('tick')
+        self.used(96)
+        self.assertEqual(len(self.jobs(status='done')), 1)
+        told = self.told()
+        self.assertIn('Do not repeat that work', told)
+        self.assertNotIn('is cancelled', told)
+        self.cq('tick')
+        self.assertEqual(len(self.calls()), 1)
+
+    def test_o3_a_job_of_a_chat_that_its_agents_wake_is_left_to_the_chat(self):
+        self.used(96)
+        for sid in ('chat', 'closed'):   # nothing wakes a closed chat, so its job runs
+            self.stop(sid=sid)
+            self.spawned(sid, 'a-' + sid)
+        self.chat_open()
+        self.typed()
+        self.cq('tick')
+        self.cq('tick')
+        self.used(96)
+        self.assertEqual({j['session']: j['status'] for j in self.jobs()}, {'chat': 'cancelled', 'closed': 'done'})
+        self.assertEqual(len(self.calls()), 1)
+        told = self.prompt('<task-notification>done</task-notification>')
+        self.assertIn('is cancelled', told)
+        self.assertIn('Carry on', told)
+
+    def test_o3_a_job_the_chat_queued_itself_is_left_to_the_queue(self):
+        self.used(91)
+        self.told()
+        self.cq('add', 'rest', '--then', 'x', '--cwd', TMP, CLAUDE_CODE_SESSION_ID='chat')
+        self.typed()
+        self.assertIn('Still queued from this chat, and left alone: rest', self.told())
+
+    def test_o5_one_handoff_note_at_98_that_stops_nothing(self):
+        for session, week in ((98, 10), (10, 98)):
+            sid = f'n{week}'
+            self.used(97, 97)
+            self.typed()
+            self.assertEqual(self.told(sid=sid), '')
+            self.used(session, week)
+            told = self.told(sid=sid)
+            for text in ('98%', '`handoff`', 'carry on'):
+                self.assertIn(text, told)
+            for text in ('Keep the reserve', 'CronCreate', 'cq add'):
+                self.assertNotIn(text, told)
+            self.typed('/override off')
+            self.typed()
+            self.assertEqual(self.told(sid=sid), '')   # once in a window
+            self.assertEqual(self.told(sid='x' + sid, agent_id='a1'), '')
+            with self.unattended():
+                self.assertEqual(self.told(sid='q' + sid), '')
+        self.used(98, end=time.time() + 18_000)
+        self.typed()
+        self.assertIn('98%', self.told(sid=sid))
+
+    def test_o5_a_chat_told_to_wait_gets_both_words_in_one_answer(self):
+        self.used(99)
+        self.told()
+        self.typed()
+        told = self.told()
+        self.assertIn('no longer applies', told)
+        self.assertIn('99%', told)
+
+    def test_o5_the_tools_of_a_main_chat_open_for_that_note_only(self):
+        write = pre('Write', 'chat', tool_input={'file_path': '/w/src/app.py'}, transcript_path=self.path)
+        self.used(91)
+        self.assertIsNone(route.decide(write))
+        self.typed()
+        self.assertTrue(self.refused(route.decide(write)))
+        self.used(98)
+        self.assertIsNone(route.decide(write))
+
+    def test_w6_the_weekly_note_of_a_new_window_names_the_job_that_waits(self):
+        self.used(10, 97)
+        self.guard('PreToolUse', 'Agent')
+        job = self.jobs()[0]['name']
+        self.used(5, 97, end=time.time() + 18_000)
+        told = self.told()
+        self.assertIn(job, told)
+        self.assertNotIn(guard.QUEUE_WITH, told)
+
 
 class UsageLine(unittest.TestCase):
     """The one line of usage that goes into a wrap-up's State now, from the cached reading and the history."""

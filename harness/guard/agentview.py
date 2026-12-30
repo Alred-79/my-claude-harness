@@ -955,6 +955,9 @@ def screen(now=None, state=None, projects=None):
         out.insert(0, f'PAUSED at {pause.hard()}% usage until {clock(flag["until"])}. It lifts by itself then, or type /unpause.')
     elif paused:
         out.insert(0, f'PAUSED by you since {clock(paused)} ({int((now - paused) // 60)} min). Type /unpause to continue.')
+    if burst.lifted(state):   # /override is on
+        import guard
+        out += filter(None, [guard.waiting_chats()])
     if warnings:
         out += ['', 'Warnings'] + warnings
     ids, held_ids = ({(a['sid'], a['id']) for a in g if a['id']} for g in (counted, held))

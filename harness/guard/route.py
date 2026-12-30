@@ -476,6 +476,8 @@ def start_spawn(hook, kind, args):
     with locked_file(os.path.join(STATE, 'spawns.lock')):
         try:
             full = burst.refusal(runs, agent_type(hook.get('agent_type')) == 'orchestrator')
+            if full:
+                burst.refused(hook, guard.once)
         except Exception as e:
             print(f'burst guard: {e}', file=sys.stderr)
             full = None
@@ -673,11 +675,12 @@ def skill_use(tool, args):
 
 
 def reserve_reached():
-    """At the usage guard's soft limit no subagent may start, so main writes the handoff note and queues it itself."""
+    """At the usage guard's soft limit no subagent may start, so main writes the handoff note and queues it itself. While
+    /override is on agents start, so main has its tools only from the mark of the last handoff note (guard.last_note)."""
     try:
         sys.path.insert(0, HERE)
         import guard, usage
-        return bool(guard.over(usage.cached(), guard.SOFT))
+        return bool(guard.over(usage.cached(), guard.LAST if guard.reserve_off() else guard.SOFT))
     except Exception:
         return False
 

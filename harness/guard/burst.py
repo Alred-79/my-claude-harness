@@ -587,6 +587,12 @@ def refusal(runs=None, orchestrator=False):
     return None
 
 
+def refused(hook, once):
+    """After a refusal(): mark who was refused for fast use, so that it hears of an /override (guard.carry_note)."""
+    if tripped():
+        once(usage.cached(), f"refused-{hook.get('session_id', 'x')}-{hook.get('agent_id') or 'main'}")
+
+
 def gate(hook, once):
     """The hook output for one tool call, or None. `once` is guard.once. Agent calls get their refusal() in route.py."""
     event, tool, args = hook.get('hook_event_name'), hook.get('tool_name') or '', hook.get('tool_input') or {}
@@ -612,5 +618,6 @@ def gate(hook, once):
     if event == 'PreToolUse' and (tool == 'Workflow' or (tool == 'Bash' and starts_run(str(args.get('command'))))):
         reason = refusal(orchestrator=str(hook.get('agent_type') or '').strip().lower() == 'orchestrator')
         if reason:
+            refused(hook, once)
             return out(permissionDecision='deny', permissionDecisionReason=reason)
     return None
