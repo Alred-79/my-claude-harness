@@ -69,6 +69,38 @@ class Usage(unittest.TestCase):
             want = datetime.datetime(2026, 12, 15, 5, 0, tzinfo=zoneinfo.ZoneInfo(zone)).timestamp()
             self.assertEqual(usage.reset_epoch(f'resets Dec 15 at 5am ({zone})', now), want, zone)
 
+    LINES = ('Current session: 87% used · 4h 25m of 5h · resets {} (America/New_York)',
+             'Current week (all models): 97% used · day 1 of 7 · resets {} (America/New_York)')
+
+    def test_reset_time_with_and_without_a_year(self):
+        zone = zoneinfo.ZoneInfo('America/New_York')
+        late, early, summer = (datetime.datetime(*d, tzinfo=zone).astimezone().replace(tzinfo=None)   # local, as now() gives it
+                               for d in ((2026, 12, 30, 12), (2027, 1, 2, 12), (2027, 7, 1, 12)))
+        for now, said, want in (
+                (late, 'Jan 5, 2027 at 5am', (2027, 1, 5, 5)), (late, 'Jan 5 at 5am', (2027, 1, 5, 5)),
+                (late, 'Dec 31, 2026 at 4:10am', (2026, 12, 31, 4, 10)), (late, 'Dec 31 at 4:10am', (2026, 12, 31, 4, 10)),
+                (early, 'Dec 31, 2026 at 11:30pm', (2026, 12, 31, 23, 30)), (early, 'Dec 31 at 11:30pm', (2026, 12, 31, 23, 30)),
+                (early, 'Jan 5, 2027 at 5am', (2027, 1, 5, 5)), (early, 'Jan 5 at 5am', (2027, 1, 5, 5)),
+                (summer, 'Jul 6, 2027 at 12pm', (2027, 7, 6, 12)), (summer, 'Jul 6 at 12am', (2027, 7, 6, 0)),
+                (late, 'Jan 5, 2028 at 5am', (2028, 1, 5, 5)), (late, 'Dec 31, 2025 at 5am', (2025, 12, 31, 5))):   # as stated
+            for line in self.LINES:
+                with self.subTest(now=f'{now:%Y-%m-%d}', said=said, line=line[:15]):
+                    got = usage.reset_epoch(line.format(said), now)
+                    self.assertEqual(got, datetime.datetime(*want, tzinfo=zone).timestamp())
+
+    def test_parse_reads_a_reset_with_a_year_in_both_windows(self):
+        want = datetime.datetime(2027, 1, 1, 1, 10, tzinfo=zoneinfo.ZoneInfo('America/New_York')).timestamp()
+        read = usage.parse('\n'.join(line.format('Jan 1, 2027 at 1:10am') for line in self.LINES))
+        self.assertEqual(read, {'session': {'pct': 87.0, 'resets_at': want}, 'week': {'pct': 97.0, 'resets_at': want}})
+
+    def test_a_reset_that_is_no_date_is_unknown_and_keeps_the_percentage(self):
+        now = datetime.datetime(2026, 12, 30, 12)
+        for said in ('Jan 5, 0000 at 5am', 'Jan 5, 99999 at 5am', 'Feb 30, 2027 at 5am', 'Feb 30 at 5am', 'Feb 29, 2027 at 5am',
+                     'Jan 99999999999999999999 at 5am', 'Jan 5, 2027 at 5:99am', 'Foo 5, 2027 at 5am', 'Jan 5, soon at 5am'):
+            for line in self.LINES:
+                self.assertIsNone(usage.reset_epoch(line.format(said), now), said)
+            self.assertEqual(usage.parse(self.LINES[1].format(said)), {'week': {'pct': 97.0, 'resets_at': None}}, said)
+
     def test_expired_window_is_empty(self):
         self.assertEqual(usage.percent(data(99, resets=time.time() - 5), 'session'), 0.0)
 

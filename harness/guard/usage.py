@@ -13,23 +13,28 @@ def claude_bin():
 
 
 def reset_epoch(text, now=None):
-    """'resets Dec 12 at 11pm (America/New_York)' -> epoch seconds. The printed zone wins; else machine-local."""
-    m = re.search(r'resets (\w{3}) (\d+) at (\d+)(?::(\d+))?\s*([ap]m)', text)
+    """'resets Dec 12 at 11pm (America/New_York)' or 'resets Jan 5, 2027 at 5am (America/New_York)' -> epoch seconds, or None
+    if it is no date. The printed zone wins; else machine-local. A printed year wins; else the one that is nearest to now."""
+    m = re.search(r'resets (\w{3}) (\d+)(?:,? (\d{4}))? at (\d+)(?::(\d+))?\s*([ap]m)', text)
     if not m or m.group(1) not in MONTHS:
         return None
     now = now or datetime.datetime.now()
-    hour = int(m.group(3)) % 12 + (12 if m.group(5) == 'pm' else 0)
-    when = datetime.datetime(now.year, MONTHS.index(m.group(1)) + 1, int(m.group(2)), hour, int(m.group(4) or 0))
-    zone = re.match(r'\s*\(([^)]+)\)', text[m.end():])
-    if zone:
+    hour = int(m.group(4)) % 12 + (12 if m.group(6) == 'pm' else 0)
+    printed, zone = re.match(r'\s*\(([^)]+)\)', text[m.end():]), None
+    if printed:
         try:
             import zoneinfo  # Python 3.9+
-            when = when.replace(tzinfo=zoneinfo.ZoneInfo(zone.group(1)))
+            zone = zoneinfo.ZoneInfo(printed.group(1))
         except Exception:
             pass  # unknown zone name: keep machine-local
-    if when.replace(tzinfo=None) < now - datetime.timedelta(days=30):
-        when = when.replace(year=now.year + 1)
-    return when.timestamp()
+    found = []
+    for year in [int(m.group(3))] if m.group(3) else (now.year - 1, now.year, now.year + 1):
+        try:
+            found.append(datetime.datetime(year, MONTHS.index(m.group(1)) + 1, int(m.group(2)), hour, int(m.group(5) or 0),
+                                           tzinfo=zone).timestamp())
+        except (ValueError, OverflowError, OSError):
+            pass  # no such date in that year
+    return min(found, key=lambda when: abs(when - now.timestamp()), default=None)
 
 
 def parse(text):
