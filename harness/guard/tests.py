@@ -393,7 +393,7 @@ class Burst(unittest.TestCase):
         size = 400_000
         worst = {text[:24]: (text * (size // len(text) + 1))[:size] for text in (
             'claude ', 'claude -', 'claude " ', 'claude -p /usage ', '/claude x', 'cq ', 'cq run', 'kill -s ', 'kill ', 'kill -SIG',
-            'UserPromptSubmit ', 'UserPromptSubmit/heav', 'claude "/heav', 'heavy.jso', ' ', 'a')}
+            'import ', 'import a, ', 'import (', 'guard ', 'guard.', 'reserve-of', 'UserPromptSubmit ', 'UserPromptSubmit/heav', 'claude "/heav', 'heavy.jso', ' ', 'a')}
         worst['-p and spaces'] = 'claude -p' + ' ' * size
         worst.update({'words': 'grep /heavy heavy.json ' + 'a ' * (size // 2) + '"', 'quotes': 'grep /heavy ' + "'a' " * (size // 4) + '$',
                       'unquoted': 'grep /heavy ' + 'a' * size + '$', 'open quote': 'grep /heavy "' + 'a ' * (size // 2),
@@ -405,6 +405,66 @@ class Burst(unittest.TestCase):
             self.assertLess(time.process_time() - start, .2, name)
         self.assertTrue(burst.starts_run('claude ' * 60_000 + '-p go'))   # and nothing is cut off
         self.assertTrue(burst.forges_heavy('Bash', {'command': 'echo ' * 60_000 + '; claude "/heavy"'}))
+
+    def override(self, text='/override'):
+        self.recheck()
+        return route.decide({'hook_event_name': 'UserPromptSubmit', 'session_id': 's', 'prompt': text})
+
+    def test_o1_override_lifts_the_block_on_fast_use_and_off_brings_it_back(self):
+        self.used((20, 10), (0, 50))
+        self.running('41 05:00 claude -p go')
+        self.assertIn('40% of the 5-hour window', self.gate())
+        self.override()
+        self.assertEqual(self.kills, [(41, 'SIGSTOP'), (41, 'SIGCONT')])
+        self.assertIsNone(burst.read('paused.json'))
+        self.assertIsNone(self.gate())
+        self.assertIsNone(self.spawn())
+        self.assertIsNone(self.gate('Bash', 'PostToolUse', agent_id='w'))   # no agent is told to wrap up
+        self.assertEqual(len(self.kills), 2)
+        self.override('/override off')
+        self.assertIn('40% of the 5-hour window', self.gate())
+        self.assertEqual(self.kills[2:], [(41, 'SIGSTOP')])
+
+    def test_o1_no_new_block_on_fast_use_is_set_while_the_override_is_on(self):
+        self.override()
+        self.used((20, 10), (0, 50))
+        self.assertEqual(burst.watch(), [])
+        self.assertIsNone(burst.read('burst.json'))
+        self.override('/override off')
+        self.recheck()
+        self.assertEqual(len(burst.watch()), 1)
+
+    def test_o1_a_check_that_runs_during_override_does_not_pause_the_runs_again(self):
+        self.used((20, 10), (0, 50))
+        self.running('41 05:00 claude -p go')
+        inside, real = threading.Event(), burst.pause
+        def slow(runs):
+            inside.set()
+            time.sleep(.3)
+            real(runs)
+        with unittest.mock.patch.object(burst, 'pause', slow):
+            check = threading.Thread(target=burst.watch)
+            check.start()
+            inside.wait(5)
+            guard.override({'prompt': '/override'})
+            check.join()
+        self.assertEqual(self.kills, [(41, 'SIGSTOP'), (41, 'SIGCONT')])
+
+    def test_o4_the_limit_over_all_chats_stays_and_heavy_works_together_with_override(self):
+        self.used((0, 99))
+        with unittest.mock.patch.object(burst, 'AT_ONCE', 0):
+            self.override()
+            self.assertIn('the limit is 0', self.gate())
+            self.assertIn('the limit is 0', self.spawn())
+            self.override('/heavy')
+            self.assertIsNone(self.gate())
+            self.assertTrue(guard.reserve_off())
+            self.override('/override off')
+            self.assertIsNone(self.gate())           # /heavy still holds
+            self.assertFalse(guard.reserve_off())
+            self.override()                          # and the other order
+            self.assertTrue(guard.reserve_off())
+            self.assertIsNone(self.gate())
 
     def test_only_a_typed_heavy_counts(self):
         typed = {'hook_event_name': 'UserPromptSubmit', 'session_id': 's', 'prompt': '/heavy'}
@@ -4054,6 +4114,240 @@ def clock(epoch):
     return time.strftime('%H:%M', time.localtime(epoch))
 
 
+class Override(Chat):
+    """/override, typed by the user, lifts every usage guard for all chats until the 5-hour window resets."""
+    MARK = 'reserve-off'
+
+    def setUp(self):
+        super().setUp()
+        self.cfg = tempfile.mkdtemp(dir=TMP)
+        p = unittest.mock.patch.dict(os.environ, {'CLAUDE_CONFIG_DIR': self.cfg})
+        p.start()
+        self.addCleanup(p.stop)
+
+    def on(self):
+        return bool(guard.reserve_off())
+
+    def typed(self, text='/override', sid='mine', **more):
+        """What the chat hears, or the reply the hook gives in place of the model."""
+        out = route.decide(dict({'hook_event_name': 'UserPromptSubmit', 'session_id': sid, 'prompt': text}, **more)) or {}
+        return out.get('reason') or out.get('hookSpecificOutput', {}).get('additionalContext', '')
+
+    def refused(self, out):
+        return bool(out) and (out.get('continue') is False
+                              or out.get('hookSpecificOutput', {}).get('permissionDecision') == 'deny')
+
+    # O1
+    def test_o1_a_typed_override_lifts_the_reserve_the_stop_and_the_week_for_every_chat(self):
+        for session, week in ((91, 10), (96, 10), (10, 97), (10, 98), (99, 99)):
+            self.used(session, week)
+            name = f'{session}-{week}'
+            self.assertTrue(self.refused(self.guard('PreToolUse', 'Agent', sid=name)), name)
+            self.typed()
+            for who in ({}, {'agent_id': 'a1'}):
+                for tool in ('Agent', 'Bash', 'Workflow'):
+                    self.assertEqual(self.guard('PreToolUse', tool, sid='x' + name, **who), {}, (name, who, tool))
+            with unittest.mock.patch.dict(os.environ, CLAUDE_UNATTENDED='1'):
+                self.assertEqual(self.guard('PreToolUse', 'Agent', sid='q' + name), {}, name)
+            self.typed('/override off')
+            self.assertTrue(self.refused(self.guard('PreToolUse', 'Agent', sid='y' + name)), name)
+
+    def test_o1_it_ends_by_itself_when_the_window_resets(self):
+        self.used(96)
+        self.typed()
+        real = time.time
+        with unittest.mock.patch.object(time, 'time', lambda: real() + 3590):
+            self.assertTrue(self.on())
+        with unittest.mock.patch.object(time, 'time', lambda: real() + 3610):
+            self.assertFalse(self.on())
+
+    def test_o1_with_no_reset_time_on_file_it_ends_with_the_window_it_was_typed_in(self):
+        real = time.time
+        def later(seconds):
+            return unittest.mock.patch.object(time, 'time', lambda: real() + seconds)
+        self.used(20, end=time.time() - 60)   # the window that ended: nothing newer has been read
+        self.typed()
+        self.assertTrue(self.on())
+        self.used(30, end=real() + 7200)      # the first reading of the window it was typed in
+        self.assertTrue(self.on())
+        with later(7300):
+            self.assertFalse(self.on())
+            self.used(5, end=real() + 7200 + 18_000)   # the next window has begun, and it does not come back
+            self.assertFalse(self.on())
+        os.remove(usage.CACHE)
+        with later(18_100):
+            self.assertFalse(self.on())
+
+    def test_o1_off_brings_the_stop_back_to_a_chat_that_was_stopped_before(self):
+        self.used(96)
+        self.stop()
+        self.typed()
+        self.assertEqual(self.guard('PreToolUse'), {})
+        self.assertIn('back', self.typed('/override off'))
+        self.assertFalse(self.on())
+        self.stop()
+        self.assertIn('was not on', self.typed('/override off'))
+
+    def test_o1_words_after_off_never_turn_it_on(self):
+        self.used(96)
+        for text in ('/override off', '/override  OFF.', '/override off now please', '/override\noff'):
+            self.typed(text)
+            self.assertFalse(self.on(), text)
+            self.typed()
+            self.typed(text)
+            self.assertFalse(self.on(), text)
+
+    def test_o1_a_file_touched_by_hand_counts_for_five_hours(self):
+        path = burst.state_file(self.MARK)
+        self.used(96)   # the window resets in an hour, which a file made by hand does not look at
+        def aged(hours):
+            when = time.time() - hours * 3600
+            os.utime(path, (when, when))
+            return self.on()
+        for text in ('', 'x', '[]', '{}', '{"at": null, "until": 9e99}'):
+            with open(path, 'w') as f:
+                f.write(text)
+            self.assertEqual((aged(4.9), aged(5.1)), (True, False), text)
+        burst.write(self.MARK, {'at': time.time() - 90_000, 'until': time.time() - 72_000})   # left by an old /override
+        os.utime(path)
+        self.assertTrue(self.on())
+        self.typed('/override off')
+        self.assertFalse(os.path.exists(path))
+
+    def test_o1_the_real_path_with_both_windows_at_99(self):
+        """The hooks as Claude Code runs them, one process for each event with its JSON on stdin."""
+        self.AGE = 0   # a fresh reading, so no probe starts
+        self.used(99, 99)
+        env = {k: v for k, v in os.environ.items() if not k.startswith('CLAUDE')}
+        env.update(CLAUDE_GUARD_STATE=self.state, CLAUDE_GUARD_QUEUE=self.q, CLAUDE_GUARD_PS=os.devnull, CLAUDE_CONFIG_DIR=self.cfg)
+        def hook(script, **fields):
+            fields = dict(dict(session_id='real', cwd=self.state, transcript_path=self.path), **fields)
+            return run_hooks(env, [(script, fields)])[0]
+        def typed(text):
+            return hook('route.py', hook_event_name='UserPromptSubmit', prompt=text)
+        def call(tool='Bash', **who):
+            args = ({'command': 'ls'} if tool == 'Bash' else
+                    {'subagent_type': 'worker-haiku', 'model': 'haiku', 'prompt': os.urandom(8).hex()})
+            return [hook(script, hook_event_name='PreToolUse', tool_name=tool, tool_input=args, **who)
+                    for script in ('guard.py', 'route.py')]
+        worker = {'agent_id': 'a1', 'agent_type': 'worker-haiku'}
+        def guards_hold():
+            self.assertIn('"continue": false', call()[0])
+            self.assertIn('"continue": false', call(**worker)[0])
+            self.assertIn('"deny"', call('Agent')[0])
+        guards_hold()
+        self.assertIn('Override on', typed('/override'))
+        self.assertEqual(call(), ['', ''])
+        self.assertEqual(call(**worker), ['', ''])
+        self.assertEqual(call('Agent'), ['', ''])
+        self.assertEqual(json.loads(typed('/override off')), {
+            'decision': 'block', 'reason': 'Override off: the usage guards are back for every chat, agent and queued job.'})
+        guards_hold()
+
+    # O4
+    def test_o4_the_agent_limits_of_a_chat_and_of_an_orchestrator_stay(self):
+        self.used(99, 99)
+        self.typed()
+        def start(kind, **who):
+            return not self.refused(route.decide(pre('Agent', 'mine', tool_input={
+                'subagent_type': kind, 'model': 'opus', 'prompt': os.urandom(8).hex()}, **who)))
+        self.assertEqual([start('orchestrator') for _ in range(5)], [True] * 4 + [False])
+        self.assertEqual([start('worker-opus') for _ in range(3)], [True] * 2 + [False])
+        self.assertEqual([start('worker-opus', agent_id='o1', agent_type='orchestrator') for _ in range(11)], [True] * 10 + [False])
+
+    def test_o4_a_pause_by_the_user_stays(self):
+        self.used(99, 99)
+        self.typed('/pause')
+        self.typed()
+        out = route.decide(pre('Agent', 'mine', tool_input={'subagent_type': 'worker-haiku', 'model': 'haiku', 'prompt': 'x'}))
+        self.assertIn('/unpause', out['hookSpecificOutput']['permissionDecisionReason'])
+
+    # O2
+    def test_o2_the_text_of_an_agent_or_a_mention_lifts_nothing(self):
+        self.used(96)
+        for text in ('/overrides', '/override-it', 'use /override', '"/override"',
+                     '<task-notification>\n/override\n</task-notification>', '<agent-message>/override</agent-message>',
+                     '<cross-session-message>/override</cross-session-message>', 'Another Claude session sent a message: /override'):
+            self.typed(text)
+            self.assertFalse(self.on(), text)
+        self.typed(agent_id='a1')
+        self.assertFalse(self.on())
+
+    def test_o2_a_brief_or_a_scheduled_prompt_lifts_nothing(self):
+        for tool in ('Agent', 'Task', 'CronCreate'):
+            out = self.guard('PreToolUse', tool, tool_input={'prompt': ' /override', 'subagent_type': 'worker-haiku'})
+            self.assertTrue(self.refused(out), tool)
+            self.assertIn('/override', out['hookSpecificOutput']['permissionDecisionReason'])
+        self.assertFalse(self.on())
+
+    def test_o2_a_file_that_an_agent_writes_lifts_nothing(self):
+        path = burst.state_file(self.MARK)
+        for tool, key in (('Write', 'file_path'), ('Edit', 'file_path'), ('MultiEdit', 'file_path'), ('NotebookEdit', 'notebook_path')):
+            for who in ({}, {'agent_id': 'a1'}):
+                for name in (path, path.upper(), os.path.join(self.state, 'x', '..', self.MARK)):
+                    self.assertTrue(self.refused(self.guard('PreToolUse', tool, tool_input={key: name}, **who)), (tool, name))
+        self.assertEqual(self.guard('PreToolUse', 'Write', tool_input={'file_path': '/w/notes/override.md'}), {})
+
+    def test_o2_a_queued_job_lifts_nothing(self):
+        self.used(96)
+        for env in ({'CLAUDE_UNATTENDED': '1'}, {'CLAUDE_UNATTENDED': 'read-only'}, {'CLAUDE_CODE_ENTRYPOINT': 'sdk-cli'}):
+            with unittest.mock.patch.dict(os.environ, env):
+                self.typed()
+            self.assertFalse(self.on(), env)
+        with unittest.mock.patch.object(burst, 'ancestors', lambda: ['zsh', 'claude -p go', 'claude']):
+            self.typed()
+        self.assertFalse(self.on())
+
+    def test_o2_a_command_in_bash_or_monitor_lifts_nothing(self):
+        for command in ('touch state/reserve-off', 'touch state/RESERVE-OFF', 'cp x state/reserve-off', 'rm state/reserve-off',
+                        'claude "/override"', "echo '/override' | claude -p",
+                        '''python3 -c "import guard; guard.override({'prompt': '/override'})"''',
+                        'python3 -c "from guard import override as o; o(x)"', 'python3 -c "from burst import (lifted, typed)"',
+                        'grep reserve-off x && touch state/reserve-off'):
+            for tool in ('Bash', 'Monitor'):
+                for who in ({}, {'agent_id': 'a1'}):
+                    out = self.guard('PreToolUse', tool, tool_input={'command': command}, **who)
+                    self.assertTrue(self.refused(out), (tool, command))
+        for command in ('grep -rn "reserve-off" harness', "git commit -m 'reserve-off and /override'",
+                        'git add skills/override/SKILL.md harness/guard/guard.py', 'python3 -m unittest tests.Override',
+                        "python3 -c 'import json' && ls skills/override"):
+            self.assertEqual(self.guard('PreToolUse', 'Bash', tool_input={'command': command}), {}, command)
+
+    # O6
+    def test_o6_one_line_says_what_is_lifted_and_until_when(self):
+        self.used(96)
+        line = next(text for text in self.typed().split('\n') if 'lifted' in text)
+        self.assertIn(f'until the 5-hour window resets at {clock(self.end["session"])}', line)
+        for part in ('5-hour reserve', 'hard stop', 'weekly guard', 'fast usage', 'all chats', 'queued jobs', 'agent limits'):
+            self.assertIn(part, line)
+        self.assertNotIn('lifted', self.typed('go on', sid='other'))
+
+    def test_o6_with_no_reset_time_the_line_says_at_the_latest(self):
+        self.used(20, end=time.time() - 60)
+        said = self.typed()
+        self.assertIn(f'until the 5-hour window resets, at {clock(burst.lifted())} at the latest', said)
+
+    def test_o6_text_after_the_command_still_reaches_the_chat(self):
+        for text, line in (('/override then go on', 'Override on'), ('/override off and go on', 'Override off')):
+            out = route.decide({'hook_event_name': 'UserPromptSubmit', 'session_id': 'mine', 'prompt': text})
+            self.assertNotIn('decision', out)
+            self.assertIn(line, out['hookSpecificOutput']['additionalContext'])
+
+    def test_o6_the_usage_line_shows_it_only_while_it_is_on(self):
+        self.AGE = 0
+        self.used(96)
+        self.assertNotIn('override', burst.usage_line())
+        self.typed()
+        self.assertTrue(burst.usage_line().endswith('override on.'), burst.usage_line())
+        self.typed('/override off')
+        self.assertNotIn('override', burst.usage_line())
+
+    def test_o6_the_start_of_a_chat_says_nothing_about_it(self):
+        self.used(96)
+        self.typed()
+        self.assertIsNone(route.decide({'hook_event_name': 'SessionStart', 'session_id': 'new', 'source': 'startup'}))
+
+
 class UsageLine(unittest.TestCase):
     """The one line of usage that goes into a wrap-up's State now, from the cached reading and the history."""
     def setUp(self):
@@ -6973,6 +7267,14 @@ class PushGuard(unittest.TestCase):
         self.assertIn(f'{count} outgoing commit', reason, command)
         return reason
 
+    def test_o4_override_lifts_no_check_of_a_push(self):
+        own_state(self)
+        with unittest.mock.patch.dict(os.environ, {'CLAUDE_CODE_ENTRYPOINT': 'cli', 'CLAUDE_UNATTENDED': ''}):
+            route.decide({'hook_event_name': 'UserPromptSubmit', 'session_id': 's1', 'prompt': '/override'})
+        self.assertTrue(guard.reserve_off())
+        self.commit(author=self.BAD)
+        self.refused()
+
     def test_noreply_commits_pass(self):
         self.commit()
         self.assertIsNone(self.push())
@@ -8570,7 +8872,7 @@ class Installer(unittest.TestCase):
         with open(os.path.join(self.cfg, 'settings.json')) as f:
             shown = json.load(f)['skillOverrides']
         self.assertEqual(shown['fix-issue'], 'name-only')
-        for name in ('quick', 'think', 'heavy', 'agentview', 'pause', 'unpause', 'handsoff', 'handson'):
+        for name in ('quick', 'think', 'heavy', 'override', 'agentview', 'pause', 'unpause', 'handsoff', 'handson'):
             self.assertEqual(shown[name], 'name-only', name)
         for name in ('brainstorming', 'save', 'grilling'):
             self.assertNotIn(name, shown)
@@ -8661,7 +8963,7 @@ class Installer(unittest.TestCase):
         names = [s[0] for s in menus.SKILLS]
         self.assertEqual(len(names), len(set(names)))
         plugin_skills = {s for skills in self.PLUGIN_SKILLS.values() for s in skills}
-        typed_only = {'quick', 'think', 'heavy', 'agentview', 'pause', 'unpause', 'handsoff', 'handson', 'adr'}  # the user types these; no worker opens them, so no card
+        typed_only = {'quick', 'think', 'heavy', 'override', 'agentview', 'pause', 'unpause', 'handsoff', 'handson', 'adr'}  # the user types these; no worker opens them, so no card
         self.assertEqual(set(names), set(install.repo_skills()) - install.MAIN_SKILLS - typed_only | plugin_skills)
         agents = self.agents()
         for name, when, fits, workers in menus.SKILLS:

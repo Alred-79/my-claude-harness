@@ -1703,6 +1703,9 @@ def decide(hook):
             return {'decision': 'block', 'reason': '/quick holds for one message, so type the request in the same message, '
                                                    'like `/quick what is in README.md?`. Nothing was lifted.'}
         burst.typed(hook)
+        lifted = guard.override(hook)
+        if lifted and re.fullmatch(r'/override\s+off\W*', prompt, re.I):   # nothing else in it: answered here, like /unpause
+            return {'decision': 'block', 'reason': lifted}
         hands('typed', hook)
         # /quick counts for this message only, and never in a queue run: its prompt or the data it reads could carry the words
         quick = not guard.is_report(prompt) and not os.environ.get('CLAUDE_UNATTENDED') and QUICK.search(prompt)
@@ -1715,6 +1718,8 @@ def decide(hook):
         elif not guard.is_report(prompt) and os.path.exists(quick_mark(hook)):  # a worker's report is not a new prompt
             os.remove(quick_mark(hook))
         out = guard.prompted(hook)
+        if lifted:
+            out = guard.add_context(out, 'UserPromptSubmit', f'Tell the user in one line: {lifted}')
         for line in (hands('main_line', hook), rules_changed(hook), running_count(hook)):
             out = guard.add_context(out, 'UserPromptSubmit', line)
         if quick and pid and not re.match(r'/quick(?!\S)', prompt):   # a leading /quick loads the skill, which says this itself

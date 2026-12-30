@@ -6,7 +6,8 @@ note, and a refusal of the weekly limit queues the main chat's work (queue_refus
 on), and the subagents of every chat are held by pause.py until just after the reset (usage_hold).
 Once the limits it was told about have reset, a chat or subagent hears so (reset_note).
 Unattended queue runs (CLAUDE_UNATTENDED=1): wrap up at SOFT, stop at UNATTENDED_STOP.
-Turn off for one 5-hour window: touch <this folder>/state/reserve-off
+Turn off until the 5-hour window resets: the user types /override (override()), and /override off ends it early.
+By hand, for 5 hours: touch <this folder>/state/reserve-off
 burst.py, called from here, stops background work that uses the window too fast.
 handoff.py, called from here on PostToolUse, tells a subagent near the end of its window to hand off.
 """
@@ -416,10 +417,52 @@ def main():
 
 
 def reserve_off():
+    return bool(burst.lifted())
+
+
+def override(hook):
+    """UserPromptSubmit, from route.py: /override from the user lifts the reserve, the stop, the weekly guard and burst.py's
+    block on fast use until the 5-hour window resets, and /override off ends that. The line for the user, or None for any
+    other message."""
+    if not burst.user_typed(hook, 'override'):
+        return None
+    first = hook['prompt'].split()[1:2]
+    if first and re.fullmatch(r'off\W*', first[0], re.I):
+        return override_off()
+    data, now = usage.cached(), time.time()
     try:
-        return time.time() - os.path.getmtime(os.path.join(usage.STATE, 'reserve-off')) < 5 * 3600
+        os.makedirs(usage.STATE, exist_ok=True)
+        burst.write('reserve-off', {'at': now, 'until': burst.window_end(data)})   # first, so no check pauses the runs again
+        end = burst.lifted()
     except OSError:
-        return False
+        end = None
+    if not end:
+        return 'The override could not be set, so every usage guard still holds.'
+    try:
+        with burst.locked(burst.LOCK_WAIT):
+            burst.resume()
+    except Exception as e:   # the lift stands, and the next check resumes them
+        print(f'usage guard: {e}', file=sys.stderr)
+    # A usage hold on the subagents (pause.py) is released here, and its `usage-hold` mark goes in override_off().
+    known = ((data or {}).get('session') or {}).get('resets_at') or 0
+    at = time.strftime('%H:%M', time.localtime(end))
+    when = f'resets at {at}' if known > now else f'resets, at {at} at the latest'
+    return (f'Override on: the 5-hour reserve, the hard stop, the weekly guard and the block on fast usage are lifted for all '
+            f'chats, their agents and queued jobs until the 5-hour window {when}. The agent limits stay. /override off ends it early.')
+
+
+def override_off():
+    """End the override. Chats that were warned or stopped in this window before can be warned and stopped again."""
+    was_on = reserve_off()
+    burst.remove('reserve-off')
+    if reserve_off():
+        return 'The override could not be ended: its file cannot be removed.'
+    if not was_on:
+        return 'The override was not on. The usage guards hold as usual.'
+    for name in os.listdir(usage.STATE):
+        if re.match(r'mark-\d+-(halt|warn|carry|refused)-', name):
+            burst.remove(name)
+    return 'Override off: the usage guards are back for every chat, agent and queued job.'
 
 
 def reserve(hook, unattended):

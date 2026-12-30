@@ -7,6 +7,7 @@
 2. With AT_ONCE subagents and headless runs going, across all chats, the next one is refused until the user agrees.
 3. A subagent or headless run going for longer than LONG is reported once. It is not stopped.
 4. /heavy, typed by the user, lifts 1 and 2 until the window resets and resumes what was paused. guard.py's reserve stays.
+   /override, typed by the user, lifts 1 and guard.py's reserve for that long, but not 2 (lifted(), guard.override).
 
 guard.py calls gate() on tool calls. route.py applies 1 and 2 to Agent calls (it records them, so it alone can count
 them) and passes the user's prompts to typed(). `cq tick` calls watch(), since a headless run started without the user's
@@ -95,8 +96,41 @@ def in_force(name):
     return mark if mark and time.time() < mark.get('until', 0) else None
 
 
+def number(value):
+    return isinstance(value, (int, float)) and not isinstance(value, bool)
+
+
+def lifted(state=None):
+    """When the user's /override ends, or None if it is not on. guard.override writes {'at', 'until'} to reserve-off. A
+    newer reading of the 5-hour reset ends it with the window it was typed in. A file made or touched by hand (touch
+    state/reserve-off in a terminal) counts for 5 hours from then."""
+    path = os.path.join(state or usage.STATE, 'reserve-off')
+    try:
+        touched = os.path.getmtime(path)
+    except OSError:
+        return None
+    try:
+        with open(path) as f:
+            told = json.load(f)
+        at, until = told['at'], told['until']
+        by_hand = not (number(at) and number(until)) or touched > at + 5
+    except (OSError, ValueError, KeyError, TypeError):
+        by_hand = True
+    if by_hand:
+        until = touched + WINDOW
+    else:
+        data = usage.cached()
+        session = data.get('session') if isinstance(data, dict) else None
+        end = session.get('resets_at') if isinstance(session, dict) else None
+        if number(end) and end > at:
+            if end > at + WINDOW + 900:
+                return None   # a later window has begun
+            until = min(until, end)
+    return until if time.time() < until else None
+
+
 def tripped():
-    return None if in_force('heavy.json') else in_force('burst.json')
+    return None if in_force('heavy.json') or lifted() else in_force('burst.json')
 
 
 # --- what is running
@@ -266,6 +300,8 @@ def usage_line(data=None):
         parts.append(text)
     if week:
         parts.append(f'week {week[0]:.0f}%')
+    if parts and lifted():
+        parts.append('override on')
     return f'Usage: {"; ".join(parts)}.' if parts else ''
 
 
@@ -356,7 +392,7 @@ def watch(probe=False, wait=0, if_due=False):
         runs, notices = headless(), []
         data = usage.cached()
         up = rise(data)
-        if not in_force('heavy.json') and not in_force('burst.json') and up >= BURST:
+        if not in_force('heavy.json') and not lifted() and not in_force('burst.json') and up >= BURST:
             who, fable = recent_spend()
             if up >= (BURST_FABLE if fable else BURST):
                 write('burst.json', {'until': window_end(data), 'up': up, 'who': who})
@@ -399,9 +435,16 @@ def unsent():
     return [text for text in notices if tripped() or 'Type /heavy' not in text]   # not about a block that is over
 
 
+def user_typed(hook, name):
+    """UserPromptSubmit: whether the user typed /<name>. A headless run's prompt was written by a program, and a
+    subagent's by an agent, so neither counts."""
+    return bool(re.match(rf'/{name}(\s|$)', str(hook.get('prompt') or '').lstrip())
+                and not hook.get('agent_id') and not unattended())   # ps last
+
+
 def typed(hook):
-    """UserPromptSubmit: /heavy from the user. A headless run's prompt was written by a program, so it does not count."""
-    if not re.match(r'/heavy(\s|$)', str(hook.get('prompt') or '').lstrip()) or unattended():
+    """UserPromptSubmit: /heavy from the user. guard.override answers /override."""
+    if not user_typed(hook, 'heavy'):
         return
     with locked(LOCK_WAIT):   # a check running now could pause the runs again; if it hangs, the user still wins
         write('heavy.json', {'until': window_end(usage.cached())})
@@ -428,7 +471,14 @@ def types_command(command, name):
 
 
 def types_heavy(command):
-    return types_command(command, 'heavy')
+    return types_command(command, 'heavy|override')
+
+
+def calls_switch(command):
+    """Whether a shell command names the /override file in any letter case, or the functions that set the switches."""
+    return bool(re.search(r'reserve-off', command, re.I) or re.search(r'\b(?:guard|burst)\s*\.\s*(?:override|typed)\b', command)
+                or any(name.split()[:1] in (['override'], ['typed'])
+                       for m in re.finditer(r'\bimport\b[\s(]*([\w\s,]*)', command) for name in m.group(1).split(',')))
 
 
 # Text that only mentions these things is let through as a search (searches() below) or in two forms, matched as a whole and
@@ -492,30 +542,31 @@ def searches(command):
 
 
 def forges_heavy(tool, args):
-    """Whether a tool call would lift the limits in the user's place: type /heavy, touch the marks or resume a paused run.
+    """Whether a tool call would lift the limits in the user's place: type /heavy or /override, touch the marks or resume a
+    paused run.
 
     It stops the shortcuts, not a program written to get around it: anything that runs as the user can write these files.
     """
     if tool in ('Bash', 'Monitor'):
         try:
             command = str(args.get('command'))
-            names = (types_heavy(command) or re.search(r'\b(heavy|burst|paused)\.json\b', command)
+            names = (types_heavy(command) or calls_switch(command) or re.search(r'\b(heavy|burst|paused)\.json\b', command)
                      or re.search(r'\bkill\s+(-s\s*)?-?(SIG)?(CONT|18|19)\b', command))
             return bool(names) and not PLAIN.fullmatch(command) and not searches(command)
         except Exception:   # guard.py lets a call through when gate() fails, so a check that fails refuses here
             return True
-    if tool in ('Write', 'Edit', 'NotebookEdit'):
+    if tool in ('Write', 'Edit', 'MultiEdit', 'NotebookEdit'):
         path = os.path.realpath(os.path.expanduser(str(args.get('file_path') or args.get('notebook_path'))))
-        return path.startswith(os.path.realpath(usage.STATE) + os.sep)
-    return any(isinstance(v, str) and v.lstrip().startswith('/heavy') for k, v in args.items() if k == 'prompt')
+        return path.casefold().startswith((os.path.realpath(usage.STATE) + os.sep).casefold())   # as macOS opens it
+    return any(isinstance(v, str) and v.lstrip().startswith(('/heavy', '/override')) for k, v in args.items() if k == 'prompt')
 
 
 def refusal(runs=None, orchestrator=False):
     """Why new background work may not start now, or None. `runs` is headless(), if the caller has it. At AT_ONCE an
-    `orchestrator` is told to wait for a slot, since it cannot ask the user."""
+    `orchestrator` is told to wait for a slot, since it cannot ask the user. /override lifts only the first part."""
     if in_force('heavy.json'):
         return None
-    burst = in_force('burst.json')
+    burst = tripped()
     if burst:
         return (f'{burst["up"]:.0f}% of the 5-hour window went in 30 minutes'
                 f'{" (by folder: " + burst["who"] + ")" if burst.get("who") else ""}, so new background work is blocked '
@@ -544,10 +595,10 @@ def gate(hook, once):
         return {'hookSpecificOutput': dict(hookEventName=event, **fields)}
 
     if event == 'PreToolUse' and forges_heavy(tool, args):
-        more = (" If the command only mentions /heavy, run the grep or the git commit -m '...' on its own, or write the text "
+        more = (" If the command only mentions /heavy or /override, run the grep or the git commit -m '...' on its own, or write the text "
                 'with the Write or Edit tool.' if tool in ('Bash', 'Monitor') else '')
         return out(permissionDecision='deny', permissionDecisionReason='Only the user can lift the usage limits, by '
-                   'typing /heavy themselves. Ask them.' + more)
+                   'typing /heavy or /override themselves. Ask them.' + more)
     if due():
         watch(if_due=True)
     if event == 'PostToolUse':
