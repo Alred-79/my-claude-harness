@@ -989,6 +989,42 @@ class Route(unittest.TestCase):
         for i, kind in enumerate(('Web-Researcher', ' research-worker ')):  # any case or spacing
             self.assertIn('with `model: "sonnet"`', self.agent(f'webc{i}', subagent_type=kind, model='opus'))
 
+    def test_browser_worker_is_refused_on_a_bigger_model(self):
+        for i, model in enumerate(('opus', 'claude-opus-5-5', 'fable')):
+            for kind in ('browser-worker', ' Browser-Worker '):
+                self.assertIn('with `model: "sonnet"`', self.agent(f'bw{i}', subagent_type=kind, model=model) or '', model)
+        for model in ('sonnet', 'haiku'):
+            self.assertIsNone(self.agent(f'bw-{model}', subagent_type='browser-worker', model=model), model)
+
+    def test_b3_refusal_gives_the_call(self):
+        gp = 'general-purpose'
+        cases = (('no label', {'description': 'find the "Mai" invoice für Zoë', 'model': 'sonnet'}, 'Apps: find the "Mai" invoice für Zoë'),
+                 ('Opus', {'description': 'Apps: find it', 'model': 'opus'}, 'Apps: find it'),
+                 ('no model', {'description': 'Apps: find it'}, 'Apps: find it'),
+                 ('both wrong', {'description': 'find it', 'model': 'opus'}, 'Apps: find it'),
+                 ('has the label', {'description': 'aPPs: find it', 'model': 'haiku'}, 'aPPs: find it'),
+                 ('no description', {'model': 'sonnet'}, 'Apps: <what the job does>'),
+                 ('blank description', {'description': '  '}, 'Apps: <what the job does>'))
+        for i, (name, args, description) in enumerate(cases):
+            reason = self.agent(f'b3-{i}', subagent_type=gp, **args) or ''
+            call = re.search(r'`subagent_type: "general-purpose"`, `model: "sonnet"`, `description: (".*")`', reason)
+            self.assertTrue(call, (name, reason))
+            self.assertEqual(json.loads(call.group(1)), description, name)
+            self.assertIn('ü' if 'ü' in description else '', call.group(1))   # readable, not escaped
+            self.assertIsNone(self.agent(f'b3-{i}', subagent_type=gp, model='sonnet', description=json.loads(call.group(1))), name)
+            if not args.get('description', '').lower().startswith('apps:'):
+                self.assertLess(reason.index('`worker-sonnet`'), call.start(), name)   # work that needs no app comes first
+
+    def test_b4_chrome_goes_to_general_purpose(self):
+        def reason(tool):
+            return route.decide(pre(tool, 'b4'))['hookSpecificOutput']['permissionDecisionReason']
+        chrome = reason('mcp__claude-in-chrome__navigate')
+        for part in ('`general-purpose`', 'Apps:', '`model: "sonnet"`'):
+            self.assertIn(part, chrome)
+        self.assertNotIn('browser-worker', chrome)
+        self.assertNotIn('picked by the task', chrome)
+        self.assertIn('`browser-worker`', reason('mcp__plugin_playwright_playwright__browser_navigate'))
+
     def harness_agents(self):
         """Every agent the harness ships: agents/ plus the one kept in a skill folder."""
         names = {f[:-3] for f in os.listdir(os.path.join(ROOT, 'agents')) if f.endswith('.md')}
@@ -1006,7 +1042,7 @@ class Route(unittest.TestCase):
                 reason = self.agent(f'm-{kind}-{i}', subagent_type=kind, **args)
                 self.assertIsNotNone(reason, (kind, model))
                 self.assertIn('with `model: "sonnet"`' if web else self.PICK, reason, (kind, model))
-            for model in ('sonnet', 'haiku') + (() if web else ('opus',)):
+            for model in ('sonnet', 'haiku') + (() if web or kind == 'browser-worker' else ('opus',)):
                 self.assertIsNone(self.agent(f'm-{kind}-{model}', subagent_type=kind, model=model), (kind, model))
         for i, kind in enumerate(('Worker-Sonnet', ' review-worker ', 'ORCHESTRATOR', 'explore')):  # any case or spacing
             self.assertIn(self.PICK, self.agent(f'mc{i}', subagent_type=kind), kind)
@@ -1085,7 +1121,7 @@ class Route(unittest.TestCase):
                 out['hookSpecificOutput']['permissionDecisionReason']
         for tool, worker in (('Bash', 'worker-haiku'), ('Read', 'Explore'), ('Edit', 'engineering-worker'),
                              ('Write', 'writing-worker'), ('WebSearch', 'web-researcher'),
-                             ('mcp__claude-in-chrome__navigate', 'browser-worker'), ('Grep', 'Explore')):
+                             ('mcp__claude-in-chrome__navigate', 'general-purpose'), ('Grep', 'Explore')):
             self.assertIn(worker, refused(tool) or '', tool)
         self.assertIn('Every task except a save and a single read-only lookup goes to one `orchestrator`', refused('Bash'))
         for tool in ('SendMessage', 'TaskStop', 'ToolSearch', 'AskUserQuestion', 'Skill', 'ExitPlanMode', 'EnterPlanMode'):

@@ -6,7 +6,7 @@
    a description that starts `Apps:` and `model: "sonnet"` it starts. Vercel has its own worker, `vercel-worker`.
 2. Web search/fetch from an Opus or Fable main thread is refused in favour of `web-researcher` (Sonnet).
 3. The two web agents always run on Sonnet: a call that passes another model than `sonnet` or `haiku`, or none, is
-   sent back to pass `model: "sonnet"`.
+   sent back to pass `model: "sonnet"`. So is a `browser-worker` call that passes another model than those two.
    Rules 1 and 3 never change a call (`updatedInput`). Auto mode reviews a call before this hook's change, so it gives no
    verdict on a changed one and the agent does not start.
 4. Agent calls are capped: subagents running at once per parent (RUNNING), spawns per orchestrator task
@@ -80,6 +80,7 @@ SEND_TO = {
     'NotebookEdit': '`data-worker`',
     'WebSearch': '`web-researcher`', 'WebFetch': '`web-researcher`',
 }
+CHROME = 'mcp__claude-in-chrome__'  # the user's own Chrome, which only general-purpose reaches
 VERCEL = ('mcp__claude_ai_Vercel__', 'mcp__vercel__')  # tool prefixes that belong to vercel-worker
 # Rule 12: every agent the harness ships, lowercased (a test keeps this equal to agents/ plus the one below).
 HARNESS_AGENTS = frozenset({
@@ -455,14 +456,20 @@ def send_back(kind, args):
     model = model.strip().lower() if isinstance(model, str) else ''
     kind = agent_type(kind) or 'general-purpose'
     if kind == 'general-purpose':
-        if not str(args.get('description') or '').strip().lower().startswith(APPS):
+        said = str(args.get('description') or '')
+        labelled = said.strip().lower().startswith(APPS)
+        said = said if labelled else f'Apps: {said.strip() or "<what the job does>"}'
+        call = ('`subagent_type: "general-purpose"`, `model: "sonnet"`, '
+                f'`description: {json.dumps(said, ensure_ascii=False)}`')
+        if not labelled:
             return ('Not started: `general-purpose` is only for the user\'s connected apps. Send this again with the '
                     '`subagent_type` that fits it best, `worker-sonnet` if none does, and a `model` picked by the task. '
                     'For Vercel use `vercel-worker`. '
-                    'If it needs another connected app, start the description with "Apps:" and pass `model: "sonnet"`.')
+                    f'If it needs another connected app or the user\'s Chrome, send the same prompt with {call}.')
         if 'sonnet' not in model:
-            return 'Not started: connected-app jobs run on Sonnet. Send the same call again with `model: "sonnet"`.'
-    if kind in WEB_AGENTS and not re.search(r'sonnet|haiku', model):   # rule 3, and rule 12 for a missing model
+            return f'Not started: connected-app jobs run on Sonnet. Send the same prompt again with {call}.'
+    # rule 3, and rule 12 for a missing model (a browser-worker without one gets MODEL_PICK below)
+    if (kind in WEB_AGENTS or (kind == 'browser-worker' and model)) and not re.search(r'sonnet|haiku', model):
         return f'Not started: `{kind}` runs on Sonnet. Send the same call again with `model: "sonnet"`.'
     if kind in HARNESS_AGENTS and not model:   # rule 12
         return MODEL_PICK.format(kind=kind)
@@ -648,14 +655,19 @@ def main_tool_limit(tool, args):
     if (tool in MAIN_TOOLS or skill_use(tool, args) or os.environ.get('CLAUDE_MAIN_TOOLS') == 'all'
             or os.environ.get('CLAUDE_UNATTENDED') or reserve_reached()):
         return None
+    pick = 'a `model` picked by the task and '
     if tool.startswith(VERCEL):
         to = '`vercel-worker` (the only agent with the Vercel tools)'
+    elif tool.startswith(CHROME):
+        to = ('`general-purpose` with a description that starts "Apps:" and the parameter `model: "sonnet"` (the only agent '
+              'with the user\'s signed in Chrome)')
+        pick = ''
     elif tool.startswith('mcp__'):
         to = ('`browser-worker` for browser tools, otherwise `general-purpose` with a description that starts "Apps:" '
               'and the parameter `model: "sonnet"` (the only agent with the connected apps)')
     else:
         to = SEND_TO.get(tool, 'a worker whose tools include it')
-    return (f'The main chat discusses and commissions; it does not use {tool} itself. Send this to {to}, with a `model` picked by the task and a brief '
+    return (f'The main chat discusses and commissions; it does not use {tool} itself. Send this to {to}, with {pick}a brief '
             'that names the files and skills to use. Every task except a save and a single read-only lookup goes to one '
             '`orchestrator`. '
             '(The user can lift this limit by starting Claude Code with CLAUDE_MAIN_TOOLS=all.)')
