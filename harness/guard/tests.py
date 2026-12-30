@@ -4542,6 +4542,44 @@ class Override(Chat):
                 with self.subTest(command, tool=tool):
                     self.assertEqual(self.guard('PreToolUse', tool, tool_input={'command': command}), {})
 
+    def test_o2_ordinary_commands_that_name_guard_and_override_pass(self):
+        for command in (
+                'git checkout -b feature/typed-guard', 'git merge guard-override', 'git blame src/guard/override.ts',
+                'git restore --staged src/guard/override.ts', 'npx eslint src/guard/override.ts',
+                'npx vitest run src/guard.test.ts -t "override"', 'cargo test guard::override',
+                'grep -rn override src/guard | sort -u', 'docker compose -f docker-compose.override.yml up guard',
+                'gh pr view guard-override', "cd harness/guard && python3 tests.py 2>&1 | grep -iE 'override|FAIL' | head",
+                'pytest -k "guard and override"', 'npm test -- guard override',
+                'python3 -m pytest tests/test_guard.py -k override 2>/dev/null | grep -c passed', 'ruff check guard.py typed.py > /dev/null',
+                'cd harness/guard && python3 tests.py Override 2>&1 | tail -5; python3 tests.py Burst | tail -5',
+                "git commit -F - <<'EOF'\nfix: the guard reads the override\nEOF",
+                "git commit -m \"$(cat <<'EOF'\nfix: the guard reads the override\nEOF\n)\""):
+            for tool in ('Bash', 'Monitor'):
+                with self.subTest(command, tool=tool):
+                    self.assertEqual(self.guard('PreToolUse', tool, tool_input={'command': command}), {})
+
+    def test_o2_python_code_that_names_the_switch_stays_refused(self):
+        code = 'from guard import override as o; o(x)'
+        for command in (
+                f'python3 -Ic "{code}"', f"python3 -W ignore -c'{code}'", f'python3 \\\n  -c "{code}"', f'uv run python -c "{code}"',
+                f'/usr/bin/python3.12 "-c" "{code}"', f'PY=python3; $PY -c "{code}"', f'python3 -m timeit "{code}"',
+                f'echo "{code}" | python3', f'echo "{code}" |& python3 -', f'echo "{code}" |\n env A=1 python3 -u -',
+                f'echo "{code}" | (cd harness/guard && python3)', f'echo "{code}" | $PY', f'python3 <<< "{code}"',
+                f"python3 - <<'E'\n{code}\nE", f"<<'E' python3\n{code}\nE", f"cat <<'E' | python3\n{code}\nE", f'python3 <(echo "{code}")',
+                f'echo "{code}" > x.py', f'echo "{code}" >> x.py', f'echo "{code}" >| x.py', f'echo "{code}" >& x.py',
+                f'echo "{code}" | tee x.py', f"cat > x.py <<'E'\n{code}\nE", f"dd of=x.py <<'E'\n{code}\nE",
+                "python3 - <<'E'\nimport burst as b\nb.typed({})\nE", "(cat guard.py; echo 'override({})') > x.py"):
+            for tool in ('Bash', 'Monitor'):
+                with self.subTest(command, tool=tool):
+                    self.assertTrue(self.refused(self.guard('PreToolUse', tool, tool_input={'command': command})))
+
+    def test_o2_no_command_makes_the_switch_check_run_away(self):
+        for part in ('python3 ', '| ', '|(', '|  ', '$a ', '> ', 'uv  ', 'guard ', ' -', '<<', '\n', ' ', 'a'):
+            command = 'guard override |' + part * (60_000 // len(part)) + '!'
+            start = time.process_time()
+            burst.calls_switch(command)
+            self.assertLess(time.process_time() - start, 1, part)
+
     # O6
     def test_o6_one_line_says_what_is_lifted_and_until_when(self):
         self.used(96)

@@ -484,13 +484,36 @@ _WORK = re.compile(rf'(?:cd (?:{_ARG}) && )?(?:git (?:add|commit)(?: (?:{_ARG}))
                    rf'|python3 (?:-m unittest|(?:[\w.-]+/)*tests\.py)(?: [\w.-]+)*(?: 2>&1)?(?: \| tail(?: -[\w]+)?)?)', re.ASCII)
 
 
+# Where Python code in a command could run or be saved. A variable counts as the interpreter only where a step starts.
+_PYTHON = re.compile(r'\b(?:i?python|pypy)[\d.]*\b|\buv\s+run\b', re.I)
+_VARIABLE = r"""(?:^|[;&|({\n])[ \t]*["']?\$\{?\w+\}?["']?"""
+_IMPORT = r'(?:\b|__)import'
+_CODE = re.compile(rf"""\s["']?-\w*c|{_IMPORT}""", re.I)   # -c, or the code of `-m timeit "import x"`
+_PIPE = r'(?<!\|)\|(?!\|)&?'
+_FILE = re.compile(r'>(?![>|]?[ \t]*(?:&[ \t]*[\d-]+|/dev/null)(?![^\s;&|)]))|\btee\b')
+
+
+def runs_code(command):
+    """Whether a shell command could run Python code that it carries, or save it: an interpreter with -c or one that is
+    piped or redirected into, a redirect to a file, tee, or a here-document with an import. Running a script is not."""
+    import handslevel
+    text = re.sub(r'\|(&?)\s+', r'|\1', command.replace('\\\n', ''))   # `| python3` as `|python3`
+    group = re.search(_PIPE + r'[({]', text)
+    return bool(_FILE.search(text) or '<<' in text and re.search(_IMPORT, text)
+                or '<' in text and (_PYTHON.search(text) or re.search(_VARIABLE, text))
+                or handslevel.follows(text, r'[;&|\n]', _PYTHON, _CODE)
+                or re.search(_VARIABLE + r"""\s+["']?-\w*c""", text)
+                or any(_PYTHON.search(step) or re.match(r'["\']?\$', step) for step in re.findall(_PIPE + r'([^;&|\n]+)', text))
+                or group and _PYTHON.search(text, group.end()))
+
+
 def calls_switch(command):
-    """Whether a shell command names the /override file, or guard or burst together with a function that sets a switch, in
-    any letter case. A name built up in pieces gets past it, an accepted limit."""
+    """Whether a shell command names the /override file, or could run or save code (runs_code) and names guard or burst with
+    a function that sets a switch, in any letter case. A name built up in pieces gets past it, an accepted limit."""
     def has(pattern):
         return re.search(pattern, command, re.I)
     return bool(has('reserve-off') or has(r'\b(?:guard|burst)\b') and has(r'\b(?:override|typed)\b')
-                and not _WORK.fullmatch(command))
+                and runs_code(command) and not _WORK.fullmatch(command))
 
 
 # A search, which forges_heavy, handslevel.forges and pause.forges let through: every step of it only reads and
