@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
-"""/agentview: one small screen of every running agent in every chat, the last day's orchestrator tasks and where running
-ones overlap. A script: it makes no model call, runs no git and changes nothing.
+"""/agentview: one small screen of every running agent in every chat, the ended orchestrators that need you and where
+running ones overlap. A script: it makes no model call, runs no git and changes nothing.
 
 It reads the router's spawn logs (state/spawns-*.json) and the agents' own transcripts (projects/*/<chat>/subagents/),
 prints the usage line, a warning only for what looks wrong (idle, blocked, going in circles, no real work), one row per
-agent with its estimated finish, and at most three suggestions on what to cut or run on a cheaper model. Then Tasks (one
-row per orchestrator of the last 24 hours) and Overlaps (from their plans, docs/STATE.md and file modification times).
+agent with its estimated finish, and at most three suggestions on what to cut or run on a cheaper model. Then the ended
+orchestrators of the last 24 hours that ask you something, and Overlaps (from their plans, docs/STATE.md and file modification times).
 Rules and accepted gaps: docs/specs/agentview.md."""
 import collections, fnmatch, glob, hashlib, json, os, re, shlex, stat, statistics, sys, time
 
@@ -37,7 +37,7 @@ READ_ONLY = {'ls', 'cat', 'grep', 'rg', 'find', 'head', 'tail', 'wc', 'file', 's
 READ_GIT = {'log', 'diff', 'status', 'show', 'ls-files', 'blame'}
 TEST_ARGS_SKIPPED = {'discover', 'test', 'run', '.', './...'}
 WIDTH = 28
-DAY = 86400           # Tasks: orchestrators whose transcript moved this recently
+DAY = 86400           # orchestrators whose transcript moved this recently
 WALK_CAP = 20_000     # entries looked at in one repo's walk
 WALK_WAIT = 0.3       # seconds for the owned twice check, every repo's walk and the owner check together
 BRACE_CAP = 1000      # paths one `{a,b}` token expands to
@@ -335,7 +335,7 @@ def plan_steps(info):
     return None
 
 
-# --- Tasks: one row per orchestrator of the last day
+# --- the orchestrators of the last day: the Ended list and what runs for Overlaps
 
 def notices(path):
     """{agent id: (status, epoch)}: the newest thing the parent transcript was told about each background agent."""
@@ -391,15 +391,39 @@ ASKS_YOU = re.compile(r'(?i)\b(needs?|waits?|waiting)\b.*\byour (yes|call|decisi
 
 
 def verdict(report):
-    """(handed back, needs you) from a final report: needs you when it hands back, or its last lines ask a question or
-    say it needs or waits for the user's yes, call or decision."""
-    handed = bool(re.search(r'^[\s#*>_-]*(HANDED BACK:|HANDOFF\b)', report, re.M))
+    """"asks" when the last lines of a final report ask the user something or wait for their yes, call or decision, else
+    "". Handing back alone asks nothing."""
     lines = [x.strip().rstrip('*_)"\'` ') for x in re.sub(r'```.*?```', '', report, flags=re.S).splitlines() if x.strip()]
-    return handed, handed or any(x.endswith('?') or ASKS_YOU.search(x) for x in lines[-12:])
+    return 'asks' if any(x.endswith('?') or ASKS_YOU.search(x) for x in lines[-12:]) else ''
+
+
+def last_written(path):
+    """When the user last wrote in this chat, 0 when never. A message typed while the chat was busy is a queued command.
+    Notices and other agents' messages are queued too, so only origin kind "human" counts."""
+    newest = 0
+    try:
+        with open(path, 'rb') as f:
+            for line in f:
+                if b'"human"' not in line:   # spares the parse of nearly every line of a long chat
+                    continue
+                try:
+                    entry = json.loads(line)
+                    said = entry
+                    if entry.get('type') == 'attachment' and entry['attachment'].get('type') == 'queued_command':
+                        said = entry['attachment']
+                    elif entry.get('type') != 'user':
+                        continue
+                    if said['origin']['kind'] == 'human':
+                        newest = max(newest, timestamp(entry.get('timestamp')) or 0)
+                except (ValueError, AttributeError, KeyError, TypeError):
+                    continue
+    except OSError:
+        pass
+    return newest
 
 
 def tasks(now, paused):
-    """One dict per orchestrator of the last day, running ones first."""
+    """One dict per orchestrator of the last day, newest first."""
     found, told = [], {}
     for log in glob.glob(os.path.join(PROJECTS_NOW[0], '*', '*', 'subagents', 'agent-*.jsonl')):
         try:
@@ -419,28 +443,42 @@ def tasks(now, paused):
             if parent not in told:
                 told[parent] = notices(parent)
             status, at = told[parent].get(aid, ('', 0))
-            start = info['first'] or mtime
-            end = info['last'] or mtime
+            last = info['last'] or mtime
             handed_back = bool(info['actions']) and info['actions'][-1]['name'] == 'SubagentHandback'
-            needs = False
-            if (status in ('failed', 'killed', 'stopped') and at >= end - 60) or info['broke'] or meta.get('stoppedByUser'):
+            dead = bool((status in ('failed', 'killed', 'stopped') and at >= last - 60) or info['broke']
+                        or meta.get('stoppedByUser'))
+            if dead:
                 state = 'failed'
             elif handed_back or meta.get('finished'):
-                handed, needs = verdict(report_of(info))
-                state = 'handed back' if handed else 'done'
+                state = 'done'
             elif paused or now - last_active(log, aid) < route.RUN_TTL:
-                state, end = 'running', now
+                state = 'running'
             else:
                 state = 'failed'   # it stopped writing over an hour ago without a report
-            found.append({'sid': os.path.basename(folder), 'task': meta.get('description') or aid, 'state': state,
-                          'start': start, 'minutes': int(max(0, end - start) // 60), 'needs': needs, 'info': info,
-                          'mtime': mtime, 'end': end})
+            asks = '' if dead else verdict(report_of(info))   # a report it closed on counts, marked finished or not
+            found.append({'sid': os.path.basename(folder), 'id': aid, 'task': meta.get('description') or aid, 'state': state,
+                          'start': info['first'] or mtime, 'last': last, 'asks': asks, 'info': info, 'chat': folder + '.jsonl'})
         except Exception:
             continue
-    for t in found:   # a hand-back the chat followed with a new orchestrator is in hand
-        if t['state'] == 'handed back' and any(o is not t and o['sid'] == t['sid'] and o['start'] > t['end'] for o in found):
-            t['needs'] = False
-    return sorted(found, key=lambda t: (t['state'] != 'running', -t['mtime']))
+    return sorted(found, key=lambda t: -t['last'])
+
+
+ENDED = 'Ended, needs a next step (not counted above)'
+
+
+def ended_lines(rows, counted):
+    """The ended orchestrators whose report asks the user something, until the user writes in that chat. `counted` holds
+    (session, agent id) of the agents that have a row above."""
+    out, wrote = [], {}
+    for t in rows:
+        if not t['asks'] or (t['sid'], t['id']) in counted:
+            continue
+        if t['chat'] not in wrote:
+            wrote[t['chat']] = last_written(t['chat'])
+        if wrote[t['chat']] <= t['last']:
+            left = f'  {chat_name(t["sid"], [t])}  needs you  '
+            out.append(left + short(t['task'], 100 - len(left)))
+    return ['', ENDED] + out if out else []
 
 
 # --- the plans those tasks wrote
@@ -547,35 +585,6 @@ def specs(path, text):
         if 'off limits' not in line.lower():
             names += [n for n in re.findall(r'\bspecs/([\w.-]+?)\.md\b', line) if n not in names]
     return sorted(names, key=lambda n: n != os.path.basename(path)[:-len('.md')])
-
-
-def progress(found):
-    """The STATE.md progress line of the first spec a task's plans cite that has one, else '-'."""
-    for path, (root, text) in found.items():
-        state = read_text(os.path.join(root, 'docs', 'STATE.md')) or ''
-        for name in specs(path, text):
-            line = re.search(rf'^- specs/{re.escape(name)}\.md: (.+?)(?: \(\d{{4}}-\d\d-\d\d \d\d:\d\d\))?\s*$', state, re.M)
-            if line:
-                return line.group(1)
-    return '-'
-
-
-TASK_ROWS = 10   # the most recent tasks shown, running ones first
-
-
-def task_lines(rows):
-    out = ['', 'Tasks', f'{"chat":<16} {"task":<{WIDTH}} {"state":<11} {"min":>5}  {"":<9}  progress']
-    for t in rows[:TASK_ROWS]:
-        try:
-            line = progress(plans(t['info']))
-        except Exception:
-            line = '-'
-        chat = f'{short(os.path.basename(t["info"]["cwd"]) or "?", 11)}#{t["sid"][:4]}'
-        out.append(f'{chat:<16} {short(t["task"]):<{WIDTH}} {t["state"]:<11} {t["minutes"]:>4}m  '
-                   f'{"needs you" if t["needs"] else "":<9}  {short(line, 48)}')
-    if len(rows) > TASK_ROWS:
-        out.append(f'+{len(rows) - TASK_ROWS} more')
-    return out if rows else []
 
 
 # --- Overlaps: among running orchestrators only
@@ -967,7 +976,7 @@ def screen(now=None, state=None, projects=None):
     day = []
     try:
         day = tasks(now, paused)
-        out += task_lines(day)
+        out += ended_lines(day, ids | held_ids)
     except Exception:
         pass   # a section that cannot be read is left out
     try:

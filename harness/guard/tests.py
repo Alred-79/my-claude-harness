@@ -9357,44 +9357,108 @@ class AgentViewTasks(unittest.TestCase):
         rest = lines[lines.index(title) + 1:]
         return rest[:rest.index('')] if '' in rest else rest
 
-    def task(self, desc):
-        return next(l for l in self.section('Tasks') if desc in l)
+    ENDED = 'Ended, needs a next step (not counted above)'
+
+    def ended(self, out=None):
+        return self.section(self.ENDED, out)
+
+    def listed(self, desc, out=None):
+        return any(desc in row for row in self.ended(out))
+
+    def state_of(self, desc):
+        agentview.PROJECTS_NOW[0] = self.projects
+        return next(t['state'] for t in agentview.tasks(self.now, None) if t['task'] == desc)
 
     def overlaps(self):
         return '\n'.join(self.section('Overlaps'))
 
-    # Tasks
-    def test_a_running_orchestrator_shows_minutes_and_its_specs_progress_line(self):
-        self.put('docs/STATE.md', '## Progress\n- specs/menu.md: R1 built, R2 building (2026-12-25 10:00)\n')
-        self.orch('o1', 'Build menu', plan=self.plan('docs/plans/menu.md', spec='menu'), age=1500)
-        row = self.task('Build menu')
-        for text in ('running', '25m', 'R1 built, R2 building'):
-            self.assertIn(text, row)
-        self.assertNotIn('needs you', row)
+    def says(self, ago, busy=False, sid='s1aaaaaa', kind='human'):
+        """One message in the chat's transcript, as Claude Code writes it: typed while idle, or queued while busy."""
+        path = os.path.join(self.proj, f'{sid}.jsonl')
+        if busy:
+            row = {'type': 'attachment', 'timestamp': self.iso(ago),
+                   'attachment': {'type': 'queued_command', 'prompt': 'go on', 'origin': {'kind': kind}}}
+        else:
+            row = {'type': 'user', 'timestamp': self.iso(ago), 'origin': {'kind': kind},
+                   'message': {'role': 'user', 'content': 'go on'}}
+        with open(path, 'a') as f:
+            f.write(json.dumps(row, separators=(',', ':')) + '\n')
 
-    def test_no_state_file_shows_a_dash(self):
-        self.orch('o1', 'Build menu', plan=self.plan('docs/plans/menu.md', spec='menu'))
-        self.assertTrue(self.task('Build menu').rstrip().endswith(' -'))
+    ASKS = 'Built it. 40 tests pass.\nShould it push?'
+
+    # Ended, needs a next step (A6 of spec-agentview.md)
+    def test_a6_needs_you(self):
+        for desc, report in (('Done job', 'Done and committed.\n**Open:** nothing.'), ('Asks job', self.ASKS),
+                             ('Yes job', 'Built it.\nThe push waits for your yes.'),
+                             ('Back and asks', 'HANDED BACK:\n- a migration. Should it run?'),
+                             ('Back quietly', 'Did part.\nHANDED BACK:\n- a migration'),
+                             ('Handoff quietly', '## HANDOFF\n- goal: x'), ('Failed job', self.ASKS)):
+            self.orch(desc.replace(' ', ''), desc, report=report, finished=True, age=600)
+        self.notify('s1aaaaaa', 'Failedjob', 'failed', ago=30)
+        asking = ('Asks job', 'Yes job', 'Back and asks')
+
+        def check(shown):
+            out = self.view()
+            for desc in ('Done job', 'Back quietly', 'Handoff quietly', 'Failed job'):
+                self.assertFalse(self.listed(desc, out), desc)
+            for desc in asking:
+                self.assertEqual(self.listed(desc, out), shown, f'{desc}\n{out}')
+            return out
+
+        out = check(True)
+        for row in self.ended(out):
+            self.assertIn('needs you', row)
+            self.assertIn('#s1aa', row)
+        self.says(400)                                    # written before they ended: they stay
+        self.says(0, kind='task-notification', busy=True)   # not the user
+        self.says(0, kind='peer')
+        check(True)
+        path = os.path.join(self.proj, 's1aaaaaa.jsonl')
+        with open(path) as f:
+            before = f.read()
+        for busy in (False, True):
+            with open(path, 'w') as f:
+                f.write(before)
+            self.says(0, busy=busy)
+            self.assertNotIn(self.ENDED, check(False).splitlines())
+
+    def test_a6_needs_you_not_counted_nor_hidden_by_a_later_one_and_no_cap(self):
+        for i in range(12):
+            self.orch(f'o{i}', f'Job {i:02}', report=self.ASKS, finished=True, age=3600, quiet=60 * i)
+        self.orch('later', 'Later boss', age=100)
+        self.log('s1aaaaaa', 'later', kind='orchestrator', age=100)
+        self.orch('live', 'Asking but counted', report=self.ASKS)
+        self.log('s1aaaaaa', 'live', kind='orchestrator')
+        self.says(0, sid='s2bbbbbb')   # the user wrote in another chat only
+        out = self.view()
+        self.assertEqual(len(self.ended(out)), 12, out)
+        self.assertNotIn('more', '\n'.join(self.ended(out)))
+        self.assertFalse(self.listed('Asking but counted', out))
+
+    # tasks() still feeds Overlaps
+    def test_a_running_orchestrator_is_a_row_and_not_ended(self):
+        self.orch('o1', 'Build menu', plan=self.plan('docs/plans/menu.md', spec='menu'), age=1500)
+        self.log('s1aaaaaa', 'o1', kind='orchestrator', age=1500)
+        out = self.view()
+        self.assertIn('25m', next(l for l in out.splitlines() if 'Build menu' in l))
+        self.assertNotIn(self.ENDED, out.splitlines())
 
     def test_a_finished_run_is_done(self):
         self.orch('o1', 'Ship it', report='Done and committed.\n**Open:** nothing.', finished=True, age=3600, quiet=1800)
-        row = self.task('Ship it')
-        self.assertIn('done', row)
-        self.assertIn('24m', row)   # the fixture's last message is 24 min after its first
-        self.assertNotIn('needs you', row)
+        self.assertEqual(self.state_of('Ship it'), 'done')
+        self.assertFalse(self.listed('Ship it'))
 
     def test_a_report_ending_on_a_question_needs_you(self):
         self.orch('o1', 'Ship it', report='Done.\n1. Should it push?\n\nPlan: docs/plans/x.md', finished=True)
         self.orch('o2', 'Audit it', report='Could it be cheaper? Yes.\n' + 'line\n' * 20, finished=True)
-        self.assertIn('needs you', self.task('Ship it'))
-        self.assertNotIn('needs you', self.task('Audit it'))
+        self.assertTrue(self.listed('Ship it'))
+        self.assertFalse(self.listed('Audit it'))
 
-    def test_handed_back_and_handoff_reports_are_handed_back_and_need_you(self):
+    def test_handed_back_and_handoff_reports_need_you_only_when_they_ask(self):
         self.orch('o1', 'Half job', report='Did part.\nHANDED BACK:\n- a migration', finished=True)
-        self.orch('o2', 'Long job', report='## HANDOFF\n- goal: x', finished=True)
-        for desc in ('Half job', 'Long job'):
-            self.assertIn('handed back', self.task(desc))
-            self.assertIn('needs you', self.task(desc))
+        self.orch('o2', 'Long job', report='## HANDOFF\n- goal: x\nThis needs your decision.', finished=True)
+        self.assertFalse(self.listed('Half job'))
+        self.assertTrue(self.listed('Long job'))
 
     def notify(self, sid, aid, status, ago=0):
         self.main_chat(sid)
@@ -9403,18 +9467,20 @@ class AgentViewTasks(unittest.TestCase):
                     f'<task-notification>\n<task-id>{aid}</task-id>\n<status>{status}</status>\n</task-notification>'}}) + '\n')
 
     def test_a_run_the_chat_was_told_failed_is_failed(self):
-        self.orch('o1', 'Broke job', finished=True, quiet=60)
+        self.orch('o1', 'Broke job', report=self.ASKS, finished=True, quiet=60)
         self.notify('s1aaaaaa', 'o1', 'failed', ago=30)
-        self.assertIn('failed', self.task('Broke job'))
+        self.assertEqual(self.state_of('Broke job'), 'failed')
+        self.assertFalse(self.listed('Broke job'))
 
     def test_an_unfinished_run_quiet_for_over_an_hour_or_interrupted_is_failed(self):
         self.orch('o1', 'Stale job', age=3 * 3600, quiet=2 * 3600)
-        path = self.orch('o2', 'Cut job')
+        path = self.orch('o2', 'Cut job', report=self.ASKS)
         with open(path, 'a') as f:
             f.write(json.dumps({'type': 'user', 'timestamp': self.iso(0), 'message': {'role': 'user', 'content':
                     [{'type': 'text', 'text': '[Request interrupted by user]'}]}}) + '\n')
-        self.assertIn('failed', self.task('Stale job'))
-        self.assertIn('failed', self.task('Cut job'))
+        for desc in ('Stale job', 'Cut job'):
+            self.assertEqual(self.state_of(desc), 'failed')
+            self.assertFalse(self.listed(desc))
 
     def test_waiting_over_an_hour_on_an_active_child_is_still_running(self):
         self.orch('o1', 'Big job', age=3 * 3600, quiet=2 * 3600)
@@ -9422,13 +9488,13 @@ class AgentViewTasks(unittest.TestCase):
         meta = os.path.join(self.proj, 's1aaaaaa', 'subagents', 'agent-kid.meta.json')
         with open(meta, 'w') as f:
             json.dump({'agentType': 'engineering-worker', 'parentAgentId': 'o1'}, f)
-        self.assertIn('running', self.task('Big job'))
+        self.assertEqual(self.state_of('Big job'), 'running')
 
     def test_only_orchestrators_of_the_last_day_are_tasks(self):
-        self.orch('o1', 'Old job', age=30 * 3600, quiet=25 * 3600, finished=True)
-        self.transcript('s1aaaaaa', 'w1', desc='A worker', finished=True)
+        self.orch('o1', 'Old job', report=self.ASKS, age=30 * 3600, quiet=25 * 3600, finished=True)
+        self.transcript('s1aaaaaa', 'w1', [('SubagentHandback', {'message': self.ASKS}, 'ok')], desc='A worker', finished=True)
         out = self.view()
-        self.assertNotIn('Tasks', out.splitlines())
+        self.assertNotIn(self.ENDED, out.splitlines())   # neither an old orchestrator nor a worker
         self.assertNotIn('Overlaps', out.splitlines())
 
     # Overlaps
@@ -9713,37 +9779,23 @@ class AgentViewTasks(unittest.TestCase):
             text = f.read().replace('"/work/app"', json.dumps(self.root))
         with open(path, 'w') as f:
             f.write(text)
-        self.assertIn('running', self.task('Menu'))
+        self.assertEqual(self.state_of('Menu'), 'running')
         out = self.overlaps()
         self.assertNotIn('owned twice', out)
         self.assertNotIn('same spec', out)
-
-    def test_tasks_show_the_ten_most_recent_then_a_count(self):
-        for i in range(13):
-            self.orch(f'o{i}', f'Job {i:02}', report='Done.', finished=True, quiet=60 * i)
-        rows = self.section('Tasks')
-        self.assertEqual(len(rows), 1 + 10 + 1, rows)   # header, ten rows, the count
-        self.assertIn('+3 more', rows[-1])
-        self.assertTrue(any('Job 00' in r for r in rows))
-        self.assertFalse(any('Job 12' in r for r in rows))
 
     def test_a_report_that_waits_on_your_yes_needs_you(self):
         for i, end in enumerate(('The push waits for your yes.', 'Needs your yes.', 'This waits on your call.',
                                  'It needs your decision on the schema.')):
             self.orch(f'o{i}', f'Job {i}', report=f'Built it. 40 tests pass.\n{end}', finished=True)
-            self.assertIn('needs you', self.task(f'Job {i}'), end)
+            self.assertTrue(self.listed(f'Job {i}'), end)
         self.orch('o9', 'Plain', report='Built it. Your yes on the push came in and it is pushed.', finished=True)
-        self.assertNotIn('needs you', self.task('Plain'))
+        self.assertFalse(self.listed('Plain'))
 
-    def test_a_handoff_followed_by_a_later_orchestrator_in_its_chat_needs_you_no_more(self):
-        self.orch('o1', 'Long job', report='## HANDOFF\n- goal: x', finished=True, age=3600, quiet=1800)
+    def test_a_handoff_followed_by_a_later_orchestrator_in_its_chat_still_needs_you(self):
+        self.orch('o1', 'Long job', report='## HANDOFF\n- goal: x. Go on?', finished=True, age=3600, quiet=1800)
         self.orch('o2', 'Long job, part 2', age=600)
-        self.orch('o3', 'Other job', report='## HANDOFF\n- goal: y', finished=True, age=3600, quiet=1800,
-                  sid='s2bbbbbb')
-        row = self.task('Long job ')
-        self.assertIn('handed back', row)
-        self.assertNotIn('needs you', row)
-        self.assertIn('needs you', self.task('Other job'))   # nothing followed it in its chat
+        self.assertTrue(self.listed('Long job'))
 
     def test_decisions_and_project_changed_since_a_running_task_started(self):
         self.put('docs/decisions/0001-old.md', ago=3600)
@@ -9759,12 +9811,12 @@ class AgentViewTasks(unittest.TestCase):
         bad = self.put('docs/plans/bad.md')
         with open(bad, 'wb') as f:
             f.write(b'\xff\xfe| Owns |\n|---|\n| `{{{` `\x00` `a/' + b'{x,' * 50 + b'` |\n||||\n')
-        self.orch('o1', 'Bad plan', plan=bad)
-        self.orch('o2', 'Gone plan', plan=os.path.join(self.root, 'docs/plans/none.md'))
-        self.orch('o3', 'No repo', cwd=os.path.join(TMP, 'nowhere'))
+        self.orch('o1', 'Bad plan', plan=bad, report=self.ASKS)
+        self.orch('o2', 'Gone plan', plan=os.path.join(self.root, 'docs/plans/none.md'), report=self.ASKS)
+        self.orch('o3', 'No repo', cwd=os.path.join(TMP, 'nowhere'), report=self.ASKS)
         out = self.view()
         for desc in ('Bad plan', 'Gone plan', 'No repo'):
-            self.assertIn(desc, '\n'.join(self.section('Tasks', out)))
+            self.assertTrue(self.listed(desc, out), desc)
         with unittest.mock.patch.dict(os.environ, PATH=''):   # nothing on PATH is needed
             self.assertIn('Bad plan', self.view())
 
