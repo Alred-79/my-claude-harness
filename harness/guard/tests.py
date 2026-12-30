@@ -1002,11 +1002,12 @@ class Route(unittest.TestCase):
         call = pre('Agent', 'q', tool_input={'subagent_type': 'worker-haiku', 'model': 'haiku', 'prompt': 'x'}, prompt_id='p1')
         texts['the refusal'] = route.decide(call)['hookSpecificOutput']['permissionDecisionReason']
         path = os.path.join(ROOT, 'skills', 'quick', 'SKILL.md')
-        if os.path.exists(path):   # an installed copy has no repo beside it
-            sys.path.insert(0, os.path.join(ROOT, 'harness'))
-            import skills_doc
+        if os.path.exists(path):
             with open(path) as f:
                 texts['the skill'] = f.read()
+        if os.path.exists(os.path.join(ROOT, 'harness', 'skills_doc.py')):   # only the repo has it, never an installed copy
+            sys.path.insert(0, os.path.join(ROOT, 'harness'))
+            import skills_doc
             texts['the skill list'] = skills_doc.MAIN_CHAT['quick']
         never = r'(?i)quick mode|quick is (?:on|off)|turn(?:s|ed)? (?:on|off)|\bprompt\b|until'
         for name, text in texts.items():
