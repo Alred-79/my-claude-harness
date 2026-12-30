@@ -15,7 +15,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import burst, guard, usage
 
 QUEUE = os.environ.get('CLAUDE_GUARD_QUEUE') or os.path.join(usage.HERE, 'queue')
-START_BELOW = {'session': 85, 'week': 92}   # start a job only with this much room
+START_BELOW = {'session': 85, 'week': 97}   # start a job only with this much room
 MAX_ATTEMPTS = 2
 MAX_CONTINUES = 4    # times a job may carry on from its own handoff note
 MAX_LIMITED = 4      # times a failed run may be put down to the usage limit before it counts as an attempt

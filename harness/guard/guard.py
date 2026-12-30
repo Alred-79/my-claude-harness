@@ -15,9 +15,9 @@ import json, os, re, sys, time
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import burst, handoff, usage
 
-SOFT = {'session': 90, 'week': 95}
+SOFT = {'session': 90, 'week': 97}
 HARD = {'session': 95, 'week': 98}
-UNATTENDED_STOP = {'session': 93, 'week': 97}
+UNATTENDED_STOP = {'session': 93, 'week': 98}
 CQ = os.path.join(usage.HERE, 'cq')
 AGAIN = 'Send another message to carry on.'
 LINE_EVERY = 600   # seconds between the usage lines that tool calls of one chat may give
@@ -25,11 +25,18 @@ LINE_FOR = 'For State now, if you write a wrap-up: '
 
 
 def over(data, limits):
+    """Every limit that is at its mark, in words, or None. The weekly one says when it resets, as that can be days away."""
+    said = []
     for key, limit in limits.items():
         pct = usage.percent(data, key)
         if pct >= limit:
-            return f"{'5-hour' if key == 'session' else 'weekly'} usage is at {pct:.0f}%"
-    return None
+            text = f"{'5-hour' if key == 'session' else 'weekly'} usage is at {pct:.0f}%"
+            if key == 'week':
+                end = data[key].get('resets_at')
+                text += ' and has room again after the weekly reset' + (
+                    time.strftime(' (%a %Y-%m-%d %H:%M local time)', time.localtime(end)) if end else '')
+            said.append(text)
+    return ' and '.join(said) or None
 
 
 def mark(data, name):
@@ -111,7 +118,8 @@ def decide(hook, data, unattended):
         if stop and not unattended and usage_hold(data) and hook.get('agent_id'):
             stop = None   # held by pause.py from its next call, with its context, rather than stopped
         if stop and (unattended or once(data, f'halt-{who}')):
-            reason = f'{stop}: stopped to keep your reserve. ' + (
+            # `soft` names the week at its mark too, when the 5-hour limit is what stops the chat.
+            reason = f'{soft}: stopped to keep your reserve. ' + (
                 'The queue will retry after the reset.' if unattended else AGAIN)
             # continue=False alone ends the turn but still runs this call, so refuse it too.
             return {'continue': False, 'stopReason': reason, 'hookSpecificOutput': {
@@ -295,10 +303,11 @@ def queue_rest(hook, data):
     except (Exception, SystemExit) as e:
         print(f'usage guard: {e}', file=sys.stderr)
         return f'The unfinished work was not queued. {AGAIN}'
+    reset = 'after the weekly reset' if usage.percent(data, 'week') >= SOFT['week'] else 'after the reset'
     if not job.get('auto'):
-        return (f"Only the job {job['name']}, which this chat added, is queued: it starts after the reset, and anything else left "
+        return (f"Only the job {job['name']}, which this chat added, is queued: it starts {reset}, and anything else left "
                 f'unfinished is not queued. {AGAIN[:-1]} here; the job stays queued.')
-    return (f"The unfinished work is queued as {job['name']} and starts after the reset, as a read-only run. Sending a message "
+    return (f"The unfinished work is queued as {job['name']} and starts {reset}, as a read-only run. Sending a message "
             'here cancels that job and carries on in this chat.')
 
 

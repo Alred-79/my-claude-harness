@@ -100,8 +100,54 @@ class Guard(unittest.TestCase):
             self.assertEqual(guard.decide(pre('Bash', 'u'), d, True)['hookSpecificOutput']['permissionDecision'], 'deny')
 
     def test_weekly_limit_counts(self):
-        out = guard.decide(pre('Workflow', 'w'), data(5, week=96), False)
+        out = guard.decide(pre('Workflow', 'w'), data(5, week=97), False)
         self.assertEqual(out['hookSpecificOutput']['permissionDecision'], 'deny')
+
+    def test_w1_the_week_acts_at_97(self):
+        def said(out):
+            out = out or {}
+            return ('stop' if out.get('continue') is False else out.get('hookSpecificOutput', {}).get('permissionDecision')
+                    or ('note' if out else None))
+        for unattended in (False, True):
+            for agent in ({}, {'agent_id': 'w'}):
+                for week, spawn, note, call in ((96, None, None, None), (96.9, None, None, None), (97, 'deny', 'note', None),
+                                                (98, 'stop', 'note', 'stop')):
+                    name = f'{unattended}-{len(agent)}-{week}'
+                    d = data(5, week=week)
+                    post = dict(hook_event_name='PostToolUse', tool_name='Bash', session_id=name, **agent)
+                    self.assertEqual(said(guard.decide(pre('Agent', f'{name}-a', **agent), d, unattended)), spawn, name)
+                    self.assertEqual(said(guard.decide(post, d, unattended)), note, name)
+                    self.assertIsNone(guard.decide(post, d, unattended), name)   # once in a 5-hour window
+                    self.assertEqual(said(guard.decide(pre('Bash', name, **agent), d, unattended)), call, name)
+
+    def test_w4_the_message_names_the_weekly_reset(self):
+        end = datetime.datetime(2030, 1, 8, 9, 0, tzinfo=zoneinfo.ZoneInfo('America/New_York')).timestamp()
+        week = 'weekly usage is at 97% and has room again after the weekly reset'
+        when = ' (Tue 2030-01-08 09:00 local time)'
+        def texts(name, session, week_pct, reset, hard):
+            """The refusal, the note and the stop."""
+            d = {'session': {'pct': session, 'resets_at': time.time() + 4000}, 'week': {'pct': week_pct, 'resets_at': reset}}
+            post = dict(hook_event_name='PostToolUse', tool_name='Bash', session_id=name)
+            stop = {key: dict(d[key], pct=pct) for key, pct in zip(d, hard)}
+            with local_zone('America/New_York'):
+                return (guard.decide(pre('Agent', name), d, False)['hookSpecificOutput']['permissionDecisionReason'],
+                        guard.decide(post, d, False)['hookSpecificOutput']['additionalContext'],
+                        guard.decide(pre('Bash', name), stop, False)['stopReason'])
+        with unittest.mock.patch.object(burst, 'unattended', return_value=False):
+            *early, stop = texts('week', 5, 97, end, (5, 98))
+            for text in early:
+                self.assertTrue(text.startswith(f'{week}{when}. Keep the reserve'), text)
+            self.assertTrue(stop.startswith(f'{week.replace("97", "98")}{when}: stopped'), stop)
+            *early, stop = texts('both', 91, 97, end, (95, 97))   # the 5-hour limit stops it, and the week is still named
+            for text in early:
+                self.assertTrue(text.startswith(f'5-hour usage is at 91% and {week}{when}. Keep'), text)
+            self.assertTrue(stop.startswith(f'5-hour usage is at 95% and {week}{when}: stopped'), stop)
+            for text in texts('unknown', 5, 97, None, (5, 98)):
+                self.assertRegex(text, r'^weekly usage is at 9[78]% and has room again after the weekly reset[.:] ')
+            *early, stop = texts('session', 91, 96, end, (95, 96))
+            for text in early:
+                self.assertTrue(text.startswith('5-hour usage is at 91%. Keep the reserve'), text)
+            self.assertEqual(stop, '5-hour usage is at 95%: stopped to keep your reserve. Send another message to carry on.')
 
 class Burst(unittest.TestCase):
     def setUp(self):
@@ -2867,12 +2913,22 @@ class AutoJob(JobCase):
         self.assertEqual([j['session'] for j in saved], ['chat-9', 'chat-9', None])
         self.assertFalse(any(j.get('auto') for j in saved))
 
-    def test_a_job_starts_only_below_85_and_92(self):
+    def test_a_job_starts_only_below_85_and_97(self):
         usual = 'Current session: %s%% used\nCurrent week (all models): %s%% used'
         self.auto(entries=[self.asked('go')])
-        for session, week, runs in ((85, 10, False), (10, 92, False), (84.9, 91.9, True)):
+        for session, week, runs in ((85, 10, False), (10, 97, False), (84.9, 96.9, True)):
             self.cq('tick', FAKE_USAGE=usual % (session, week))
             self.assertEqual(self.status('auto-1'), 'done' if runs else 'waiting', (session, week))
+
+    def test_w1_a_job_starts_below_97(self):
+        usual = 'Current session: 5%% used\nCurrent week (all models): %s%% used'
+        self.auto(entries=[self.asked('go')])
+        for week, runs in ((98, False), (97, False), (96.9, True)):
+            self.cq('tick', FAKE_USAGE=usual % week)
+            self.assertEqual(self.status('auto-1'), 'done' if runs else 'waiting', week)
+        self.auto('auto-2', entries=[self.asked('go')])
+        self.cq('tick', FAKE_USAGE=usual % 96)
+        self.assertEqual(self.status('auto-2'), 'done')
 
     def test_the_run_gets_the_last_request_and_the_steps_since(self):
         prompt = self.prompt_for(
@@ -3186,24 +3242,24 @@ class ResetNote(Chat):
     def test_it_waits_for_every_limit_that_was_noted(self):
         self.used(91)
         self.told()
-        self.used(91, 96)
+        self.used(91, 97)
         self.guard('PreToolUse', 'Agent')
         self.assertEqual(set(burst.read('note-chat-main.json')['limits']), {'session', 'week'})
-        self.used(5, 96, time.time() + 18_000)
-        self.assertIn('weekly usage is at 96%', self.told())    # the week's own first note
+        self.used(5, 97, time.time() + 18_000)
+        self.assertIn('weekly usage is at 97%', self.told())    # the week's own first note
         self.assertEqual([self.told(), self.prompt()], ['', ''])
         note = burst.read('note-chat-main.json')
         note['limits']['week'] = time.time() - 1
         burst.write('note-chat-main.json', note)
         self.used(90, 1)                                        # both have reset, but one is full again
         self.assertEqual(self.prompt(), '')
-        self.used(89.9, 94.9)
+        self.used(89.9, 96.9)
         self.assertIn('5-hour and weekly limits have reset', self.told())
 
     def test_a_note_in_a_new_window_starts_a_new_record(self):
-        self.used(5, 95)
+        self.used(5, 97)
         self.told()
-        self.used(91, 96)
+        self.used(91, 97.5)
         self.guard('PreToolUse', 'Agent')
         old = burst.read('note-chat-main.json')
         burst.write('note-chat-main.json', {'at': 1, 'limits': {'week': time.time() - 1}})
@@ -3225,7 +3281,7 @@ class ResetNote(Chat):
 
     def test_the_soft_and_hard_limits_are_exact(self):
         for session, week, soft, hard in ((89.9, 10, False, False), (90, 10, True, False), (94.9, 10, True, False), (95, 10, True, True),
-                                          (10, 94.9, False, False), (10, 95, True, False), (10, 97.9, True, False), (10, 98, True, True)):
+                                          (10, 96.9, False, False), (10, 97, True, False), (10, 97.9, True, False), (10, 98, True, True)):
             sid = f'c{session}-{week}'.replace('.', '_')
             self.used(session, week)
             self.assertEqual(bool(self.guard('PreToolUse', sid=sid).get('continue') is False), hard, sid)
@@ -3259,7 +3315,7 @@ class ResetNote(Chat):
         for text in ('', '{"limits"', '[]', '{"at": 1}', '{"limits": {}}', '{"limits": {"month": 5}}', '{"limits": {"session": "x"}}'):
             with open(burst.state_file('note-chat-main.json'), 'w') as f:
                 f.write(text)
-            self.used(5, 95)
+            self.used(5, 97)
             self.assertEqual(self.prompt(), '', text)
             self.used(5, 10)
             told = self.told()
@@ -3405,8 +3461,8 @@ class WakeUp(Chat):
     def test_only_a_main_chat_with_a_5_hour_limit_and_a_chat_to_wake_gets_it(self):
         for name, args, hook, env in (
                 ('subagent', (91, 10), {'agent_id': 'sub'}, {}),
-                ('week only', (5, 96), {}, {}),
-                ('both limits', (91, 96), {}, {}),
+                ('week only', (5, 97), {}, {}),
+                ('both limits', (91, 97), {}, {}),
                 ('queue run', (91, 10), {}, {'CLAUDE_UNATTENDED': '1'}),
                 ('headless run', (91, 10), {}, {'CLAUDE_CODE_ENTRYPOINT': 'sdk-cli'})):
             self.used(*args)
@@ -3432,7 +3488,7 @@ class WakeUp(Chat):
         ps = unittest.mock.patch.object(burst, 'unattended', side_effect=AssertionError('ps was run'))
         with ps:
             for name, hook, d, unattended in (('subagent', dict(post, agent_id='s'), data(91), False),
-                                              ('week only', post, data(5, week=96), False), ('both', post, data(91, week=96), False),
+                                              ('week only', post, data(5, week=97), False), ('both', post, data(91, week=97), False),
                                               ('queue run', post, data(91), True), ('below', post, data(80), False)):
                 guard.decide(dict(hook, session_id=name), d, unattended)
         once = data(91, resets=time.time() + 5000)
@@ -3442,7 +3498,7 @@ class WakeUp(Chat):
         self.assertEqual(asked.call_count, 1)
         with ps:   # a refusal that cannot carry it does not look either
             for name, hook, d, unattended in (('subagent', dict(pre('Agent', 'r'), agent_id='s'), data(91), False),
-                                              ('week only', pre('Agent', 'r'), data(5, week=96), False),
+                                              ('week only', pre('Agent', 'r'), data(5, week=97), False),
                                               ('queue run', pre('Agent', 'r'), data(91), True), ('other tool', pre('Bash', 'r'), data(91), False)):
                 guard.decide(dict(hook, session_id=name), d, unattended)
         with unittest.mock.patch.object(burst, 'unattended', return_value=False) as asked:
@@ -3481,8 +3537,8 @@ class WakeUp(Chat):
     def test_other_refusals_keep_the_old_text(self):
         for name, args, hook, env in (
                 ('subagent', (91, 10), {'agent_id': 'sub'}, {}),
-                ('week only', (5, 96), {}, {}),
-                ('both limits', (91, 96), {}, {}),
+                ('week only', (5, 97), {}, {}),
+                ('both limits', (91, 97), {}, {}),
                 ('queue run', (91, 10), {}, {'CLAUDE_UNATTENDED': '1'}),
                 ('headless run', (91, 10), {}, {'CLAUDE_CODE_ENTRYPOINT': 'sdk-cli'})):
             self.used(*args)
@@ -3539,6 +3595,18 @@ class HardStop(Chat):
         self.assertEqual(len(self.jobs()), 1)
         self.stop(sid='chat2', agent_id='w3')
         self.assertEqual([j['transcript'] for j in self.jobs(session='chat2')], [self.path])
+
+    def test_w4_the_stop_says_which_reset_the_job_waits_for(self):
+        for sid, session, week, reset in (('five', 95, 96, 'after the reset'), ('both', 95, 97, 'after the weekly reset'),
+                                          ('week', 5, 98, 'after the weekly reset')):
+            self.used(session, week)
+            said = self.stop(sid=sid)
+            self.assertIn(f'{self.jobs(session=sid)[0]["name"]} and starts {reset}, as a read-only run', said)
+        self.used(5, 97)
+        self.told(sid='own')
+        self.cq('add', 'mine', '--then', 'x', '--cwd', TMP, CLAUDE_CODE_SESSION_ID='own')
+        self.used(5, 98)
+        self.assertIn('Only the job mine, which this chat added, is queued: it starts after the weekly reset', self.stop(sid='own'))
 
     def test_a_subagents_stop_queues_in_the_folder_of_the_chat(self):
         self.used(95, 98)
