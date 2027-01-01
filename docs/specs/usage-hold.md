@@ -26,7 +26,7 @@ At 95% of the 5 hour window the guard stops each subagent once, and its work is 
 - The 24 h lapse of a user hold is unchanged.
 
 ## Done-check
-One test per requirement in `harness/guard/tests.py` (class UsageHold, plus AgentView for R8), with fail-open cases. The full guard suite passes.
+One test per requirement in `harness/guard/test_*.py` (class UsageHold, plus AgentView for R8), with fail-open cases. The full guard suite passes.
 
 ## Check results
 - R1-R8: passed 2026-12-21, opus review of 076d6aa and recheck of 2396266 (tests.py UsageHold, Pause, AgentView, Guard, HardStop), full suite 471 OK. Open minor: a millisecond race in guard.py usage_hold reads the flag kind after the lock is released.

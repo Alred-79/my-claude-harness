@@ -27,7 +27,6 @@ WINDOW = 5 * 3600
 CHECK_EVERY = 30              # seconds between checks made from hooks
 READING = 300                 # seconds a reading may be old for the usage line of a wrap-up
 LOCK_WAIT = 5                 # seconds an Agent call or /heavy waits for a check that is running
-PRICE = {'fable': (10, 50), 'opus': (5, 25), 'sonnet': (3, 15), 'haiku': (1, 5)}   # $ per million tokens in, out
 # Flags that can stand before -p without making the command line ambiguous: these take one word, the others none.
 ONE_WORD = {'--model', '--effort', '--output-format', '--input-format', '--permission-mode', '--max-turns', '--session-id',
             '--fallback-model', '--max-budget-usd', '--setting-sources'}
@@ -213,10 +212,15 @@ def ancestors():
                  os.getppid())
 
 
+def marked_unattended():
+    """Whether the environment alone says a program started this run. No `ps`."""
+    return bool(os.environ.get('CLAUDE_UNATTENDED')) or str(os.environ.get('CLAUDE_CODE_ENTRYPOINT', '')).startswith('sdk-')
+
+
 def unattended():
     """Whether this hook serves a run that a program started. Its environment may come from the chat it was started in,
     so the nearest `claude` above the hook is looked at too."""
-    if os.environ.get('CLAUDE_UNATTENDED') or str(os.environ.get('CLAUDE_CODE_ENTRYPOINT', '')).startswith('sdk-'):
+    if marked_unattended():
         return True
     try:
         return is_headless(next((c for c in ancestors() if claude_args(c) is not None), ''))
@@ -320,6 +324,7 @@ def usage_line(data=None):
 
 def recent_spend():
     """Share of the last SPAN seconds' spend by folder, and whether Fable was used."""
+    import agentview   # holds the price table; imported here because it imports this module
     since, cost, fable = time.time() - SPAN, collections.Counter(), False
     root = os.path.join(os.environ.get('CLAUDE_CONFIG_DIR') or os.path.expanduser('~/.claude'), 'projects')
     seen = {}
@@ -338,17 +343,14 @@ def recent_spend():
             try:
                 entry = json.loads(line)
                 at = datetime.datetime.fromisoformat(entry['timestamp'].replace('Z', '+00:00')).timestamp()
-                message, used = entry['message'], entry['message']['usage']
-                model = next(m for m in PRICE if m in message['model'])
-            except (ValueError, KeyError, TypeError, StopIteration):
+                message = entry['message']
+                model, used = str(message['model']), agentview.counts(message['usage'])
+            except (ValueError, KeyError, TypeError, AttributeError):
                 continue
             if at < since:
                 continue
-            fable = fable or model == 'fable'
-            into, out = PRICE[model]
-            seen[message.get('id')] = (os.path.basename(entry.get('cwd') or '') or 'unknown', (
-                (used.get('input_tokens') or 0) * into + (used.get('cache_creation_input_tokens') or 0) * into * 1.25
-                + (used.get('cache_read_input_tokens') or 0) * into * .1 + (used.get('output_tokens') or 0) * out))
+            fable = fable or 'fable' in model
+            seen[message.get('id')] = os.path.basename(entry.get('cwd') or '') or 'unknown', agentview.weight(model, *used)
     for folder, spent in seen.values():
         cost[folder] += spent
     total = sum(cost.values()) or 1
@@ -669,14 +671,26 @@ def forges_heavy(tool, args, cwd=None):
         except Exception:   # guard.py lets a call through when gate() fails, so a check that fails refuses here
             return True
     if tool in ('Write', 'Edit', 'MultiEdit', 'NotebookEdit'):
-        path = os.path.realpath(os.path.expanduser(str(args.get('file_path') or args.get('notebook_path'))))
+        import route
+        path = str(args.get('file_path') or args.get('notebook_path'))
+        if route.unchecked(path):
+            return True
+        path = os.path.realpath(os.path.expanduser(path))
         return path.casefold().startswith((os.path.realpath(usage.STATE) + os.sep).casefold())   # as macOS opens it
     return any(isinstance(v, str) and v.lstrip().startswith(('/heavy', '/override')) for k, v in args.items() if k == 'prompt')
 
 
 def refusal(runs=None, orchestrator=False):
     """Why new background work may not start now, or None. `runs` is headless(), if the caller has it. At AT_ONCE an
-    `orchestrator` is told to wait for a slot, since it cannot ask the user. /override lifts only the first part."""
+    `orchestrator` is told to wait for a slot, since it cannot ask the user. /override lifts only the first part, and
+    nothing lifts the disk floor."""
+    try:
+        import cleanup
+        full = cleanup.full()
+    except Exception:   # space that cannot be read stops nothing
+        full = None
+    if full:
+        return full
     if in_force('heavy.json'):
         return None
     burst = tripped()
@@ -714,6 +728,9 @@ def gate(hook, once):
         return {'hookSpecificOutput': dict(hookEventName=event, **fields)}
 
     if event == 'PreToolUse' and forges_heavy(tool, args, hook.get('cwd')):
+        import route
+        if any(isinstance(args.get(k), str) and route.unchecked(args[k]) for k in ('file_path', 'notebook_path')):
+            return out(permissionDecision='deny', permissionDecisionReason=f'This path could not be checked, so {tool} is refused.')
         more = (" If the command only mentions /heavy or /override, run the grep or the git commit -m '...' on its own, or write the text "
                 'with the Write or Edit tool.' if tool in ('Bash', 'Monitor') else '')
         return out(permissionDecision='deny', permissionDecisionReason='Only the user can lift the usage limits, by '

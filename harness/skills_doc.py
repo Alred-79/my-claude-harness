@@ -12,7 +12,7 @@ import menus
 
 SOURCE = {
     'this repo': '3d-ui-optimizer adr adversarial-verify agentview better-tools cost-optimizer explain-changes fix-issue '
-                 'handsoff handson heavy override pause productionize quick revamp-ui save skill-sourcer statistician think unpause',
+                 'handsoff handson heavy light override pause productionize quick revamp-ui save skill-sourcer statistician think unpause wipe',
     'superpowers (four of its skills, in skills/third-party/)': 'brainstorming test-driven-development '
                    'verification-before-completion writing-plans',
     'Trail of Bits': 'differential-review semgrep codeql sarif-parsing',
@@ -23,6 +23,7 @@ SOURCE = {
 MAIN_CHAT = {
     'brainstorming': 'Before designing something new. It needs your answers.',
     'save': 'When you type /save, for what needs you. Clear decisions are recorded in the background without it. The main chat suggests it in one line when items pile up.',
+    'light': 'For a small or medium feature, fix or refactor, or when you type /light: one builder and one review, no orchestrator.',
     'adr': 'Only when you type /adr: records an invariant as a decision record that no level changes without you.',
     'quick': 'Only when you type /quick or say "quick question": the main chat does the request in this message itself, without subagents. Low effort only when /quick starts the message.',
     'think': 'Only when you type /think: three different directions at once, compared, one recommended.',
@@ -31,8 +32,9 @@ MAIN_CHAT = {
     'unpause': 'Only when you type /unpause: lets the held agents carry on and new agents start again.',
     'handsoff': 'Only when you type /handsoff: real forks in this chat go ahead on the recommendation, marked assumed.',
     'handson': 'Only when you type /handson: real forks in this chat are asked again. Every chat starts this way.',
-    'heavy': 'Only when you type /heavy: lifts the limits on fast usage and many agents, and uses Opus at high effort, until the 5-hour window resets.',
+    'heavy': 'Only when you type /heavy: lifts the limits on fast usage and many agents, and uses Opus at high effort with no reason needed, until the 5-hour window resets.',
     'override': 'Only when you type /override: lifts every usage guard for all chats until the 5-hour window resets. The agent limits stay. /override off ends it early.',
+    'wipe': 'Only when you type /wipe: deletes rebuildable folders in the temp folders of ended chats. /wipe list deletes nothing.',
 }
 
 

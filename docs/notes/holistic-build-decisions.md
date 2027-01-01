@@ -10,7 +10,7 @@ Save as conflict management, hands off and the safety hook.
 - The safety hook asks under hands on and refuses under hands off or unattended runs. Sweeping git and secrets are refused at every level. An unreadable hands level counts as hands on. (assumed, 2026-12-26)
 - Push before the live mirror. (assumed, 2026-12-26)
 - The main chat starts the next orchestrator of a chain. Not: a head that starts successors and waits for their reports. (assumed, 2026-12-28)
-- Every harness spawn names its model, and the third orchestrator of a chain onward runs on opus. (you, 2026-12-26)
+- Sonnet does most of the work, handoff successors included, and every harness spawn names its model. Not: Opus from the third orchestrator of a chain onward. (you, 2026-12-31)
 - Under hands off nothing asks the user mid-run; always surface steps are skipped and listed as waiting. (you, 2026-12-26)
 - The security-guidance plugin is removed from the user's setup; the orchestrator's own blind review covers security. (you, 2026-12-28)
 - A suggestion of Claude's that the user never accepted is never recorded as the user's decision; anything unclear is queued. (you, 2026-12-28)

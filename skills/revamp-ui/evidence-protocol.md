@@ -50,7 +50,7 @@ Rules all skills follow:
 | File | Written by | Read by | Content |
 |---|---|---|---|
 | `bugs-learned.md` (repo-level) | fix-issue autopsy phase | fix-issue triage (grepped first: "seen this class before?") | root cause, bug class, discriminating evidence, why it was missed |
-| taste profile (user-level, `~/.claude/.../taste-profile.md` or repo `.design/`) |  revamp-ui interview + every bolder/quieter correction | revamp-ui interview (pre-fills defaults) | dial history, aesthetic families chosen, corrections made |
+| taste profile (repo `.design/`, or user-level `~/.claude/.../taste-profile.md` from the main chat only) |  revamp-ui interview + every bolder/quieter correction | revamp-ui interview (pre-fills defaults) | dial history, aesthetic families chosen, corrections made |
 | verifier calibration log | adversarial-verify | adversarial-verify (tunes skepticism) | claims that passed verification but later proved wrong |
 | dataset gotchas (repo-level, `data-gotchas.md`) | statistician Phase 1/4 | statistician Phase 0 (grepped at start) | per-dataset traps confirmed once (grain, timezone, key duplication, definition quirks) |
 

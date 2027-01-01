@@ -1,6 +1,6 @@
 # Third-party skills
 
-Copied unchanged from their authors, except where noted below. On 2026-12-26 the lines in `brainstorming`, `codebase-design` and `grilling` that start a subagent were edited to name the agent type and model. Each folder carries the author's LICENSE. The installer puts them in your skills folder next to this repo's own.
+Copied unchanged from their authors, except where noted below. On 2026-12-26 the lines in `brainstorming`, `codebase-design` and `grilling` that start a subagent were edited to name the agent type and model. On 2026-12-31 the `codebase-design` Relationships section was cut, since it repeated the glossary. Each folder carries the author's LICENSE. The installer puts them in your skills folder next to this repo's own.
 
 | Skill | Source | Path there | Commit | Licence |
 |---|---|---|---|---|

@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1000 630" width="1000" height="630" role="img" aria-labelledby="t d">
 <title id="t">How one request moves through the harness</title>
-<desc id="d">Your request reaches the main chat, which discusses it with you and sends the work out. A save or a single lookup goes to one worker. Every other task goes to one orchestrator, which plans it, runs its own workers and reviews, and sends one report back. Workers are the cheapest that fit, Haiku, Sonnet or Opus, each with its own skill cards and context cap. The result goes to review-worker. A Stop hook asks for one wrap-up when nothing is still running, and none for relays. A usage guard checks every tool call. Near the limit it blocks new workers, a handoff note is written and after the reset the cq queue starts a new run from that note.</desc>
+<desc id="d">Your request reaches the main chat, which discusses it with you and sends the work out. A save or a single lookup goes to one worker. A small or medium feature or fix goes to one Sonnet worker and one reviewer. Every other task goes to one orchestrator, which plans it, runs its own workers and reviews, and sends one report back. Workers are the cheapest that fit, Haiku, Sonnet or Opus, each with its own skill cards and context cap. The result goes to review-worker. A Stop hook asks for one wrap-up when nothing is still running, and none for relays. A usage guard checks every tool call. Near the limit it blocks new workers, a handoff note is written and after the reset the cq queue starts a new run from that note, read only unless it was added with --edits.</desc>
 <defs>
 <marker id="h-blue" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="#4493f8"/></marker>
 <marker id="h-green" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="#3fb950"/></marker>
@@ -11,7 +11,7 @@
 <style>text{font-family:-apple-system, BlinkMacSystemFont, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif;fill:#e6edf3} .m{fill:#9198a1} .mono{font-family:ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, 'Liberation Mono', monospace;font-size:14px;fill:#9198a1} .t{font-weight:600;font-size:18px} .b{font-size:15px}</style>
 <rect x="0.5" y="0.5" width="999" height="629" rx="14" fill="#0d1117" stroke="#3d444d"/>
 <path d="M190 170L190 59L281 59" stroke="#4493f8" stroke-width="2" fill="none" marker-end="url(#h-blue)"/>
-<text x="237" y="48" class="b m" text-anchor="middle">every task</text>
+<text x="237" y="48" class="b m" text-anchor="middle">larger tasks</text>
 <rect x="285" y="24" width="500" height="70" rx="10" fill="#161b22" stroke="#4493f8" stroke-width="1.5"/>
 <text x="303" y="55" class="t" text-anchor="start">Orchestrator</text>
 <text x="303" y="79" class="b m" text-anchor="start">Owns the task, runs workers and reviews, sends one report back</text>
@@ -28,7 +28,7 @@
 <text x="43" y="220" class="b m" text-anchor="start">Compacts at 400k</text>
 <text x="43" y="252" class="mono" text-anchor="start">main.md</text>
 <path d="M215 175L281 175" stroke="#4493f8" stroke-width="2" fill="none" marker-end="url(#h-blue)"/>
-<text x="248" y="164" class="b m" text-anchor="middle">a lookup</text>
+<text x="248" y="164" class="b m" text-anchor="middle">small work</text>
 <rect x="285" y="80" width="290" height="190" rx="10" fill="#161b22" stroke="#4493f8" stroke-width="1.5"/>
 <text x="303" y="114" class="t" text-anchor="start">Cheapest worker that fits</text>
 <rect x="299" y="132" width="262" height="36" rx="10" fill="#0d1117" stroke="#3d444d" stroke-width="1.5"/>
@@ -78,6 +78,6 @@
 <text x="851.0" y="449" class="b" text-anchor="middle">starts from the note</text>
 <path d="M851.0 467L851.0 515L12 515L12 230L21 230" stroke="#f0883e" stroke-width="2" fill="none" stroke-dasharray="6 5" marker-end="url(#h-orange)"/>
 <rect x="410" y="503" width="180" height="24" fill="#0d1117"/>
-<text x="500" y="520" class="b m" text-anchor="middle">carries on the work</text>
+<text x="500" y="520" class="b m" text-anchor="middle">read only unless --edits</text>
 </g>
 </svg>

@@ -16,20 +16,20 @@ BUILDERS = 'engineering-worker worker-sonnet worker-opus'
 CODERS = BUILDERS + ' frontend-worker data-worker'
 
 # Skill, when to use it, how it fits with the others, which workers get its card.
-# The main chat's own skills (save, brainstorming) are left out: they need the user. vercel-worker gets no cards: it
+# The main chat's own skills (save, brainstorming, light) are left out: they need the user. vercel-worker gets no cards: it
 # reads logs and settings through its own MCP server, and no skill here fits that.
 SKILLS = [
     # plan and design
     ('writing-plans', 'a multi-step change has a clear spec and no plan yet',
-     'In an orchestrator\'s task the plan already exists. Whoever gets the plan in a brief carries it out.', BUILDERS),
+     'In an orchestrator\'s task the plan exists; whoever gets it in a brief carries it out.', BUILDERS),
     ('codebase-design', 'you must decide a module\'s interface or where a seam goes',
      'Comes before the code; test-driven-development then builds it.', BUILDERS),
     ('prototype', 'a design question is settled fastest by a throwaway build',
-     'The code is discarded; build the real thing with test-driven-development.', BUILDERS + ' frontend-worker'),
+     'Discard that code; build the real thing with test-driven-development.', BUILDERS + ' frontend-worker'),
     ('better-tools', 'choosing, replacing or upgrading a library or dev tool',
-     'It proposes and checks live registries; making the change is a separate job.', BUILDERS + ' research-worker'),
+     'Proposes and checks live registries; making the change is a separate job.', BUILDERS + ' research-worker'),
     ('skill-sourcer', 'the need is an agent skill that is not installed here',
-     'It finds and vets candidates; installing one is the user\'s decision.', 'research-worker'),
+     'Finds and vets candidates; installing one is the user\'s decision.', 'research-worker'),
     # build
     ('test-driven-development', 'writing new behaviour whose result a test can check',
      'For something broken with an unknown cause, use fix-issue.', CODERS),
@@ -194,8 +194,8 @@ def cards(agent, dirs, cfg):
             rows.append(f'- **{name}**{path}: Use when {when}. {fits}')
     if not rows:
         return ''
-    head = ('The skills your workers can read. Name one in a brief when its card fits the step.' if agent == ROUTER else
-            'Open a skill only when its card fits the step in front of you.')
+    head = ('Your workers\' skills. Name one in a brief when its card fits the step.' if agent == ROUTER else
+            'Open a skill only when its card fits your step.')
     head += f' Its file is `{shown(root)}/<name>/SKILL.md`'
     if '/SKILL.md`): ' in '\n'.join(rows):
         head += ' unless the card gives a path' + (' (a `*` in one is a version folder: take the newest)' if '/*/' in '\n'.join(rows) else '')

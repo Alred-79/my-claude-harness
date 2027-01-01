@@ -9,13 +9,11 @@ Verify a previous agent's deliverable by dispatching a checker that is built to 
 
 ## Why this works (read before running)
 
-Two mechanisms carry the whole skill. Preserve them or the verification is theater.
+Without both of these the verification is theater.
 
-**Blindness.** The verifier never sees the original agent's reasoning - no "because", no justification, no framing language - in either packet (step 1). A `blind` packet also withholds the builder's source list, apart from sources the answer itself cites. It must re-derive the answer from the raw artifact. Reasoning is contagious: an argument that sounds right pulls a reader toward "yes" before they have checked anything. Strip the argument and the only path left is independent work. A second-order version of the same trap: the verifier must build its searches and queries from the claim's own terms, never by copying the artifact's phrasing, or the artifact's spin leaks into the check.
+**Blindness.** The verifier never sees the original agent's reasoning (no "because", justification or framing) in either packet (step 1), since a right-sounding argument pulls a reader to "yes" before they check. A `blind` packet also withholds the builder's source list, apart from sources the answer itself cites. The verifier re-derives the answer from the raw artifact and builds searches and queries from the claim's own terms, never the artifact's phrasing.
 
-**Disprove-mandate.** The verifier's job is to find the failing case, not to confirm the passing one. "Looks reasonable" is not evidence and earns nothing. This matters because confirmation is cheap and refutation is expensive: an agent asked "is this right?" will find reasons it is, an agent asked "show me where this breaks" has to actually go look. The strongest form is a counterexample - a concrete failing input, command, or scenario. An argument can be talked around; a reproducible counterexample cannot.
-
-Everything below is in service of those two ideas.
+**Disprove-mandate.** The verifier's job is to find the failing case, not confirm the passing one. "Looks reasonable" is not evidence.
 
 ## Procedure
 
@@ -28,7 +26,7 @@ Pick the packet:
 | Code built from a spec or the user's ask | `informed` | diff, spec or ask, how to run it, places the builder lists | `sonnet` |
 | Plan or design doc | `informed` | the doc and the user's ask | `sonnet` |
 | Research, facts, numbers | `blind` | numbered claims, the answer with arguments stripped, cited sources, the question | `sonnet` |
-| Security, or work from an outside author | `blind` | code and the user's requirement, no PR text, issue text or commit messages from the author | `opus` |
+| Security, or work from an outside author | `blind` | code and the user's requirement, no PR text, issue text or commit messages from the author | `opus` for guard code, else `sonnet` |
 | Data loss (deletes, migrations) | `informed` | diff, spec, schema or data shape | `opus` |
 
 Then distill the target output into the packet:
@@ -38,11 +36,11 @@ Then distill the target output into the packet:
 - **The artifact**: the diff, the file paths, the answer text, the plan - whatever is concretely being judged.
 - **The output type**: code / factual / analysis. This routes the audit in step 3.
 
-Do not carry over the original agent's reasoning or persuasion. If a claim only makes sense with its justification attached, that is a sign the claim is not yet checkable - rewrite it until it is.
+A claim that only makes sense with its justification attached is not yet checkable; rewrite it until it is.
 
 ### 2. Triage by risk
 
-Rank each claim by blast radius if it is wrong: `high` / `medium` / `low`, recorded in the `risk` column. This is the verification budget. A wrong claim that silently corrupts data or ships a security hole gets the deep treatment; a cosmetic detail does not. Spend effort in risk order.
+Rank each claim by blast radius if it is wrong: `high` / `medium` / `low`, recorded in the `risk` column. This is the verification budget: spend effort in risk order, deepest on silent data corruption and security holes.
 
 ### 3. Stage 1 - audit
 
@@ -52,7 +50,7 @@ Dispatch a fresh `review-worker` with the packet only. Name the packet (`blind` 
 - **Factual** - search independently. Check every date and version against today's date. Do not trust a number because it is specific.
 - **Analysis** - hunt the unstated assumption, the internal contradiction, and the strongest alternative the answer ignored.
 
-**Registry / existence sub-route (under factual).** For any claim that a package, tool, or library exists or is maintained, resolve the exact name against the live registry (npm / PyPI / crates.io / pkg.go.dev / Maven) and record the HTTP status plus one observed payload value - last-release date, archived flag. A name that does not resolve is `refuted`, not `unverifiable`: absence from the registry is positive evidence it is not real. This is the guard against hallucinated dependencies.
+**Registry / existence sub-route (under factual).** For any claim that a package, tool, or library exists or is maintained, resolve the exact name against the live registry (npm / PyPI / crates.io / pkg.go.dev / Maven) and record the HTTP status plus one observed payload value - last-release date, archived flag. A name that does not resolve is `refuted`, not `unverifiable`: absence from the registry is positive evidence it is not real.
 
 **Verification recipes.** When a claim ships with the exact command to re-run it, execute the command and diff the observed value against the claimed one. Do not eyeball it.
 
@@ -60,7 +58,7 @@ Dispatch a fresh `review-worker` with the packet only. Name the packet (`blind` 
 
 **Effort scaling.** Default: one verifier. On `high` effort: three verifiers on separate lenses - accuracy, freshness, groundedness. Two of three must pass for the claim to pass; when two or more lenses independently flag the same claim, escalate its severity - agreement across decorrelated checks is a strong signal.
 
-Assign each claim a terminal status with cited evidence. Keep the statuses distinct: `refuted` means proven false (a counterexample, a failed check, or absence from a registry), `disputed` means credible evidence contradicts it without conclusively disproving it, and `unverifiable` means no evidence was found either way. All three are different findings, and neither `disputed` nor `unverifiable` is ever a pass.
+Assign each claim a terminal status with cited evidence, as the ledger below defines them.
 
 ### 4. Stage 2 - full-output review
 
@@ -73,7 +71,7 @@ The checker runs once, so plan this in its brief: give the path of the original 
 
 ### 5. Verifier self-check
 
-Any new finding the verifier raises is itself re-verified before it counts. A verifier can hallucinate a bug as easily as the original agent hallucinated a fact. A finding with no executed check behind it does not go in the report.
+Any new finding the verifier raises is itself re-verified before it counts. A verifier can hallucinate a bug too. A finding with no executed check behind it does not go in the report.
 
 ### 6. Verdict and unverified-surface report
 
@@ -81,7 +79,7 @@ Emit:
 
 - **PASS / FAIL.**
 - **Findings**, each with its evidence.
-- **Unverified-surface report** - what could not be checked, and why. State the residual risk out loud. Never let silence imply "clean"; the things you did not check are exactly where the next failure hides.
+- **Unverified-surface report** - what could not be checked, and why. State the residual risk out loud; never let silence imply "clean".
 - **Expiry tags** on freshness-sensitive claims (a version or "current as of" fact gets a re-check-after date).
 
 Append the outcome to the verifier calibration log (a claim that passed here but later proved wrong is the highest-value entry - it tunes future skepticism).
@@ -90,7 +88,7 @@ Append the outcome to the verifier calibration log (a claim that passed here but
 
 On FAIL: fix the output, rebuild the packet, and dispatch a **fresh** verifier. Never reuse the one that just reviewed - it is anchored on what it already concluded and will defend it. Cap at three rounds; if findings still survive, report them honestly rather than burying them.
 
-The final report bans "should work", "probably", and "seems". If a thing was verified, say so with the evidence. If it was not, say that instead. Confident vagueness is the exact failure mode this skill exists to catch, so it cannot appear in the skill's own output.
+The final report bans "should work", "probably", and "seems". If a thing was verified, say so with the evidence; if not, say that.
 
 ## The assertion ledger
 
@@ -108,7 +106,7 @@ Because the format is shared across this repo's skills, this skill can audit ano
 
 The verifier is the `review-worker` agent. Its own instructions carry the disprove-mandate, both packets and the verdict words. It can write files and run code, so "do not edit the work under review" rests on its prompt.
 
-**Verifier strength.** Every dispatch, fallback included, passes `model: sonnet`, or `model: opus` for security and data-loss reviews (deleting data, migrations that can lose data).
+**Verifier strength.** Every dispatch, fallback included, passes `model: sonnet`, or `model: opus` for reviews of code that deletes data or guards security, with the line `Opus: guard-review: <what the code deletes or guards>` in the prompt.
 
 **Portability fallback.** With no `review-worker` agent type, start a `general-purpose` subagent. Paste steps 3 and 5 into its brief, and tell it to try to refute each claim and to edit nothing.
 
@@ -116,4 +114,4 @@ The verifier is the `review-worker` agent. Its own instructions carry the dispro
 
 `/adversarial-verify [target] [effort]`. No target means the last substantive deliverable. `effort` defaults to one verifier; `high` fans out to the three-lens panel.
 
-Other skills chain into this one as an optional closer (fix-issue and revamp-ui both do) by dispatching the verifier on their own ledger.
+fix-issue and revamp-ui chain into this as an optional closer on their own ledgers.

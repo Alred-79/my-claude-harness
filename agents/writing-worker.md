@@ -1,6 +1,6 @@
 ---
 name: writing-worker
-description: Drafting and editing prose: posts, docs, reports, READMEs. Sonnet; pass model opus for a final draft that matters. Give it the audience and any style rules.
+description: Drafting and editing prose: posts, docs, reports, READMEs. Sonnet. Give it the audience and any style rules.
 tools: Read, Grep, Glob, Bash, Write, Edit, Agent
 model: sonnet
 maxTurns: 30

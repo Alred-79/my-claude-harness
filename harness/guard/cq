@@ -118,15 +118,39 @@ def create(args, command=None, **more):
            'max_turns': args.max_turns, 'edits': args.edits, 'created': time.time(), 'status': 'waiting', 'attempts': 0,
            'after': os.path.abspath(args.after) if args.after else None, 'command': command, 'pid': None,
            'session': os.environ.get('CLAUDE_CODE_SESSION_ID') or None, **more}
-    if command:
-        log = open(path(args.name, 'command.log'), 'w')
-        shell = '"$@"; echo $? > "$0"'
-        wrapper = ['/usr/bin/caffeinate', '-is'] if shutil.which('caffeinate') else []
-        job['pid'] = subprocess.Popen(wrapper + ['/bin/sh', '-c', shell, path(args.name, 'exit')] + command,
-                                      cwd=job['cwd'], stdout=log, stderr=subprocess.STDOUT,
-                                      stdin=subprocess.DEVNULL, start_new_session=True).pid
+    if command:   # its process starts now, with the caller's environment, and waits for power itself (awake.py --wait)
+        job['pid'] = launch(job)
+        if starved():
+            job['problem'] = WAITS_POWER
     save(job)
     return job
+
+
+WAITS_POWER = 'waits for power'
+
+
+def starved():
+    """Whether the battery is too low for a queued job to start (awake.py). A failure there never stops the queue."""
+    try:
+        import awake
+        return awake.starved()
+    except Exception as e:
+        print(time.ctime(), 'battery:', e, file=sys.stderr)
+        return False
+
+
+def launch(job):
+    """Start the command of a job, giving its pid."""
+    import awake
+    name = job['name']
+    log = open(path(name, 'command.log'), 'w')
+    caffeinate = awake.binary()
+    run = ['/bin/sh', '-c', '"$@"; echo $? > "$0"', path(name, 'exit')]
+    if caffeinate:   # it holds the Mac for the command, and the check at the end holds it for the decision
+        run = [caffeinate, '-is', '/bin/sh', '-c', 'python=$1 awake=$2; shift 2; "$@"; echo $? > "$0"; '
+               '"$python" "$awake" --check < /dev/null > /dev/null 2>&1', path(name, 'exit'), sys.executable, awake.__file__]
+    return subprocess.Popen([sys.executable, awake.__file__, '--wait', name] + run + job['command'], cwd=job['cwd'],
+                            stdout=log, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, start_new_session=True).pid
 
 
 # --- auto-jobs, called by guard.py in a hook: it waits two seconds for the lock, no longer
@@ -483,6 +507,9 @@ def run_claude(job, why):
         stopped = result.get('terminal_reason') == 'hook_stopped'    # the usage guard cut it off
         ok = done.returncode == 0 and not result.get('is_error') and not stopped
         text = result.get('result') or result.get('subtype') or out
+    except subprocess.TimeoutExpired as e:   # its own words quote the prompt, which may speak of the usage limit
+        stopped, ok = False, False
+        out = text = f'The run timed out after {e.timeout:.0f} seconds.'
     except Exception as e:
         stopped, ok, out, text = False, False, str(e), str(e)
     text = clean(str(text))
@@ -503,13 +530,52 @@ def watch():
         print(time.ctime(), 'burst guard:', e)
 
 
+def keep_awake():
+    """Hold the Mac awake or let it go (awake.py). A failure there never stops the queue."""
+    try:
+        import awake
+        awake.check(tick=True)
+    except Exception as e:
+        print(time.ctime(), 'keep awake:', e)
+
+
+def sweep_temp():
+    """Remove unused installs from scratchpads, at most hourly (cleanup.py). A failure there never stops the queue."""
+    try:
+        import cleanup
+        cleanup.sweep()
+    except Exception as e:
+        print(time.ctime(), 'cleanup:', e)
+
+
+def disk_full():
+    """Why nothing new may start for lack of disk space, or None."""
+    try:
+        import cleanup
+        return cleanup.full()
+    except Exception as e:
+        print(time.ctime(), 'cleanup:', e)
+        return None
+
+
 def watch_while_running(stop):
     """The scheduler starts no second tick while a job runs, so this tick keeps watching usage itself."""
     while not stop.wait(300):
         watch()
+        keep_awake()
+        sweep_temp()
 
 
 def tick():
+    keep_awake()
+    sweep_temp()
+    try:
+        run_next()
+    finally:   # its lock is free again, so a job it ran no longer counts
+        keep_awake()
+
+
+def run_next():
     os.makedirs(QUEUE, exist_ok=True)
     watch()
     lock = open(os.path.join(QUEUE, '.lock'), 'w')
@@ -524,6 +590,13 @@ def tick():
         why = ready(job)
         if not why:
             continue
+        if starved():
+            wait(job, WAITS_POWER)
+            continue
+        full = disk_full()
+        if full:
+            wait(job, full)
+            return
         usage.PROBLEM = ''
         if held() or not has_room():
             wait(job, usage.PROBLEM)
@@ -531,10 +604,16 @@ def tick():
         if job.get('full', 0) >= MAX_FULL and at_limit():
             wait(job, 'usage is at 100% and the tries at that are used up, so the job waits until it drops')
             continue   # the jobs behind it have their own tries
-        job = change(job['name'], ('waiting',), status='running', started=time.time(), problem=None)
+        import awake
+        with awake.ready() as may:   # a shut Mac must be held before the job counts as running
+            if not may:
+                wait(job, WAITS_POWER)
+                return
+            job = change(job['name'], ('waiting',), status='running', started=time.time(), problem=None)
         if not job:
             continue   # its chat took it back while usage was read
         print(time.ctime(), 'starting', job['name'])
+        keep_awake()
         stop = threading.Event()
         threading.Thread(target=watch_while_running, args=(stop,), daemon=True).start()
         ok, unfinished, out, said = run_claude(job, why)
@@ -596,10 +675,13 @@ def main():
     args = parse(argv)
     if hasattr(args, 'name') and not NAME.fullmatch(args.name):
         sys.exit(f'bad job name {args.name!r}: letters, digits, . _ - only, not starting with a dot')
+    if args.cmd == 'run' and (full := disk_full()):
+        sys.exit(full)
     if args.cmd in ('run', 'add'):
         with changing():
             job = create(args, command)
-        print(f'queued {args.name}' + (f' (pid {job["pid"]}, log {path(args.name, "command.log")})' if command else ''))
+        started = job.get('problem') or f'pid {job["pid"]}'
+        print(f'queued {args.name}' + (f' ({started}, log {path(args.name, "command.log")})' if command else ''))
     elif args.cmd == 'list':
         for job in jobs():
             why = f'  [{job["problem"]}]' if job.get('problem') and job['status'] == 'waiting' else ''

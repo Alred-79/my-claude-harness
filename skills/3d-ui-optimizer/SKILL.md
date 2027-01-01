@@ -9,29 +9,26 @@ Make the visual belong to this product, build it the way it holds up on a real d
 
 ## Why this works (read first)
 
-Asked for a 3D hero, a capable model ships a spinning primitive under `ambientLight` 0.5 at fov 75, an uncapped pixel ratio, a loop that renders 60 times a second forever, a violet gradient, uniform 300ms ease-in-out, and no plan for reduced motion or a failed WebGL context.
-Then it says the result looks great without having seen a single frame.
-Three mechanisms carry this skill, and everything else serves them.
+The default failure is a spinning primitive under `ambientLight` 0.5 at fov 75, an uncapped pixel ratio, an always-on 60fps loop, a violet gradient, uniform 300ms ease-in-out, no reduced-motion or WebGL-failure plan, and praise without one frame seen.
 
-**The idea comes from the subject.** In taste-skill's own blind study, its rule-driven builds tied or lost to the no-skill baseline in every round, even with far fewer detector failures. What the jurors rewarded was an idea only this client could own and one live thing. So the signature moment is bound to the client's material, its logo, its product, its data, its process, and the bans run last as a lint.
+**The idea comes from the subject.** Jurors in taste-skill's blind study rewarded an idea only this client could own and one live thing, while rule-driven builds tied or lost to the no-skill baseline in every round despite far fewer detector failures. So the signature moment is bound to the client's material, logo, product, data or process, and the bans run last as a lint.
 
-**The cheapest technique that lands it.** Most signature moments do not need a 3D engine, and the ones that do need the engine's defaults replaced. Choosing the tier is a decision with a recorded reason, not a reflex toward Three.js.
+**The cheapest technique that lands it.** Most signature moments need no 3D engine, and those that do need its defaults replaced. The tier is a decision with a recorded reason.
 
-**Look and measure before claiming.** Every animated visual runs from one seekable clock, so exact frames can be captured and compared. The skill screenshots its own output across viewports and degraded modes, reads the images, and reports measured counts. A claim about how it looks or performs without a capture behind it is a finding, not a pass.
+**Look and measure before claiming.** Every animated visual runs from one seekable clock. A claim about looks or performance without a capture behind it is a finding, not a pass.
 
 Ceremony scales to the task. A one-line easing fix gets the fix and a Before, After, Why row, not a ledger and six steps.
 
 ## Routing
 
-This skill owns the idea, the technique choice, the art direction, the architecture invariants, and the verification.
-It routes deep API detail and adjacent loops instead of repeating them.
+This skill owns the idea, technique choice, art direction, architecture invariants and verification, and routes the rest.
 
 - **gsap-skills** for GSAP API detail. **r3f-best-practices** and **three-best-practices** for rule lookup beyond `references/3d-craft.md`. Where they conflict, prefer these references, which were checked against the official docs and library source in 2026-10 and list the known conflicts in 3d-craft.md. Version-sensitive rows go stale, so check the library source when a major version changes.
 - **impeccable** and **taste-skill** as lint engines in step 5, when installed. **emil-design-eng** for a deep motion review of a component.
 - **revamp-ui** when the user wants a whole existing site redesigned and the intensity is not settled. Its contract sets how much. This skill decides how.
 - **adversarial-verify** as an optional closer on the `V` ledger.
 
-If something important turns up outside this lane, say it in a line and point to the right skill.
+If something important turns up outside this lane, say so in a line and point to the right skill.
 
 ## Procedure
 
@@ -46,7 +43,7 @@ A slow or ugly existing scene starts at step 3 with an audit against the referen
 List 8 to 12 facts only this client has, then write "On this page, [one of them] becomes [a device]."
 Swap in the nearest competitor's name, and if the sentence still works, go back to the list.
 Bind the signature to real material, so the foundry's logo is poured as molten metal, the roaster's product turns under its own light, the dashboard's own numbers drive the motion.
-Ask whether an image would work. If a still does the job, ship the still.
+If a still does the job, ship the still.
 One loud moment per page, two or three scenes at most, with quiet sections between.
 `references/ui-craft.md` has the full set of constructive moves and the font and theme procedures.
 
@@ -68,7 +65,7 @@ Wrapping the Z-translated layers in a clipping element flattens them too. Clip e
 ### 3. Build with the invariants
 
 Load the reference for what you are building. `references/3d-craft.md` for scenes, `references/effects.md` for shader signatures, `references/motion.md` for anything that moves, `references/ui-craft.md` for type, color, and components.
-These invariants hold at every tier, and they are where generated code reliably breaks.
+These invariants hold at every tier.
 
 - **The first frame is readable.** Headline, sentence, and action are HTML on first paint. The canvas sits over a designed poster and fades in after its first rendered frame. No preloader.
 - **One of each.** One canvas per page, one render loop, one scroll owner, one writer per property.
@@ -95,7 +92,7 @@ It shoots desktop 1440 at DPR 1 and mobile 390 at DPR 2, each seeked time and sc
 A page with no seek clock still captures, but every shot waits out `--timeout` and reports NOT-READY, which is itself a finding.
 If a Playwright or preview MCP is available instead, do the same steps through it.
 **Read every image.** Check that the frame shows what you meant (the intended bronze can render teal), that the headline reads over the effect, that mobile is composed rather than cropped, that the reduced-motion and no-WebGL frames look designed, and that t=0 is not blank.
-Use the artifact triage table in effects.md for black, white, or missing output.
+For black, white, or missing output use the artifact triage table in effects.md.
 When the user marks a region on a screenshot, map it to the code that draws it and change only that.
 
 ### 5. Measure and lint

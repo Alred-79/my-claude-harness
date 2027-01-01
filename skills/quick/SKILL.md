@@ -1,6 +1,6 @@
 ---
 name: quick
-description: Answer or do the request in this message directly, without subagents and with little thinking.
+description: The main chat does it itself now, for this one message, with no agents and no review. For questions, lookups and tiny edits. Only when you type it.
 disable-model-invocation: true
 effort: low
 ---

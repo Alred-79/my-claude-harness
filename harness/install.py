@@ -33,11 +33,12 @@ MAIN_WINDOW = 433000  # Claude Code compacts about 33,000 below this, so at abou
 OLD_WINDOW = 400000  # what versions set that did not record it in the manifest
 # The only skills the main chat loads itself (rules/main.md), so the only ones whose description it needs. The rest are
 # listed by name only: it names them in a brief and the worker reads them by path. /<name> still runs any of them.
-# /quick (or the words "quick question"), /think, /heavy, /override, /agentview, /pause, /unpause, /handsoff and /handson are only ever typed by the user, so they need no card. grilling interviews the user (the
+# /quick (or the words "quick question"), /think, /heavy, /override, /agentview, /pause, /unpause, /handsoff, /handson and /wipe are only ever typed by the user, so they need no card. grilling interviews the user (the
 # installed loop-me runs it), so no worker gets it either.
-MAIN_SKILLS = {'save', 'brainstorming', 'grilling'}
-GUARD_FILES = ['guard.py', 'burst.py', 'route.py', 'context.py', 'project.py', 'wrapup.py', 'autosave.py', 'usage.py', 'statusline.py', 'lock.py', 'pushguard.py', 'agentview.py', 'handoff.py', 'pause.py', 'handslevel.py', 'invariants.py', 'cq',
-               'tests.py', 'test_invariants.py', 'test_record.py']  # tests.py loads the other two
+MAIN_SKILLS = {'save', 'brainstorming', 'grilling', 'light'}
+GUARD_FILES = ['guard.py', 'burst.py', 'route.py', 'context.py', 'project.py', 'wrapup.py', 'autosave.py', 'usage.py', 'statusline.py', 'lock.py', 'pushguard.py', 'agentview.py', 'slowburn.py', 'handoff.py', 'pause.py', 'handslevel.py', 'invariants.py', 'awake.py', 'awake_tool.py', 'cleanup.py', 'copies.py', 'offer.py', 'reports.py', 'page.py', 'page.html', 'wipe.py', 'wipe_finds.py', 'wipe_copies.py', 'cq',
+               'tests.py', 'testkit.py',  # the test runner and what the test files share
+               *sorted(f for f in os.listdir(os.path.join(REPO, 'harness', 'guard')) if f.startswith('test_') and f.endswith('.py'))]
 RULE_FILES = ['shared.md', 'main.md', 'routing.md', 'subagent.md']
 # Left by earlier versions: one rules file, the main rules' old name, the orchestrator launcher,
 # the skill cards as one file.
@@ -225,9 +226,15 @@ class Install:
         autosave = {'type': 'command', 'command': self.hook_cmd('autosave.py'), 'timeout': 15}
         lock = {'type': 'command', 'command': self.hook_cmd('lock.py'), 'timeout': 15}  # one chat edits a repo at a time
         push = {'type': 'command', 'command': self.hook_cmd('pushguard.py'), 'timeout': 15}  # noreply emails only
+        # keeps the Mac awake while a turn or background work is live; async where Claude Code allows it (docs/specs/keep-awake.md)
+        awake = {'type': 'command', 'command': self.hook_cmd('awake.py'), 'timeout': 15, 'async': True}
+        # no hook runs when the user answers a prompt; the end of the tool call is the first sign that the turn goes on
+        awake_tool = {**awake, 'command': self.hook_cmd('awake_tool.py')}
         # /pause holds a subagent's tool call up to pause.LAPSE (24 h); the timeout outlasts it (docs/specs/pause.md R6)
         hold = {'type': 'command', 'command': self.hook_cmd('pause.py'), 'timeout': 90000}
-        return {'PreToolUse': [{'matcher': '*', 'hooks': [guard]},
+        # stores each orchestrator's report and names, after compaction or resume, those the chat may not have seen
+        reports = {'type': 'command', 'command': self.hook_cmd('reports.py'), 'timeout': 15}
+        return{'PreToolUse': [{'matcher': '*', 'hooks': [guard]},
                                {'matcher': '*', 'hooks': [route]},  # every tool: route.py limits the main chat's tools
                                {'matcher': 'Edit|Write|MultiEdit|NotebookEdit|Bash', 'hooks': [lock]},
                                {'matcher': 'Bash', 'hooks': [push]},
@@ -236,16 +243,21 @@ class Install:
                                 'hooks': [{'type': 'command', 'command': self.hook_cmd('invariants.py'), 'timeout': 15,
                                            'onFailure': 'block'}]},
                                {'matcher': '*', 'hooks': [hold]}],
-                'PostToolUse': [{'matcher': '*', 'hooks': [guard, autosave]}],
-                'UserPromptSubmit': [{'hooks': [route, autosave]}],
+                'PostToolUse': [{'matcher': '*', 'hooks': [guard, autosave]}, {'matcher': '*', 'hooks': [awake_tool]}],
+                'PostToolUseFailure': [{'matcher': '*', 'hooks': [awake_tool]}],
+                'UserPromptSubmit': [{'hooks': [route, autosave]}, {'hooks': [awake]}],
                 'SessionStart': [{'hooks': [context]}, {'hooks': [project]}, {'hooks': [waiting]},
-                                 {'matcher': 'compact', 'hooks': [route]}],   # a compacted subagent hears the level again
+                                 {'matcher': 'compact', 'hooks': [route]},   # a compacted subagent hears the level again
+                                 {'matcher': 'compact|resume', 'hooks': [reports]}],
                 # `/compact yes` saves first, so a crash or timeout there blocks it; automatic compaction never waits
                 'PreCompact': [{'matcher': 'manual', 'hooks': [{**project, 'timeout': 120, 'onFailure': 'block'}]},
                                {'matcher': 'auto', 'hooks': [project]}],
-                'SubagentStart': [{'hooks': [context, route]}],
-                'SubagentStop': [{'hooks': [route]}, {'hooks': [lock]}],
-                'Stop': [{'hooks': [autosave, wrapup]}, {'hooks': [lock]}],
+                'SubagentStart': [{'hooks': [context, route]}, {'hooks': [awake]}],
+                'SubagentStop': [{'hooks': [route]}, {'hooks': [lock]}, {'hooks': [reports]}],
+                'Stop': [{'hooks': [autosave, wrapup]}, {'hooks': [lock]}, {'hooks': [awake]}, {'hooks': [reports]}],
+                'StopFailure': [{'hooks': [awake]}],   # an API error ends the turn, and Stop does not run then
+                # Stop does not run when the user interrupts. Claude Code ignores async on this event, so none is set
+                'Interrupt': [{'hooks': [{k: v for k, v in awake.items() if k != 'async'}]}],
                 'SessionEnd': [{'hooks': [lock]}]}
 
     # ---- steps
@@ -258,6 +270,9 @@ class Install:
         os.makedirs(os.path.join(self.h, 'launchd'), exist_ok=True)
         for f in ('menus.py', 'install.py', 'plugins.json', 'cheap-agent.md', 'launchd/local.claude-queue.plist.template'):
             shutil.copy2(os.path.join(REPO, 'harness', f), os.path.join(self.h, f))  # the installed install.py reads them too
+        os.makedirs(os.path.join(self.h, 'lid'), exist_ok=True)  # a closed lid: the owner runs install.sh there with sudo
+        for f in ('claude-awake.sh', 'local.claude-awake.plist', 'install.sh', 'uninstall.sh'):
+            shutil.copy2(os.path.join(REPO, 'harness', 'lid', f), os.path.join(self.h, 'lid', f))
         os.makedirs(os.path.join(self.h, 'rules'), exist_ok=True)
         for f in RULE_FILES:
             with open(os.path.join(REPO, 'harness', 'rules', f)) as src:

@@ -1,0 +1,119 @@
+<!DOCTYPE html>
+<title>{{TITLE}}</title>
+<meta name="claude:search" content="{{ABOUT}}">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<style>
+:root {
+  color-scheme: light;
+  --paper: #f6f1e7; --card: #fffdf8; --ink: #1d2230; --soft: #665f55; --line: #ddd3bf; --mark: #b8381b; --tint: #efe6d3;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    color-scheme: dark;
+    --paper: #14171f; --card: #1b1f2a; --ink: #e9e4d8; --soft: #a49d90; --line: #333a49; --mark: #ff8a5c; --tint: #242a38;
+  }
+}
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --paper: #14171f; --card: #1b1f2a; --ink: #e9e4d8; --soft: #a49d90; --line: #333a49; --mark: #ff8a5c; --tint: #242a38;
+}
+* { box-sizing: border-box; }
+body {
+  margin: 0; padding: 32px 18px 64px; background: var(--paper); color: var(--ink);
+  font: 16px/1.6 "Seravek", "Avenir Next", "Gill Sans", "Segoe UI", sans-serif; overflow-wrap: anywhere;
+}
+.wrap { max-width: 760px; margin: 0 auto; }
+h1, h2, h3, h4, h5, h6, .answer { font-family: "Iowan Old Style", "Palatino Linotype", Palatino, Georgia, serif; }
+h1 { font-size: clamp(1.8rem, 6vw, 2.7rem); line-height: 1.12; letter-spacing: -.015em; margin: 0 0 14px; }
+h2 { display: inline; font-size: 1.3rem; margin: 0; }
+h3, h4, h5, h6 { margin: 22px 0 6px; }
+header { border-bottom: 3px double var(--line); padding-bottom: 16px; }
+.stamp { display: flex; flex-wrap: wrap; gap: 4px 16px; align-items: baseline; color: var(--soft); font-size: .85rem; margin: 0; }
+.stamp b { color: var(--mark); border: 1.5px solid; border-radius: 4px; padding: 0 8px; transform: rotate(-2deg); }
+.note { margin: 10px 0 0; color: var(--soft); font-style: italic; }
+.answer { font-size: 1.14rem; margin: 24px 0; }
+a { color: var(--mark); text-underline-offset: 3px; }
+nav ol { display: flex; flex-wrap: wrap; gap: 8px; list-style: none; padding: 0; margin: 0 0 20px; }
+nav a { display: block; border: 1px solid var(--line); border-radius: 999px; padding: 2px 12px; text-decoration: none; font-size: .9rem; }
+nav a:hover { background: var(--tint); }
+details { background: var(--card); border: 1px solid var(--line); border-radius: 8px; margin: 14px 0; padding: 0 16px; }
+summary { cursor: pointer; padding: 12px 0; }
+summary::marker { color: var(--mark); }
+details[open] > summary { border-bottom: 1px solid var(--line); margin-bottom: 8px; }
+[id] { scroll-margin-top: 12px; }
+code { font: .87em ui-monospace, "SF Mono", Menlo, Consolas, monospace; background: var(--tint); border-radius: 4px; padding: 1px 5px; }
+pre { background: var(--tint); border-radius: 6px; padding: 12px; white-space: pre-wrap; }
+.path { display: inline-flex; align-items: baseline; max-width: 100%; }
+.path code { min-width: 0; }
+.path button { flex: none; }
+th { white-space: nowrap; }
+.none { color: var(--soft); }
+pre code { background: none; padding: 0; }
+blockquote { margin: 12px 0; padding-left: 14px; border-left: 3px solid var(--mark); color: var(--soft); }
+.scroll { overflow-x: auto; }
+table { border-collapse: collapse; width: 100%; font-size: .92rem; margin: 10px 0; overflow-wrap: normal; }
+th, td { border-bottom: 1px solid var(--line); padding: 6px 10px; text-align: left; vertical-align: top; }
+th { border-bottom: 2px solid var(--ink); }
+button, input { font: inherit; color: inherit; }
+button { cursor: pointer; background: none; border: 1px solid var(--line); border-radius: 4px; font-size: .72rem; margin-left: 5px; padding: 0 6px; color: var(--soft); }
+button:hover { color: var(--mark); border-color: var(--mark); }
+th[aria-sort] button { color: var(--mark); border-color: var(--mark); }
+input { width: 100%; background: var(--paper); border: 1px solid var(--line); border-radius: 6px; padding: 6px 10px; margin-top: 10px; }
+.history ul { list-style: none; padding: 0; }
+.history li { margin-bottom: 6px; }
+.history time { color: var(--soft); font-size: .85rem; margin: 0 8px; }
+</style>
+<div class="wrap">
+<header>
+<h1>{{HEADING}}</h1>
+<p class="stamp"><b>Version {{VERSION}}</b> <span>Updated {{UPDATED}}</span> <span>Made {{MADE}}</span></p>
+<p class="note">{{NOTE}}</p>
+</header>
+<main>{{CONTENT}}</main>
+<details open class="history" id="versions"><summary><h2>Versions</h2></summary><ul>{{HISTORY}}</ul></details>
+</div>
+<script>
+const reveal = hash => {
+  for (let el = document.getElementById(hash.slice(1)); el; el = el.parentElement)
+    if (el.tagName === 'DETAILS') el.open = true;
+};
+const number = s => { const bare = s.replace(/[,%$]/g, ''); return bare === '' ? NaN : Number(bare); };
+// numbers by value and ahead of words, so a mixed column still has one order
+const compare = (x, y) => {
+  const a = number(x), b = number(y);
+  if (!isNaN(a) && !isNaN(b)) return a - b;
+  if (isNaN(a) !== isNaN(b)) return isNaN(a) ? 1 : -1;
+  return x.localeCompare(y, undefined, { numeric: true });
+};
+reveal(location.hash);
+addEventListener('hashchange', () => reveal(location.hash));
+document.addEventListener('click', event => {
+  const link = event.target.closest('a[href^="#"]');
+  if (link) reveal(link.getAttribute('href'));
+  const copy = event.target.closest('button.copy');
+  if (copy) {
+    const say = word => { copy.textContent = word; setTimeout(() => { copy.textContent = 'copy'; }, 1500); };
+    const byHand = () => { getSelection().selectAllChildren(copy.previousElementSibling); say('selected'); };
+    if (navigator.clipboard) navigator.clipboard.writeText(copy.dataset.copy).then(() => say('copied'), byHand);
+    else byHand();
+  }
+  const sort = event.target.closest('button.sort');
+  if (sort) {
+    const th = sort.parentElement, table = th.closest('table'), body = table.tBodies[0];
+    const down = th.getAttribute('aria-sort') === 'ascending';
+    table.querySelectorAll('th').forEach(other => other.removeAttribute('aria-sort'));
+    th.setAttribute('aria-sort', down ? 'descending' : 'ascending');
+    const text = row => row.cells[th.cellIndex].textContent.trim();
+    body.append(...[...body.rows].sort((a, b) => (down ? -1 : 1) * compare(text(a), text(b))));
+  }
+});
+document.addEventListener('input', event => {
+  if (event.target.type !== 'search') return;
+  const wanted = event.target.value.toLowerCase();
+  const box = event.target.closest('.table'), rows = [...box.querySelector('tbody').rows];
+  for (const row of rows)
+    row.hidden = !row.textContent.toLowerCase().includes(wanted);
+  box.querySelector('.none').hidden = rows.some(row => !row.hidden);
+});
+</script>

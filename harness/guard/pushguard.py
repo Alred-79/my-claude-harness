@@ -157,7 +157,7 @@ def walk(command, here, env):
             if w[0] == 'pushd':
                 dirs.append(here)
             rest = w[2:] if w[1:2] == ['--'] else w[1:]
-            to = os.path.expanduser(rest[0] if rest else '~')
+            to = lock.expand(rest[0] if rest else '~')
             if unknown(to):
                 pass  # most often the repo's own root or $PWD: stay
             elif to.startswith('-'):
@@ -182,7 +182,7 @@ def walk(command, here, env):
                 if flag in DIR_FLAGS and rest:
                     value = rest.pop(0)
                     if not unknown(value):
-                        repo += [flag, os.path.expanduser(value)]
+                        repo += [flag, lock.expand(value)]
                 elif flag.startswith(('--git-dir=', '--work-tree=')):
                     if not unknown(flag):
                         repo.append(flag)
@@ -202,7 +202,7 @@ def walk(command, here, env):
                 elif a.startswith(('--source=', '-s=')):
                     source = a.split('=', 1)[1]
             if source and ('--push' in w or '--push=true' in w):
-                folder = here if unknown(source) else os.path.join(here, os.path.expanduser(source))
+                folder = here if unknown(source) else os.path.join(here, lock.expand(source))
                 yield 'create', folder, [], [], {}
     return here
 
@@ -279,7 +279,7 @@ def email_set(args):
 
 def repo_env(env):
     """The variables among `env` that pick the repo git reads."""
-    return {k: os.path.expanduser(env[k]) for k in ('GIT_DIR', 'GIT_WORK_TREE') if k in env and not unknown(env[k])}
+    return {k: lock.expand(env[k]) for k in ('GIT_DIR', 'GIT_WORK_TREE') if k in env and not unknown(env[k])}
 
 
 def is_bare(folder):
@@ -309,8 +309,11 @@ def git_in(folder, repo, extra=None):
     options = [word for setting in SAFE for word in ('-c', setting)]
 
     def git(*a):
-        r = subprocess.run(['git', *options, *repo, *a], cwd=folder, capture_output=True, text=True, errors='replace',
-                           timeout=TIMEOUT, stdin=subprocess.DEVNULL, env=env)
+        try:
+            r = subprocess.run(['git', *options, *repo, *a], cwd=folder, capture_output=True, text=True, errors='replace',
+                               timeout=TIMEOUT, stdin=subprocess.DEVNULL, env=env)
+        except (OSError, ValueError):   # a NUL byte or an over long word: git cannot be run with it, as a failed git
+            return ''
         return r.stdout.strip() if r.returncode == 0 else ''
     return git
 
@@ -493,7 +496,7 @@ def added_refs(git, folder, sub, args):
     elif sub == 'pull' and '--squash' not in args:
         source, *specs = plain_args(args, PICK_VALUED) or ['']
         specs = [s.lstrip('+').split(':')[0] for s in specs]
-        path = os.path.join(folder, os.path.expanduser(source))
+        path = os.path.join(folder, lock.expand(source))
         if source in git('remote').split():
             found = [f'refs/remotes/{source}/{s}' for s in specs]
         elif specs and os.path.isdir(path):
@@ -510,9 +513,12 @@ def outgoing(what, folder, repo, args, made, env):
     here = made and common_dir(git)
     changed = {}
     for sub, sub_folder, sub_repo, sub_args, sub_env in made:
-        new = sub == 'remote' and remote_change(sub_args)
-        if new and here and os.path.isdir(sub_folder) and common_dir(git_in(sub_folder, sub_repo, repo_env(sub_env))) == here:
-            changed.setdefault(new[0], {})[new[1]] = new[2]
+        try:
+            new = sub == 'remote' and remote_change(sub_args)
+            if new and here and os.path.isdir(sub_folder) and common_dir(git_in(sub_folder, sub_repo, repo_env(sub_env))) == here:
+                changed.setdefault(new[0], {})[new[1]] = new[2]
+        except (OSError, ValueError, subprocess.SubprocessError):
+            continue   # this step cannot be read; the push is still checked
     bad, added = set(), []
     head, created = None, {}  # what the command checks out before the push
 
@@ -600,6 +606,7 @@ def decide(hook):
     if not isinstance(command, str) or 'push' not in command:
         return None
     bad, made = set(), []
+    command = lock.as_written(command)
     for what, folder, repo, args, env in walk(command, hook.get('cwd') or os.getcwd(), {}):
         if what not in ('push', 'create'):
             made.append((what, folder, repo, args, env))

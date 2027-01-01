@@ -27,7 +27,7 @@ Claude Code also stops an agent at the `maxTurns` in its agent file, with no war
 - A PostToolUse hook does not run after a failed tool call. The next successful call catches up, since the count comes from the transcript. A message delivered while the agent is still running is a `queued_command` attachment, so it does not restart the count.
 
 ## Done-check
-One test per requirement in `harness/guard/tests.py` (class HandoffHook), a timing run for R5, and the full guard suite passes.
+One test per requirement in `harness/guard/test_handoff.py` (class HandoffHook), a timing run for R5, and the full guard suite passes.
 
 ## Check results
 - R1-R6: passed 2026-12-21, opus review of 42c04df (R1 failed, reopened, fixed in 2396266 and rechecked), tests.py HandoffHook, full suite 471 OK. Added time per tool call about 0.4 to 0.8 ms median, 1.0 ms p90, worst case 11 ms (timing.py against the fa8e90f tree).

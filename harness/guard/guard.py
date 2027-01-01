@@ -311,6 +311,12 @@ def waiting_chats(but=None):
             if names else '')
 
 
+def slow_note(hook):
+    """slowburn.note, imported here as it is wanted after a tool call only."""
+    import slowburn
+    return slowburn.note(hook)
+
+
 # --- the usage line: for State now in a wrap-up
 
 def usage_note(hook):
@@ -330,7 +336,7 @@ def usage_note(hook):
     if not line or line == last.get('line'):
         return ''
     for old in os.listdir(usage.STATE):   # chats that ended
-        if old.startswith('line-'):
+        if old.startswith(('line-', 'slow-')):
             try:
                 if time.time() - os.path.getmtime(burst.state_file(old)) > 7 * 86400:
                     burst.remove(old)
@@ -484,7 +490,7 @@ def main():
         if hook.get('hook_event_name') == 'PostToolUse' and hook.get('agent_id'):   # queued runs' workers too
             out = handoff_note(out, hook)
         if hook.get('hook_event_name') == 'PostToolUse':
-            for part in (reset_note, last_note, usage_note):
+            for part in (reset_note, last_note, usage_note, slow_note):
                 try:
                     out = add_context(out, 'PostToolUse', part(hook))
                 except Exception as e:

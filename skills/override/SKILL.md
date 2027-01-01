@@ -1,6 +1,6 @@
 ---
 name: override
-description: Lift every usage guard for all chats until the 5-hour window resets. `/override off` ends it early.
+description: Lift the usage reserve and the burst guard for all chats until the 5-hour window resets. The 36 agent cap and the disk floor stay. `/override off` ends it early.
 disable-model-invocation: true
 ---
 

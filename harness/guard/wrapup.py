@@ -105,8 +105,12 @@ def is_save(block):
 
 
 def is_lookup(block):
-    """A read-only lookup agent, which on its own is no task to wrap up."""
-    return (block.get('input') or {}).get('subagent_type') in LOOKUPS
+    """A read-only lookup agent or the page worker (rules/main.md), which on its own is no task to wrap up."""
+    given = block.get('input') or {}
+    return given.get('subagent_type') in LOOKUPS or bool(PAGE_WORKER.match(str(given.get('description', ''))))
+
+
+PAGE_WORKER = re.compile(r'Apps: page(?::|$)')   # not "Apps: page speed fix"
 
 
 # A list the save worker returned: a group of the list, then its first numbered item.
@@ -182,11 +186,85 @@ def called(lines):
 
 # The summary of a notice from an agent that ended its turn while its own workers run. Its report comes later.
 WAITS = re.compile(r'<summary>Agent ".*" is waiting on its own background work')
+# A first person line near the end of a result that says its writer still waits. Waiting on the user does not count.
+WAITING = re.compile(r'''(?imx)
+      \bI('m|\ am|'ll|\ will)\s+(still\s+|now\s+)?wait(ing)?\b(?!\s+(for|on)\s+(you\b|your\b|the\ (user|owner)))
+    | ^\W*(still\ )?waiting\ (for|on)\s+(?!you\b|your\b|the\ (user|owner))
+    # "is still running" in a sentence that does not deny it, as "nothing of mine is still running" does
+    | (^|[.!?]\s)((?!\b(nothing|none|no)\b|[.!?]\s).)*?\b(is|are)\ still\ (running|going)\b
+''')
+# How a tool result that left work running opens, by tool.
+STARTED = {'Agent': r'Async agent launched.*?agentId: ([\w-]+)', 'Task': r'Async agent launched.*?agentId: ([\w-]+)',
+           # The last two forms are a command that was moved there while it ran.
+           'Bash': r'Command (?:running in background with |(?:did not complete within its \S+ timeout and )?'
+                   r'was moved to the background \()ID: ([\w-]+)',
+           'Monitor': r'Monitor started \(task ([\w-]+)'}
 
 
-def news(entry, saves, handed, described=None):
+def outstanding(path, until):
+    '''The ids of the work that the agent whose transcript is at `path` started and had no end for by `until`: agents,
+    shell commands other than servers, and monitors. A transcript that cannot be read has none.'''
+    calls, live = {}, set()
+    try:
+        with open(path, errors='replace') as f:
+            lines = list(entries(f))
+    except OSError:
+        return live
+    for entry in lines:
+        if str(entry.get('timestamp') or '') > until:
+            break
+        content = (entry.get('message') or {}).get('content')
+        for block in content if isinstance(content, list) else []:
+            if not isinstance(block, dict):
+                continue
+            if block.get('type') == 'tool_use':
+                calls[block.get('id')] = block
+                continue
+            call = calls.get(block.get('tool_use_id')) if block.get('type') == 'tool_result' else None
+            if not call or block.get('is_error'):
+                continue
+            name, given, result = call.get('name'), call.get('input') or {}, text_of(block.get('content'))
+            if name == 'TaskStop':
+                live.discard(str(given.get('task_id')))
+            elif name == 'SendMessage':
+                if re.search(r'"success":\s*true', result) and re.search('queued for delivery|[Rr]esum', result):
+                    to = re.search(r'"resumedAgentId":\s*"([\w-]+)"', result)
+                    to = to[1] if to else str(given.get('to'))
+                    if to != 'main':  # the parent never reports back to its child
+                        live.add(to)
+            elif name in STARTED:
+                started = re.match(STARTED[name], result)
+                if started and not (name == 'Bash' and SERVER.search(str(given.get('command') or ''))):
+                    live.add(started[1])
+        if origin(entry).get('handback'):  # every line of an agent's transcript is a sidechain, so not handback()
+            live.discard(str(origin(entry).get('senderTaskId')))
+        note = text_of(said(entry)) if entry.get('type') in ('user', 'attachment') else ''
+        if note.startswith('<task-notification') and '<status>' in note and not WAITS.search(note.split('<result>', 1)[0]):
+            told = re.search('<task-id>([^<]*)</task-id>', note)
+            if told:
+                live.discard(told[1].strip())
+    return live
+
+
+def paused(entry, transcript):
+    '''Whether this task-notification only says that its agent ended a turn and has not finished: its summary or the
+    harness says it waits, or its result says so and the agent's own transcript still has work outstanding.'''
+    note = text_of(said(entry))
+    if not note.startswith('<task-notification'):
+        return False
+    if WAITS.search(note.split('<result>', 1)[0]) or entry.get('resultEndsInWaitingNote') \
+            or (entry.get('attachment') or {}).get('resultEndsInWaitingNote'):
+        return True
+    told = re.search(r'<task-id>\s*([\w-]+)\s*</task-id>', note)
+    if not told or '<status>completed</status>' not in note or not WAITING.search(report_text(entry)[-600:]):
+        return False
+    own = os.path.join(os.path.splitext(transcript)[0], 'subagents', f'agent-{told[1]}.jsonl')
+    return bool(outstanding(own, str(entry.get('timestamp') or '')))
+
+
+def news(entry, transcript, saves, handed, described=None):
     """Whether this entry is the report of a worker that is no save: a hand-back, or a task-notification that names
-    its agent, is no WAITS notice and does not only repeat a hand-back. A report of a worker whose call says "save
+    its agent, is no pause and does not only repeat a hand-back. A report of a worker whose call says "save
     list" (such as "Return the save list text") is a save's when it opens on a save list. `described` maps a worker's id to its call's description."""
     sender = handback(entry)
     note = text_of(said(entry))
@@ -196,7 +274,7 @@ def news(entry, saves, handed, described=None):
         return False
     if sender is not None:
         return sender not in saves
-    if WAITS.search(note.split('<result>', 1)[0]):
+    if paused(entry, transcript):
         return False
     told = re.search('<task-id>([^<]*)</task-id>', note)
     return bool(named) and not named[1].startswith('Save:') and not (told and told[1].strip() in handed and DELIVERED in note)
@@ -255,7 +333,7 @@ def unwrapped(transcript):
                     is_prompt(entry) or origin(entry).get('kind') == 'peer'
                     or text_of(said(entry)).startswith('<task-notification')):
                 due = answered = False
-            if news(entry, saves, handed, described) and (reporter(entry) or '') not in lookups \
+            if news(entry, transcript, saves, handed, described) and (reporter(entry) or '') not in lookups \
                     and not HANDED_ON.search(report_text(entry)):
                 due = True
     return due
@@ -359,7 +437,7 @@ def is_save_turn(transcript, last_message):
             start = entry
             if not is_prompt(entry) or not ANSWER.search(text_of(content)):
                 break
-    if start is None or news(start, saves, handed, called(lines)):
+    if start is None or news(start, transcript, saves, handed, called(lines)):
         return False
     said = text_of(start['message'].get('content'))
     command = ' '.join(re.sub('<[^>]*>', ' ', said).split())  # `<command-name>/save</command-name>` and the like
@@ -412,7 +490,7 @@ def run_size(transcript, since=None):
                 # The notification that only repeats a hand-back says so. A later one for that agent is news.
                 repeat = told and told[1].strip() in handed and 'report was delivered to you as a message' in note
                 report = sender not in saves if sender is not None else (
-                    notified and 'Agent "Save:' not in note and not repeat)
+                    notified and 'Agent "Save:' not in note and not repeat and not paused(entry, transcript))
                 if entry['type'] == 'user' and (notified or origin(entry).get('kind') == 'peer'):  # starts a turn
                     turn_calls, finished = 0, False
                 if report:  # a worker that reports, maybe after the wrap-up

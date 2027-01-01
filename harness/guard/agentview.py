@@ -1418,14 +1418,26 @@ def screen(now=None, state=None, projects=None, week=False):
                                'Sonnet or Haiku would do.'))
     headless = burst.headless()
     out = [first_line(len(counted) + len(headless))]
+    try:
+        import awake
+        out += filter(None, [awake.line(), awake.lid_line()])
+    except Exception:
+        pass   # the screen never breaks on it
     flag = paused and pause.held(now, state)
     if flag and flag['reason'] == 'usage':
         out.insert(0, f'PAUSED at {pause.hard()}% usage until {clock(flag["until"])}. It lifts by itself then, or type /unpause.')
+    elif flag and flag['reason'] == 'battery':
+        out.insert(0, f'PAUSED on low battery since {clock(paused)}. It lifts when the Mac is on mains, or type /unpause.')
     elif paused:
         out.insert(0, f'PAUSED by you since {clock(paused)} ({int((now - paused) // 60)} min). Type /unpause to continue.')
     if burst.lifted(state):   # /override is on
         import guard
         out += filter(None, [guard.waiting_chats()])
+    try:
+        import slowburn
+        warnings += slowburn.warnings(now, PROJECTS_NOW[0], {a['sid'] for a in counted} if not paused else set())
+    except Exception:
+        pass   # the screen never breaks on it
     if warnings:
         out += ['', 'Warnings'] + warnings
     ids, held_ids = ({(a['sid'], a['id']) for a in g if a['id']} for g in (counted, held))

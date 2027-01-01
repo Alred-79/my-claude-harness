@@ -42,13 +42,18 @@
    This holds under /quick and CLAUDE_MAIN_TOOLS=all too. Other workers keep `web-fetch` and their own web tools.
 12. Every Agent or Task call that starts a harness agent passes `model`, picked by the parent for the task (MODEL_PICK).
    A missing, empty or non-string model is sent back. Harness agents are HARNESS_AGENTS: the files in agents/ and the
-   two kept in skill folders. Claude Code's own agents (claude-code-guide, statusline-setup, web-fetch, Plan) need none.
+   two kept in skill folders, and so does Claude Code's `claude` (MODEL_DUE). Its other own agents (fork, Plan,
+   claude-code-guide, statusline-setup, web-fetch) need none.
    The frontmatter pin stays only as a fallback.
 13. An orchestrator whose brief names a project folder outside the working folders is told at its start that edits there
    raise a permission prompt and which setting stops that (folder_note). Nothing is refused for it.
 
 14. A main chat's job that a limit on agents at once refused is noted (hold_job), and the user's next message names it to
    the model once (held_line). It leaves when it is sent, dropped or a day old. No hook sends it.
+15. An Agent or Task call whose `model` is Opus, Fable or Mythos, of any type, needs a reason line in its prompt
+   (opus_reason, OPUS_REFUSAL), checked against the spawn log or the user's typed prompts (note_choice). It fails open.
+   While /heavy is on none is needed, and a stopped agent that had Opus only from it takes no message after (heavy_over).
+   At the usage reserve no message restarts a stopped or interrupted agent, whoever sends it (reserve_over).
 
 Running children are tracked per session. An allowed Agent call is recorded; SubagentStart binds it to the
 child's agent_id (the oldest unbound call of that type, since no hook field names a child's parent) and
@@ -57,11 +62,11 @@ again, but it keeps its slot until START_GRACE, so denials gain no extra agents.
 SubagentStop never arrives stops counting after RUN_TTL. Nesting depth is left to Claude Code: three layers
 below the main conversation by default (CLAUDE_CODE_MAX_SUBAGENT_SPAWN_DEPTH changes it).
 """
-import hashlib, itertools, json, os, re, sys, time
+import bisect, hashlib, itertools, json, os, re, stat, sys, time
 
 RUNNING = {'orchestrator': 10, 'other': 2}  # subagents running at once per parent; a main chat's limits are the next two
-ORCHESTRATORS_AT_ONCE = 4  # orchestrators one main chat runs at once
-AGENTS_AT_ONCE = 6  # agents one main chat started itself, orchestrators included and saves not, at once
+ORCHESTRATORS_AT_ONCE = 8  # orchestrators one main chat runs at once
+AGENTS_AT_ONCE = 10  # agents one main chat started itself, orchestrators included and saves not, at once
 ORCHESTRATOR_SPAWNS = 15  # spawns per orchestrator task: helpers, builders, up to 4 review rounds and their fixes
 DUPLICATE_WINDOW = 600  # seconds a running identical spawn counts as a duplicate (bounds a missed SubagentStop)
 START_GRACE = 300  # seconds an allowed spawn counts as running before its SubagentStart arrives
@@ -94,9 +99,47 @@ HARNESS_AGENTS = frozenset({
     'hypothesis-investigator',   # skills/fix-issue/agents/, a brief the skill pastes, covered in case it is installed
 })
 WEB_AGENTS = ('web-researcher', 'research-worker')
+MODEL_DUE = HARNESS_AGENTS | {'claude'}  # rule 12
 MODEL_PICK = ('Not started: pass `model` for `{kind}`, picked by the task: `haiku` for a decided edit or lookup, '
-              '`sonnet` by default, `opus` for hard design, guard code, security or data loss. Send the same call again '
+              '`sonnet` by default, `opus` only with an `Opus:` reason line in the prompt. Send the same call again '
               'with it.')
+OPUS_MODEL = re.compile(r'opus|fable|mythos')
+OPUS_LINE = re.compile(r'^[ \t]*Opus:[ \t]*(retry|decision|guard-review|user)\b(.*)$', re.M)
+OPUS_REFUSAL = ('Not started: `{model}` needs a reason that checks out. Pass `model: "sonnet"` instead, or put one of '
+                'these lines in the prompt, on a line of its own without the dash:\n'
+                '- Opus: retry "<description of the failed spawn>": <what was tried and how it failed>\n'
+                '- Opus: decision: <what is unclear> | if wrong: <what it costs>\n'
+                '- Opus: guard-review: <what the code deletes or guards>\n'
+                '- Opus: user "<the user\'s words>"\n'
+                'Fill the <...> parts in your own words. A retry names a Sonnet run of this chat that has ended. '
+                'Only `review-worker` and `security-worker` may use guard-review.')
+UNFILLED = re.compile('|'.join(map(re.escape, (   # only the placeholders the refusal and routing.md show
+    '<description of the failed spawn>', '<what was tried and how it failed>', '<what is unclear>', '<what it costs>',
+    '<what the code deletes or guards>', "<the user's words>", '<...>'))))
+# A `user` quote is negated when one of these, any "n't" word or "instead of" is anywhere before the model name in its
+# clause, outside the positive idioms of `excused`.
+NEGATORS = frozenset(('not no never neither nor stop without avoid quit cannot dont doesnt didnt isnt arent aint cant wont '
+                      'wouldnt shouldnt couldnt mustnt neednt').split())
+OPUS_SAID_NO = ('Not started: the user said no to Opus, in the quoted words or in a later message, so `{model}` is refused. '
+                'Pass `model: "sonnet"`, or the user types `use opus` again.')
+# A later message takes an earlier yes back only with a negated clause that reads as an instruction: it starts, after
+# LEAD words, with ORDER, and is no question.
+LEAD = frozenset(('actually ok okay please pls and so but now also wait hey sorry claude then just yes oh well from on '
+                  'going forward again make sure be').split())
+ORDER = re.compile(r"(?:don'?t|never|stop|quit|avoid|without|use|run|spawn|start|switch|go|keep|send|put|launch|do not"
+                   r"|let'?s not|i (?:don'?t|do not|never) want|i said (?:no|don'?t|do not|never|stop)"
+                   r"|(?:can|could|would) you (?:please )?(?:stop|not)"
+                   r"|you (?:shouldn'?t|should not|can'?t|cannot|must not|mustn'?t|may not|won'?t|will not|are not allowed))(?!\S)"
+                   r"|no (?:(?:more|agents?|workers?|subagents?|on) )*(?=\S*(?:opus|fable|mythos))"
+                   r"|not (?=\S*(?:opus|fable|mythos))")
+# Words after "for" or "on" that name no job of its own, so the "no" is for everything.
+NO_JOB = frozenset(('for on now the a an this that these those it anything any everything all rest of session chat moment today '
+                    'time being more ever again please agents agent subagents workers worker work job jobs task tasks '
+                    'stuff things anymore me my our cost costs money reason reasons budget').split())
+RESERVE_OVER = ('Not sent: usage is at the reserve mark, and this message would restart a stopped agent. Wait for the '
+                'reset, or let the user lift the reserve with /override.')
+HEAVY_OVER = ('Not sent: this agent had Opus only because of /heavy, which has ended. Start a fresh one with '
+              '`model: "sonnet"` and give it what is left to do.')
 APPS = 'apps:'  # a description that starts so marks a job for the user's connected apps
 RETRY = 'retry:'  # a prompt that repeats a brief on purpose, after a run that ended without a report
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -114,6 +157,20 @@ def main_model(transcript_path):
 def deny(reason):
     return {'hookSpecificOutput': {'hookEventName': 'PreToolUse', 'permissionDecision': 'deny',
                                    'permissionDecisionReason': reason}}
+
+
+def unchecked(path):
+    """Whether the path cannot be checked: it holds a NUL byte or a lone surrogate, which Node writes as U+FFFD while
+    Python turns U+DC80 to U+DCFF into raw bytes. A missing, over long or looping path can be checked."""
+    if re.search('[\ud800-\udfff]', path):
+        return True
+    try:
+        os.lstat(os.path.expanduser(path))
+    except ValueError:
+        return True
+    except OSError:
+        pass
+    return False
 
 
 def locked_file(path):
@@ -205,17 +262,28 @@ def hands(name, *args):
 
 
 def typed_pause(command):
-    """The reply to a typed /pause or /unpause. Any failure clears the flag, so a broken pause holds nothing."""
+    """(the reply to a typed /pause or /unpause, whether it failed). Any exception clears the flag, so a broken pause holds
+    nothing. A /pause that could not write returns normally, and is told by the user's hold not standing after it."""
     sys.path.insert(0, HERE)
     import pause
     try:
-        return pause.pause(state=STATE) if command == '/pause' else pause.unpause(state=STATE)
+        if command == '/unpause':
+            return pause.unpause(state=STATE), False
+        text = pause.pause(state=STATE)
+        return text, (pause.held(state=STATE) or {}).get('reason') != 'user'
     except Exception as e:
         try:
             os.remove(pause.flag_path(STATE))
         except OSError:
             pass
-        return f'{command} failed ({type(e).__name__}). Nothing is held.'
+        return f'{command} failed ({type(e).__name__}). Nothing is held.', True
+
+
+def answered(head, text):
+    """The answer to a typed command, given in the model's place. Claude Code shows a block as a hook blocking the prompt,
+    so `head` first names what follows, and the typed prompt is left out of the message."""
+    return {'decision': 'block', 'reason': head + text,
+            'hookSpecificOutput': {'hookEventName': 'UserPromptSubmit', 'suppressOriginalPrompt': True}}
 
 
 def running(s, now):
@@ -365,6 +433,33 @@ def main_full(kind, spawns, now):
     return None
 
 
+def run_of(records, to):
+    """The record a message to `to` reaches: the agent with that id, else the latest one started with that name."""
+    if not to:
+        return None
+    return (next((s for s in records if s.get('child') == to), None)
+            or max((s for s in records if s.get('child') and s.get('name') == to), key=lambda s: s['t'], default=None))
+
+
+def reserve_over(hook, to):
+    """Why a message may not restart the stopped agent `to` at the usage reserve, or None. guard.py refuses only new
+    agents there. Any error lets it through."""
+    try:
+        if not reserve_reached():
+            return None
+        import guard   # reserve_reached put HERE on the path
+        if guard.reserve_off():
+            return None
+        with open(SpawnLog(hook.get('session_id')).path) as f:
+            data = json.load(f)
+        known = run_of(sound(data['spawns']) + sound(data.get('ended') or [])[::-1], to)
+        if not known or not (known.get('stopped') or interrupted(known, limits=True)):
+            return None
+        return RESERVE_OVER
+    except Exception:
+        return None
+
+
 def restart_full(hook, to):
     """Why a main chat's message may not restart its own stopped agent `to` now, or None. A running, unknown or unclear
     target goes through, and so does any error. It only reads the log, so two restarts sent at once may both pass."""
@@ -372,7 +467,7 @@ def restart_full(hook, to):
         with open(SpawnLog(hook.get('session_id')).path) as f:
             data = json.load(f)
         spawns, now = sound(data['spawns']), time.time()
-        known = next((s for s in spawns + sound(data.get('ended') or [])[::-1] if to and s.get('child') == to), None)
+        known = run_of(spawns + sound(data.get('ended') or [])[::-1], to)
         if (not known or known.get('parent') != 'main' or known.get('save')
                 or not (known.get('stopped') or interrupted(known, limits=True))):
             return None
@@ -383,7 +478,26 @@ def restart_full(hook, to):
             runs = burst.headless()
             if len(burst.subagents()) + len(runs) >= burst.AT_ONCE:
                 reason = burst.refusal(runs)
+        if not reason:   # a full disk stops a restart as it stops a new agent (cleanup.md R8)
+            import cleanup
+            reason = cleanup.full()
         return reason
+    except Exception:
+        return None
+
+
+def heavy_over(hook, to):
+    """Why a message may not restart the stopped agent `to`, which had its Opus model only from a /heavy that has ended,
+    or None. Any error lets it through."""
+    try:
+        with open(SpawnLog(hook.get('session_id')).path) as f:
+            data = json.load(f)
+        known = run_of(sound(data['spawns']) + sound(data.get('ended') or [])[::-1], to)
+        if not known or not known.get('heavy') or not (known.get('stopped') or interrupted(known, limits=True)):
+            return None
+        sys.path.insert(0, HERE)
+        import burst
+        return None if burst.in_force('heavy.json') else HEAVY_OVER
     except Exception:
         return None
 
@@ -510,7 +624,186 @@ def held_line(hook, quick):
         return None
 
 
-def check_spawn(hook, kind, prompt, description='', full=None, at_once=False):
+def chosen_path(session):
+    """Where a chat's latest typed prompts that name an Opus model are kept, for the `Opus: user` line."""
+    return os.path.join(STATE, 'opus-' + re.sub(r'[^\w-]', '', str(session))[:100] + '.json')
+
+
+def chosen(session):
+    try:
+        with open(chosen_path(session)) as f:
+            return [p for p in json.load(f) if isinstance(p, str)]
+    except (OSError, ValueError, TypeError):
+        return []
+
+
+def around(prompt, marks, size=20000):
+    """At most `size` characters of `prompt`: the text around each place in `marks`, as wide as fits, newest first."""
+    marks = marks[-90:]   # 90 windows of the narrowest width still fit
+
+    def cut(reach):
+        spans = []
+        for at in marks:
+            a, b = max(0, at - reach), min(len(prompt), at + reach)
+            if spans and a <= spans[-1][1]:
+                spans[-1][1] = b
+            else:
+                spans.append([a, b])
+        return '\n'.join(prompt[a:b] for a, b in spans)
+
+    low, high = 100, max(100, len(prompt))
+    while low < high:
+        mid = (low + high + 1) // 2
+        low, high = (mid, high) if len(cut(mid)) <= size else (low, mid - 1)
+    return cut(low)
+
+
+def note_choice(hook):
+    """UserPromptSubmit: keep what the user typed around an Opus model's name. Never raises."""
+    try:
+        sys.path.insert(0, HERE)
+        import burst, guard
+        prompt, session = str(hook.get('prompt') or ''), hook.get('session_id')
+        found = [m.start() for m in re.finditer(OPUS_MODEL.pattern, prompt, re.I)]
+        if (not found or not session or hook.get('agent_id') or guard.is_report(prompt)
+                or os.environ.get('CLAUDE_UNATTENDED') or burst.unattended()):   # ps last
+            return
+        os.makedirs(STATE, exist_ok=True)
+        kept = (chosen(session) + [around(prompt, found)])[-20:]   # read before the open below empties the file
+        with open(chosen_path(session), 'w') as f:
+            json.dump(kept, f)
+    except Exception as e:
+        print(f'opus choice: {e}', file=sys.stderr)
+
+
+def said_enough(text, words=3):
+    """Whether a part of a reason line has real words in it. Dots and punctuation are none."""
+    return sum(bool(re.search(r'[^\W_]', w)) for w in text.split()) >= words
+
+
+def clause_words(text):
+    """The words of `text`, for each the number of the clause it is in, and the clauses that end in "?"."""
+    words, clauses, clause, asked = [], [], 0, set()
+    for token in re.findall(r"[\w']+|[.!?;:,\n]", text.lower().replace('\u2019', "'")):
+        if token in '.!?;:,\n':
+            if token == '?':
+                asked.add(clause)
+            clause += 1
+        elif token.strip("'"):
+            words.append(token.strip("'"))
+            clauses.append(clause)
+    return words, clauses, asked
+
+
+def excused(words, clauses, start, j):
+    """Whether the negator at `j`, in the clause that starts at `start`, is part of an idiom that asks for something."""
+    before = words[max(start, j - 2):j]
+    after = [w for w, c in zip(words[j + 1:j + 3], clauses[j + 1:j + 3]) if c == clauses[j]]
+    return (after[:1] == ['hesitate']
+            or (words[j], after[:1]) in (('not', ['enough']), ('no', ['problem']))
+            or after == ['stop', 'until']
+            or words[j] == 'stop' and after[:1] == ['until'] and before[-1:] in (['not'], ["don't"], ['dont'])
+            or before == ['if', 'sonnet']
+            or before[-1:] == ['why'] and (j - start == 1
+                                           or j - start == 2 and before[0] in ('so', 'and', 'but', 'ok', 'okay')))
+
+
+def negators(words, clauses):
+    """For each clause that has one, where its first negator is. A model named after it is refused."""
+    first, start = {}, 0
+    for j, word in enumerate(words):
+        if clauses[j] != clauses[start]:
+            start = j
+        if ((word in NEGATORS or word.endswith("n't") or words[j:j + 2] == ['instead', 'of'])
+                and clauses[j] not in first and not excused(words, clauses, start, j)):
+            first[clauses[j]] = j
+    return first
+
+
+def told_no(words, clauses, asked, first, family, granted):
+    """The last clause of a message that tells us not to use the model, or -1. A question or a complaint is none, nor
+    is a "no for" or "no on" a job that shares no word with `granted`, what the user said yes in."""
+    last = -1
+    for at, word in enumerate(words):
+        clause = clauses[at]
+        if family not in word or clause == last or clause in asked or first.get(clause, at) >= at:
+            continue
+        a, b = bisect.bisect_left(clauses, clause), bisect.bisect_right(clauses, clause)
+        while a < b and words[a] in LEAD:
+            a += 1
+        rest = words[at + 1:b]
+        start = next((i for i, w in enumerate(rest) if w in ('for', 'on')), len(rest))
+        job = set(rest[start:]) - NO_JOB
+        if ORDER.match(' '.join(words[a:b])) and (not job or job & granted):
+            last = clause
+    return last
+
+
+def typed_choice(quote, family, prompts):
+    """True when the user typed `quote`, which names the model `family`, and did not take it back; False when they typed
+    it with a no, or said no later (`told_no`); None when they never typed it.
+
+    A word rule, no more. A question or complaint that names the model is no "no", and one that holds the quote
+    ("how much does opus cost") reads as a choice."""
+    said = clause_words(quote)[0]
+    name = next((i for i, w in enumerate(said) if family in w), None)
+    if name is None:
+        return None
+    stands, typed, granted = False, False, set(said)
+    for prompt in prompts:
+        words, clauses, asked = clause_words(prompt)
+        first, found = negators(words, clauses), set()
+        for i in range(len(words) - len(said) + 1):
+            if words[i:i + len(said)] != said:
+                continue
+            typed = True
+            if first.get(clauses[i + name], i + name) >= i + name:
+                found.add(clauses[i + name])
+        yes = max(found, default=-1)
+        granted.update(w for w, c in zip(words, clauses) if c in found and w not in NO_JOB)
+        no = told_no(words, clauses, asked, first, family, granted)
+        if yes > no:
+            stands = True
+        elif no >= 0:
+            stands = False
+    return stands if typed else None
+
+
+def opus_reason(kind, model, prompt, records, session, now):
+    """Why this call may not run on `model`, an Opus one, or None when a line of its prompt gives a reason that checks
+    out. `records` are the chat's spawn records, running and ended."""
+    refusal = OPUS_REFUSAL
+    for why, rest in OPUS_LINE.findall(str(prompt or '')):
+        rest = rest.strip()
+        if UNFILLED.search(rest):   # a format pasted as it is
+            continue
+        if why == 'retry':
+            said = re.match(r'"(.*?)"[ \t]*:(.*)', rest)
+            if not said or not said_enough(said[2]):
+                continue
+            tries = [s for s in records if s.get('desc') == one_line(said[1])]
+            last = max(tries, key=lambda s: s['t'], default={})
+            if (last.get('child') and 'sonnet' in str(last.get('model') or '')
+                    and (last.get('stopped') or interrupted(last, limits=True) or not active(last, records, now))):
+                return None
+        elif why == 'decision':
+            unclear, _, cost = rest.lstrip(':').partition('| if wrong:')
+            if said_enough(unclear) and said_enough(cost):
+                return None
+        elif why == 'guard-review':
+            if kind in ('review-worker', 'security-worker') and said_enough(rest.lstrip(':')):
+                return None
+        else:
+            said = re.match(r'"(.*)"', rest)
+            stands = said and typed_choice(said[1], OPUS_MODEL.search(model)[0], chosen(session))
+            if stands:
+                return None
+            if stands is False:
+                refusal = OPUS_SAID_NO
+    return refusal.format(model=model)
+
+
+def check_spawn(hook, kind, prompt, description='', full=None, at_once=False, model=None, name=None):
     """The reason to deny this Agent call, or None after recording it as running. `full` is burst.py's reason, given when
     nothing about this call itself rules it out, and `at_once` says that it is the limit across all chats."""
     session = hook.get('session_id')
@@ -527,6 +820,18 @@ def check_spawn(hook, kind, prompt, description='', full=None, at_once=False):
     with SpawnLog(session) as log:
         # An agent's own children count against its own limit whatever became of the agents above it.
         spawns = sound(log.data['spawns'])
+        model, by_heavy = str(model or '').strip().lower(), False
+        try:   # rule 15; an error here lets the call through
+            if OPUS_MODEL.search(model):
+                why = opus_reason(kind, model, prompt, spawns + sound(log.data.get('ended') or []), session, now)
+                if why:
+                    sys.path.insert(0, HERE)
+                    import burst
+                    by_heavy = bool(burst.in_force('heavy.json'))
+                    if not by_heavy:
+                        return why
+        except Exception as e:
+            print(f'opus check: {e}', file=sys.stderr)
         mine = [s for s in spawns if s.get('parent') == parent and active(s, spawns, now)
                 and not interrupted(s, limits=True)]
         if tier == 'orchestrator':
@@ -557,7 +862,9 @@ def check_spawn(hook, kind, prompt, description='', full=None, at_once=False):
                 hold_job(hook, kind, text, description)
             return full
         log.data['spawns'].append({'parent': parent, 'type': kind, 'prompt': text, 't': now, 'save': save,
-                                   'desc': one_line(description)})
+                                   'desc': one_line(description), 'model': model,
+                                   **({'name': str(name)} if name else {}),
+                                   **({'heavy': True} if by_heavy else {})})
         log.data['counts'][parent] = log.data['counts'].get(parent, 0) + 1
         if tier == 'main':
             job_sent(hook, text, description)
@@ -588,7 +895,8 @@ def start_spawn(hook, kind, args):
         except Exception as e:
             print(f'burst guard: {e}', file=sys.stderr)
             full = None
-        return check_spawn(hook, kind, args.get('prompt'), args.get('description'), full, at_once)
+        return check_spawn(hook, kind, args.get('prompt'), args.get('description'), full, at_once, args.get('model'),
+                           args.get('name'))
 
 
 def send_back(kind, args):
@@ -612,7 +920,7 @@ def send_back(kind, args):
     # rule 3, and rule 12 for a missing model (a browser-worker without one gets MODEL_PICK below)
     if (kind in WEB_AGENTS or (kind == 'browser-worker' and model)) and not re.search(r'sonnet|haiku', model):
         return f'Not started: `{kind}` runs on Sonnet. Send the same call again with `model: "sonnet"`.'
-    if kind in HARNESS_AGENTS and not model:   # rule 12
+    if kind in MODEL_DUE and not model:   # rule 12
         return MODEL_PICK.format(kind=kind)
     return None
 
@@ -774,11 +1082,47 @@ def skill_read(args):
             or inside(path, os.environ.get('CLAUDE_SKILL_DIR', '')))
 
 
-def skill_use(tool, args):
-    """Whether main is only reading a skill's own files, or reading and writing its plan-mode plan."""
-    if tool in ('Read', 'Write', 'Edit') and plan_file(args):
+def report_read(args):
+    """Whether a Read targets a stored orchestrator report (reports.py): a regular *.md right inside <STATE>/reports."""
+    path = str(args.get('file_path', ''))
+    if not path or '..' in path.split(os.sep):
+        return False
+    path = real(path)
+    return (path.endswith('.md') and os.path.dirname(path) == real(os.path.join(STATE, 'reports'))
+            and os.path.isfile(path))
+
+
+def memory_file(args, transcript):
+    """Whether a file is this chat's own memory: a *.md right inside the memory/ folder next to its transcript, there or
+    not yet, reached through no link. The transcript names the project, as a chat's cwd can move. A chat started in a
+    subfolder or worktree of a git repo keeps its memory under the repo's folder instead, so it is refused."""
+    path = args.get('file_path')
+    if not (isinstance(path, str) and isinstance(transcript, str) and os.path.isabs(transcript)
+            and transcript.endswith('.jsonl') and '..' not in transcript.split(os.sep)):
+        return False
+    projects, path = os.path.join(config_dir(), 'projects'), os.path.expanduser(path)
+    folder, name = os.path.dirname(transcript), os.path.basename(path)
+    own = os.path.basename(folder)
+    if real(os.path.dirname(folder)) != real(projects) or not name.endswith('.md'):
+        return False
+    wanted = os.path.join(real(projects), own, 'memory', name)   # any link on the way makes real(path) differ
+    if path not in (wanted, os.path.join(projects, own, 'memory', name)) or real(path) != wanted:
+        return False
+    try:
+        found = os.lstat(path)
+    except FileNotFoundError:
         return True
-    return tool == 'Read' and skill_read(args)
+    except OSError:
+        return False
+    return stat.S_ISREG(found.st_mode) and found.st_nlink == 1   # a hard link writes to its other name too
+
+
+def skill_use(tool, args, transcript):
+    """Whether main is only reading a skill's own files or a stored report, or reading and writing its plan-mode plan or
+    its memory."""
+    if tool in ('Read', 'Write', 'Edit') and (plan_file(args) or memory_file(args, transcript)):
+        return True
+    return tool == 'Read' and (skill_read(args) or report_read(args))
 
 
 def reserve_reached():
@@ -792,9 +1136,9 @@ def reserve_reached():
         return False
 
 
-def main_tool_limit(tool, args):
+def main_tool_limit(tool, args, transcript):
     """The reason the main conversation may not use this tool itself, or None."""
-    if (tool in MAIN_TOOLS or skill_use(tool, args) or os.environ.get('CLAUDE_MAIN_TOOLS') == 'all'
+    if (tool in MAIN_TOOLS or skill_use(tool, args, transcript) or os.environ.get('CLAUDE_MAIN_TOOLS') == 'all'
             or os.environ.get('CLAUDE_UNATTENDED') or reserve_reached()):
         return None
     pick = 'a `model` picked by the task and '
@@ -1790,6 +2134,123 @@ def orchestrator_net(command):
         NET_DEADLINE[0] = float('inf')
 
 
+def wipe_news(hook, prompt):
+    """The report of a finished /wipe, for the next prompt the user types. wipe.news hands it out once, so a prompt the
+    user did not type must not reach it. It looks at the process list itself, and only when a report waits."""
+    try:
+        import burst, guard
+        if hook.get('agent_id') or guard.is_report(prompt) or burst.marked_unattended():
+            return None
+        import wipe
+        news = wipe.news(hook)
+        return f'Show the user this report of their /wipe as it is:\n{news}' if news else None
+    except Exception:
+        return None
+
+
+# What starts a wipe from a shell (spec wipe.md R2). `wipe.py list` only prints the plan, so it stays free.
+WIPE_FILE = r'(?<![\w-])wipe\.py\b'
+NOT_LIST = r"""(?!["']?[ \t]+["']?list(?![\w-]))"""
+WIPE_PYTHON = r'\b(?:(?:python|pypy)[\d.]*|uvx|uv\s+run)\b'
+
+
+# the command as a word, not a folder or file of that name
+WIPE_SLASH = r'(?<![\w./~-])/wipe(?![\w/-]|\.\w)'
+# programs that type keys into another program, and the bare word they would type
+WIPE_TYPERS = (r'(?<![\w-])(?:send-keys|osascript|xdotool|cliclick|pexpect|sendline)(?![\w-])'
+               r'|\bscreen\b[^\n]{0,200}?-X\s+(?:stuff|readbuf|paste)'
+               r'|\btmux\b[^\n]{0,200}?\b(?:paste-buffer|set-buffer|load-buffer|send|pasteb|setb)\b|\bexpect\s+(?:-c\b|<<)')
+WIPE_WORD = r'(?<![\w.-])/?wipe(?![\w./-])'
+# tools whose text arrives later as a prompt of its own, so the command anywhere in it counts
+SCHEDULERS = r'ScheduleWakeup|CronCreate|RemoteTrigger|SlashCommand|mcp__.*(?:schedul|cron|trigger|send_later|remind).*'
+FILE_TOOLS = ('Read', 'Grep', 'Glob', 'Edit', 'Write', 'MultiEdit', 'NotebookEdit', 'LSP')
+
+
+def strings(value):
+    """Every string in a tool's input, however deep."""
+    if isinstance(value, str):
+        yield value
+    elif isinstance(value, (dict, list)):
+        for item in value.values() if isinstance(value, dict) else value:
+            yield from strings(item)
+
+
+def only_looks(command):
+    """Whether a shell command only reads, searches or writes a doc, with the exemptions of handslevel.forges."""
+    import burst, handslevel, pause
+    return bool(burst.PLAIN.fullmatch(command) or burst.searches(command) or handslevel.LOOKING.fullmatch(command)
+                or pause.writes_doc(command))
+
+
+def touches_wipe_state(tool, args, cwd):
+    """Whether a tool call could write in the state folder of /wipe, where a file it made would pass as the token of a
+    typed /wipe. It knows a path argument and the usual names of the folder in a shell command, not every way."""
+    if tool in ('Read', 'Grep', 'Glob', 'LSP') or not isinstance(args, dict):
+        return False
+    if tool in ('Bash', 'Monitor'):
+        command = str(args.get('command'))
+        if only_looks(command):
+            return False
+        joined = command.replace('\\\n', '')
+        folder = '|'.join(['guard/+state', 'CLAUDE_GUARD_STATE'] + [re.escape(p) for p in {STATE, real(STATE)}])
+        return bool(re.search(r'state/+(?:\./+)*wipe(?![\w.-])', joined, re.I)
+                    or re.search(folder, joined, re.I) and re.search(r'wipe|token-', joined, re.I))
+    held = real(os.path.join(STATE, 'wipe')).casefold()
+    for key, value in args.items():
+        if str(key).lower().endswith('path') and isinstance(value, str):
+            path = real(os.path.join(str(cwd or ''), os.path.expanduser(value))).casefold()
+            if path == held or path.startswith(held + os.sep):
+                return True
+    return False
+
+
+def starts_wipe(tool, args):
+    """Whether a tool call would start /wipe in the user's place: a prompt that starts with it, the wipe skill, or a shell
+    command that types it into the user's hooks or claude, or runs or imports wipe.py. Reading, searching and editing
+    stay free, with the exemptions of handslevel.forges. It refuses the known ways in, not every way."""
+    if not isinstance(args, dict):
+        return False
+    if tool in ('Bash', 'Monitor'):
+        import burst, handslevel
+        command = str(args.get('command'))
+        if only_looks(command):
+            return False
+        joined = command.replace('\\\n', '')
+        def has(pattern):
+            return re.search(pattern, joined, re.I | re.M)
+        if len(command) > handslevel.LOOK_CAP:
+            joined = re.sub(r'[ \t]+', ' ', joined)
+            return bool(has(WIPE_FILE) or has(r'/wipe(?![\w-])') or has(r'\bimport wipe\b')
+                        or has(WIPE_TYPERS) and has(WIPE_WORD))
+        run = WIPE_FILE + NOT_LIST
+        by_path = r"""["']?[^\s;&|<>"'({]*""" + run
+        return bool(burst.types_command(joined, 'wipe')
+                    or has(WIPE_TYPERS) and has(WIPE_WORD)
+                    or has(r'(?<![\w./-])claude(?![\w./-])') and has(WIPE_SLASH)
+                    or has(r'\bcq["\']?\s+(?:run|add)\b') and (has(WIPE_SLASH) or has(r'\s--\s+' + handslevel.BEFORE + by_path))
+                    or has(r"""(?:-exec(?:dir)?|\b(?:ba|z|da)?sh\s+-\w*c|\beval)\s+["']?""" + handslevel.BEFORE + by_path)
+                    or has(WIPE_PYTHON) and has(WIPE_FILE)
+                    and has(r'\b(?:exec|execfile|system|popen|spawn\w*|execv\w*|subprocess\.\w+)\(')
+                    or has(WIPE_PYTHON + r'[^;&|\n]{0,300}?' + run)
+                    or has(r'(?:^|[;&|({]|\b(?:exec|then|do)\b)[^\S\n]*' + handslevel.BEFORE
+                           + r"""["']?[^\s;&|<>"'({]*""" + run)
+                    or has(run + r'[^;&\n]{0,300}?(?<!\|)\|(?!\|)[^;&|\n]{0,100}?' + WIPE_PYTHON)
+                    or has(r"""<[ \t]*["']?[^\s;&|<>]{0,300}?""" + run + r'[^;&|\n]{0,300}?' + WIPE_PYTHON)
+                    or has(r'\b(?:import|from)\s+(?:[\w.]+\s*,\s*)*wipe(?![\w-])')
+                    or has(r'(?<!\bgit commit )-m\s*wipe(?![\w-])')   # a commit message, not python's -m
+                    or has(r'__import__|importlib|import_module|runpy|run_path|run_module') and has(r'\bwipe\b'))
+    if tool == 'Skill' and re.match(r'\s*/?(?:[\w.-]+:)?wipe(?![\w-])', str(args.get('skill')), re.I):
+        return True
+    if tool in FILE_TOOLS:   # only the two files whose text a chat later runs as a prompt
+        target = str(args.get('file_path'))
+        return bool(tool not in ('Read', 'Grep', 'Glob', 'LSP')
+                    and re.search(r'\.claude/(?:scheduled_tasks\.json|loop\.md)$', target, re.I)
+                    and any(re.search(WIPE_SLASH, text, re.I) for text in strings(args)))
+    if tool == 'Skill' or re.fullmatch(SCHEDULERS, str(tool), re.I):
+        return any(re.search(WIPE_SLASH, text, re.I) for text in strings(args))
+    return any(re.match(r'\s*/wipe(?![\w-])', text, re.I) for text in strings(args))
+
+
 def decide(hook):
     if hook.get('hook_event_name') == 'UserPromptSubmit':
         sys.path.insert(0, HERE)
@@ -1799,25 +2260,38 @@ def decide(hook):
         if view:   # answered here: the prompt never reaches the model, so no tool runs
             try:
                 import agentview
-                return {'decision': 'block', 'reason': agentview.screen(week=bool(view.group(1)))}
+                return answered('Your /agentview screen:\n', agentview.screen(week=bool(view.group(1))))
             except Exception:
                 return {'decision': 'block', 'reason': 'agentview could not read the logs.'}
+        if re.fullmatch(r'/wipe(?: (?:list|status))?', prompt.strip()):   # spec wipe.md R1; answered here like /agentview
+            try:
+                import wipe
+                text = wipe.typed(hook)
+            except Exception:   # it may have started deleting before it failed
+                return {'decision': 'block', 'reason': '/wipe failed, type /wipe status to see what it did.'}
+            if text is None:
+                return {'decision': 'block', 'reason': '/wipe was not run, only the user can run it, by typing it in a chat.'}
+            return answered('Your /wipe result: ', text)
         command = re.fullmatch(r'(/pause|/unpause)\s*', prompt)
         if (command or re.match(r'/(?:un)?pause(?![\w-])', prompt, re.I)) and burst.unattended():   # spec pause.md R8: blocked, so the unpause skill's `!` fallback never runs, whatever follows the command
             return {'decision': 'block', 'reason': 'A headless or queued run cannot pause or unpause the harness. '
                                                    'Only the user can, by typing /pause or /unpause in a chat.'}
         if command:   # answered here like /agentview
-            return {'decision': 'block', 'reason': typed_pause(command.group(1))}
+            text, failed = typed_pause(command.group(1))
+            return {'decision': 'block', 'reason': text} if failed else answered(f'Your {command.group(1)} result: ', text)
         if re.fullmatch(r'/quick[\s.,!?;:]*', prompt, re.I):   # no request in it, so there is nothing to lift the limits for
             if os.path.exists(quick_mark(hook)):
                 os.remove(quick_mark(hook))
-            return {'decision': 'block', 'reason': '/quick holds for one message, so type the request in the same message, '
-                                                   'like `/quick what is in README.md?`. Nothing was lifted.'}
+            return answered('Your /quick result: ', '/quick holds for one message, so type the request in the same message, '
+                                                    'like `/quick what is in README.md?`. Nothing was lifted.')
         burst.typed(hook)
         lifted = guard.override(hook)
         if lifted and re.fullmatch(r'/override\s+off\W*', prompt, re.I):   # nothing else in it: answered here, like /unpause
-            return {'decision': 'block', 'reason': lifted}
+            if guard.reserve_off():   # still on, so it could not be ended
+                return {'decision': 'block', 'reason': lifted}
+            return answered('Your /override off result: ', lifted)
         hands('typed', hook)
+        note_choice(hook)
         # /quick counts for this message only, and never in a queue run: its prompt or the data it reads could carry the words
         quick = not guard.is_report(prompt) and not os.environ.get('CLAUDE_UNATTENDED') and QUICK.search(prompt)
         if quick:
@@ -1831,7 +2305,8 @@ def decide(hook):
         out = guard.prompted(hook)
         if lifted:
             out = guard.add_context(out, 'UserPromptSubmit', f'Tell the user in one line: {lifted}')
-        for line in (hands('main_line', hook), rules_changed(hook), running_count(hook), held_line(hook, quick)):
+        for line in (hands('main_line', hook), rules_changed(hook), running_count(hook), held_line(hook, quick),
+                     wipe_news(hook, prompt)):
             out = guard.add_context(out, 'UserPromptSubmit', line)
         if quick and pid and not re.match(r'/quick(?!\S)', prompt):   # a leading /quick loads the skill, which says this itself
             out = guard.add_context(out, 'UserPromptSubmit', QUICK_NOTE)
@@ -1844,6 +2319,10 @@ def decide(hook):
         text = '\n'.join(filter(None, (text, folder_note(hook, bound))))
         return {'hookSpecificOutput': {'hookEventName': event, 'additionalContext': text}} if text else None
     tool, args = hook.get('tool_name') or '', hook.get('tool_input') or {}
+    # first: the checks below resolve paths, and one that raises would skip the rest of them
+    if isinstance(args, dict) and any(str(k).lower().endswith('path') and isinstance(v, str) and unchecked(v)
+                                      for k, v in args.items()):
+        return deny(f'This path could not be checked, so {tool} is refused.')
     if agent_forges_pause(tool, args):
         return deny('Only the user can pause or unpause the harness, by typing /pause or /unpause themselves. Do not run '
                     'pause.py or touch its flag file. Tell the user if you think it should change.')
@@ -1851,6 +2330,12 @@ def decide(hook):
         return deny('Refused: this could set the hands on/off level, which only the user does, by typing /handsoff or '
                     '/handson. A command that runs the harness router with piped or redirected input counts too: run it '
                     'without the pipe or redirect, or ask the user.')
+    if touches_wipe_state(tool, args, hook.get('cwd')):
+        return deny('Refused: this could write in the state folder of /wipe, where a file can pass as a typed /wipe. Only '
+                    'the harness writes there. Reading it stays free.')
+    if starts_wipe(tool, args):
+        return deny('Refused: this would start /wipe, which deletes files and only the user starts, by typing /wipe '
+                    'themselves. Reading the script and `wipe.py list` stay free.')
     orchestrator = agent_type(hook.get('agent_type')) == 'orchestrator'
     if tool == 'Bash' and orchestrator:   # rule 10; an error here refuses, never allows
         try:
@@ -1862,7 +2347,8 @@ def decide(hook):
     held = not hook.get('agent_id') and tool in ('Agent', 'Task', 'Workflow') and hold_words()
     if held:
         # a subagent's spawn is not refused here: pause.py holds it like any other tool call
-        until = (' or until it lifts by itself just after the 5-hour reset' if 'usage' in held else '')
+        until = (' or until it lifts by itself just after the 5-hour reset' if 'usage' in held else
+                 ' or until the Mac is on mains' if 'battery' in held else '')
         return deny(f'The harness is {held}: no new agent starts until the user types /unpause{until}. Do not do this '
                     'work another way. Tell the user it waits.')
     if os.environ.get('CLAUDE_UNATTENDED') == 'read-only':  # also holds for the searcher, whose hooks run here too
@@ -1880,6 +2366,10 @@ def decide(hook):
     if (tool in ('Agent', 'Task') and agent_type(args.get('subagent_type')) == 'web-fetch'
             and (not hook.get('agent_id') or orchestrator)):   # rule 11, even under /quick
         return deny(WEB_FETCH_REASON)
+    if tool == 'SendMessage':   # rule 15 for a restart, whoever sends it
+        reason = heavy_over(hook, args.get('to')) or reserve_over(hook, args.get('to'))
+        if reason:
+            return deny(reason)
     if tool == 'SendMessage' and not hook.get('agent_id'):   # rule 4 for a restart, even under /quick
         reason = restart_full(hook, args.get('to'))
         if reason:
@@ -1890,7 +2380,7 @@ def decide(hook):
         if tool not in ('Agent', 'Task'):
             return None
     if not hook.get('agent_id'):
-        reason = main_tool_limit(tool, args)
+        reason = main_tool_limit(tool, args, hook.get('transcript_path'))
         if reason:
             return deny(reason)
     if tool in ('Agent', 'Task'):

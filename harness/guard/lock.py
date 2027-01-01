@@ -38,9 +38,24 @@ def under(path, root):
     return path == root or path.startswith(root.rstrip(os.sep) + os.sep)
 
 
+def expand(path):
+    try:
+        return os.path.expanduser(path)
+    except ValueError:   # `~` before a NUL byte or a lone surrogate names no user
+        return path
+
+
+def as_written(text):
+    """The text as Claude Code hands it on: Node writes a lone surrogate as U+FFFD, so that is the name on disk."""
+    return re.sub('[\ud800-\udfff]', '\ufffd', text)
+
+
 def root_of(path):
     """The folder a path's lock is held on, or None when the path is never locked."""
-    p = os.path.realpath(os.path.expanduser(path))
+    try:
+        p = os.path.realpath(expand(as_written(path)))
+    except ValueError:   # nothing can write there, and the other targets still get their check
+        return None
     cfg = config_dir()
     if any(under(p, os.path.realpath(s)) for s in SCRATCH) or under(p, os.path.realpath(LOCKS)):
         return None
@@ -199,7 +214,7 @@ def git_read_only(sub, a):
 def seg_targets(words, here, out):
     """Adds to `out` the paths one simple command writes (relative ones resolved against `here`), and returns the
     folder the next command runs in. Reads, `--help`, and paths the command only reads are not targets."""
-    resolve = lambda p: os.path.join(here, os.path.expanduser(p))
+    resolve = lambda p: os.path.join(here, expand(p))
     w = list(words)
     while w and (w[0] in PREFIXES or re.match(r'^[A-Za-z_]\w*=', w[0])):
         w.pop(0)
@@ -250,7 +265,7 @@ def seg_targets(words, here, out):
         while rest and rest[0].startswith('-'):
             if rest[0] in ('-C', '-c') and len(rest) > 1:
                 if rest[0] == '-C' and '$' not in rest[1]:
-                    there = os.path.join(there, os.path.expanduser(rest[1]))
+                    there = os.path.join(there, expand(rest[1]))
                 rest = rest[2:]
             else:
                 rest = rest[1:]
@@ -269,7 +284,7 @@ def bash_targets(command, cwd):
     scripts, variables) are not caught."""
     out, here = [], cwd
     for words, reds in parse(command) or []:
-        out += [os.path.join(here, os.path.expanduser(r)) for r in reds if '$' not in r]
+        out += [os.path.join(here, expand(r)) for r in reds if '$' not in r]
         here = seg_targets(words, here, out)
     return out
 
@@ -278,7 +293,7 @@ def targets(hook):
     tool, args, cwd = hook.get('tool_name'), hook.get('tool_input') or {}, hook.get('cwd') or os.getcwd()
     if tool in EDITS:
         path = args.get(EDITS[tool])
-        return [os.path.join(cwd, os.path.expanduser(path))] if isinstance(path, str) and path else []
+        return [os.path.join(cwd, expand(path))] if isinstance(path, str) and path else []
     if tool == 'Bash':
         return bash_targets(str(args.get('command') or ''), cwd)
     return []

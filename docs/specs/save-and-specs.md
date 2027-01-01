@@ -41,7 +41,7 @@ The main chat is for shaping specs by talking with the user, building them from 
 
 ## Check results
 
-Tests are in `harness/guard/tests.py`; the whole suite ran on 2026-12-20. "Instructed" means only a prompt asks for it, so a model can get it wrong. R2 and R5 changed on 2026-12-26, and R1 and R12 on 2026-12-29. They have no check result here yet.
+Tests are in `harness/guard/test_*.py`; the whole suite ran on 2026-12-20. "Instructed" means only a prompt asks for it, so a model can get it wrong. R2 and R5 changed on 2026-12-26, and R1 and R12 on 2026-12-29. They have no check result here yet.
 
 - R3: passed 2026-12-20, Save.test_compact_yes_saves_what_was_shown_and_then_compacts, Save.test_a_list_that_was_not_shown_as_it_stands_is_never_saved, Save.test_anything_typed_after_the_list_means_it_is_shown_again_first (an AskUserQuestion answer counts as typed), Save.test_compact_yes_with_more_words_is_held_up, Save.test_notes_another_chat_changed_are_never_overwritten_and_the_list_is_made_again, Save.test_another_chats_save_of_any_note_stops_this_list, Save.test_applying_twice_never_saves_another_chats_list, Save.test_a_failed_save_blocks_a_manual_compaction_and_never_an_automatic_one. Live on Claude Code 2.1.353 with Haiku: blocked after another message; shown again, saved, committed and compacted.
 - R4: passed 2026-12-20, Save.test_any_other_compaction_keeps_the_list_unconfirmed_and_it_is_asked_again, Project.test_compaction_carries_what_is_not_saved_yet, Installer.test_compact_yes_has_time_to_save_and_automatic_compaction_never_waits. That the summary carries the list is instructed.

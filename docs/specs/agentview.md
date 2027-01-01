@@ -22,7 +22,7 @@ Top to bottom. A part with nothing to show is left out.
 1. Pause lines, when a pause is on.
 2. The first line: the 5 hour percent with its reset, the weekly percent and `all n/36`, the count and limit across all chats. A missing or old reading shows `?`.
 3. When `/override` is on, one line that names the chats it could not wake.
-4. `Warnings` (R2 to R5).
+4. `Warnings` (R2 to R5 and R15).
 5. The agent rows. Exactly `all n` of them.
 6. `Paused, not counted`: agents a pause holds that the limits no longer count.
 7. At most 3 suggestions, `Cut:` or `Cheaper:` (R6).
@@ -35,7 +35,7 @@ Top to bottom. A part with nothing to show is left out.
 5h 42% (resets 18:40)  week 61%  all 4/36
 
 agent                                  model    tok   run  state          left
-shop#4f1a  orchestrators 1/4  agents 1/6
+shop#4f1a  orchestrators 1/8  agents 1/10
   orchestrator  Checkout rebuild       opus    210k   38m  waiting on 2   ~30m-1h40 left, 2/5 steps
     worker      Cart totals            sonnet   64k   12m  idle 1m        4-19m left
     reviewer    Audit tax rounding     sonnet   31k    6m  idle 0m        2-9m left
@@ -50,7 +50,7 @@ Held by a limit, not sent
 ## Rows
 
 - Rows are built from the records the limits count. An agent silent for over an hour leaves both. One that was interrupted or died on the usage limit is neither counted nor shown. Background runs (`claude -p`) are counted and have no tokens or state.
-- Rows are grouped by chat. A chat heading gives `orchestrators n/4` and `agents n/6`. Each agent stands indented under the one that started it. An agent whose parent has no row stands at the top, marked `parent?`.
+- Rows are grouped by chat. A chat heading gives `orchestrators n/8` and `agents n/10` (limits as of 2026-12-30). Each agent stands indented under the one that started it. An agent whose parent has no row stands at the top, marked `parent?`.
 - Each row starts with its type: `save`, `orchestrator`, `reviewer`, `worker`, else the stored type.
 - A row gives model, tokens, run time and one state: `starting`, `waiting on N` or `idle Nm`. Then time left.
 - No line of a row is over 100 columns. A cut shows `~`. A long `left` takes the spare room of the state column.
@@ -103,6 +103,43 @@ finished, stopped or idle
 - Prices are one small dated table in the script. A model not in it gets the price of its family, else a stated fallback.
 - Only task descriptions, chat folder names, model names and numbers are shown. Never message text.
 
+## Slow burn
+
+Added 2026-12-31. The details are assumed. A chat can spend a little at a time for many hours and never trip the burst guard. This warning is for that chat. The code is `guard/slowburn.py`. It reads transcripts and calls no model.
+
+A stretch starts at the last time you were there. That is a message you typed, a question you answered, a plan you approved or a call you refused with a reason. A chat is flagged when its stretch has run 2 hours and one of these holds.
+
+| Condition | Constant |
+|---|---|
+| it has spent 50M cost units, about $50 at list price | `SPENT` |
+| it is on course to spend 200M | `PROJECTED` |
+| it has started 50 agents | `MANY` |
+
+- A cost unit is a token weighted by the model's list price. Spending counts the main chat and its agents.
+- "On course" takes the rate of the last 30 minutes forward to the weekly reset. It never goes more than 4 hours ahead.
+- A finished chat is not flagged. Finished means no agent of it is running and no timestamped row was written for 20 minutes.
+- The warning is one line under `Warnings`. It starts with `!` and the chat's name. Then comes `Unattended` and how long. It gives the share of the week the stretch used, written as `about`, `under 1%` or `over 100%`. It gives tokens instead when no share can be worked out. A share needs a weekly reading from the last hour. The line also gives the agents started. Where it applies it says what the chat is on course for.
+- The main chat also gets one note per stretch after a tool call. The note gives the time, tokens and agents. It asks the chat to check that the work still serves the last ask. The hook looks at a chat at most every 5 minutes. Subagents, headless runs and queued runs get no note.
+
+The numbers were picked by replaying 7 days of one user's local logs. A rerun at 6f8c839 had 52 chats and 417 stretches. It flagged 8 stretches in 4 chats. That is about 1.1 chat notes a day and at most 3. Without the on course rule or the many agents rule it flagged the same 8.
+
+| Condition | Stretches flagged |
+|---|---|
+| long and spent | 8 |
+| on course | 4 |
+| many agents | 8 |
+
+On course and many agents flagged nothing that spending had not. A minimum length of 1 hour or 1.5 hours flags 8. A minimum of 3 hours flags 7. A spend line of 40M flags 10. A projected line of 150M or 250M flags 8. So does an agent line of 40 or 60. No run was labelled healthy or wasteful, so false alarms are not measured.
+
+Timing is the median of 9 alternating runs. With nothing flagged `/agentview` took 0.85s before this and 0.94s after. A flagged screen took 2.04s because it reads the week's transcripts. That one was measured before the check began reading transcripts from the end.
+
+Known gaps are listed here.
+- Headless chats are left out.
+- A share is of this machine's spending only. It was checked against only one weekly reading.
+- The chat note gives tokens and no share.
+- A stretch older than the weekly window shows tokens.
+- The rate is projected at most 4 hours ahead.
+
 ## Requirements
 - R1. WHEN the user runs /agentview THEN it shows every running agent in every chat as the rows above.
 - R2. WHEN an agent has had no activity for 10 min THEN warn idle.
@@ -118,9 +155,14 @@ finished, stopped or idle
 - R12. WHEN a transcript folder or file is missing, cannot be read, is half written or is damaged THEN the screen still prints and says in one short line what it could not read, such as how many agents are left out. No agent drops from the shares without that line. (Changed 2026-12-30: folders and files that cannot be read.)
 - R13. WHEN it runs on this machine's real transcripts THEN the section adds under 2 seconds. Old files are skipped by change time.
 - R14. WHEN the section is added THEN the screen above it stays as before.
+- R15. (assumed, 2026-12-31) WHEN a stretch has run long and has spent a lot, is on course to or has started many agents THEN /agentview shows one warning on the chat. It claims no intent.
+- R16. (assumed, 2026-12-31) WHEN a chat is attended or finished, or its run is short, THEN no warning.
+- R17. (assumed, 2026-12-31) Only the user being there starts a stretch. That is a typed message, even one typed while the model works. It is also an answered question, an approved plan or a refusal with feedback. A question that timed out does not count. Nothing else does. This includes task notifications, hook feedback, cross session messages, `Tool loaded.` turns, cq follow-ups, hand-backs, compaction summaries and command output.
+- R18. (assumed, 2026-12-31) WHEN a main chat crosses the line THEN it gets one note once per stretch. It never stops, pauses or refuses.
+- R19. (assumed, 2026-12-31) No model call. The screen stays about as fast as before. A broken or missing transcript breaks nothing. A share of a limit reads `about`, `under 1%` or `over 100%`, or is left out.
 
 ## How it reaches the user
-Chosen: the `UserPromptSubmit` hook in `route.py` sees the typed `/agentview`, runs the script and answers `decision: block` with the screen as `reason`. The prompt never reaches the model, so there is no model call and no tool call, and the main chat's Bash limit is untouched. A skill `agentview` makes the command exist and is the fallback: its `` !`...` `` shell injection runs the same script when the skill loads (the docs say PreToolUse hooks do not fire for it), and the chat prints the output as is.
+Chosen: the `UserPromptSubmit` hook in `route.py` sees the typed `/agentview`, runs the script and answers `decision: block` with the screen as `reason`, under a first line `Your /agentview screen:` and with `suppressOriginalPrompt` set (2026-12-31: Claude Code shows a block as a hook blocking the prompt, which read as a failure; the line claims no success, since a part of the screen may not have been read). The prompt never reaches the model, so there is no model call and no tool call, and the main chat's Bash limit is untouched. A skill `agentview` makes the command exist and is the fallback: its `` !`...` `` shell injection runs the same script when the skill loads (the docs say PreToolUse hooks do not fire for it), and the chat prints the output as is.
 Rejected: adding the script to the guard's allow-list (weakens the main-chat limit); skill injection alone (needs a model turn to show the output).
 
 ## Accepted gaps
@@ -130,7 +172,7 @@ Rejected: adding the script to the guard's allow-list (weakens the main-chat lim
 - Agents started inside a Workflow are not in the guard's spawn log, so they are not shown.
 
 ## Done-check
-Tests for each requirement in `harness/guard/tests.py` (classes AgentView, AgentViewTasks and the Used most tests); the full guard suite passes; a live run against the real logs prints the screen and its rows match `all n`.
+Tests for each requirement in `harness/guard/test_agentview*.py` (classes AgentView, AgentViewTasks and the Used most tests); the full guard suite passes; a live run against the real logs prints the screen and its rows match `all n`.
 
 ## Check results
 Scenarios and checks ran at commit 678a4f5 unless a line says otherwise, on made up data with `python3 harness/guard/agentview.py`. The full suite (1388 tests) passed at 9e648e7 in a clean clone outside `/tmp`.
@@ -141,3 +183,8 @@ Scenarios and checks ran at commit 678a4f5 unless a line says otherwise, on made
 - R12: passed 2026-12-30 at 9e648e7 for a missing folder, an unreadable folder and an unreadable agent file. `agentview.py` printed `Could not read: the projects folder (missing), so no chat or agent is counted.`, `Could not read: 1 folder (any chats or agents in it left out).` and `Could not read: 1 transcript.`; `test_r12_*`. Two rarer cases, both older, still drop an agent with no line: a chat folder that links to a gone target, and a usage line with a bad or missing time.
 - R13: passed 2026-12-30 at 9e648e7, the section timed on the real transcripts at load 3 to 7: 0.10 to 0.17 s for 5 hours, 1.18 to 1.91 s for the week. Runs at load 10 and at load 20 to 45 took 2.0 to 2.5 s for the week, over the limit. No test times the limit.
 - R14: passed 2026-12-30, scenario 7, `agentview.py` and `agentview.py week` against 7c5bcf3, printed `above identical: True`; `test_r14_*`.
+- R15: passed 2026-12-31 at 6f8c839, scenario 1, `agentview.py`, printed `! widgets#aaaa  Unattended 4h: about 20% of the week, 3 agents started since your last message, on course for over 100% in the next 4h`; `test_r15_*`.
+- R16: passed 2026-12-31 at 6f8c839, scenarios 1 and 2, `agentview.py`, no line for the attended chat or the finished one; `test_r16_*`.
+- R17: passed 2026-12-31 at 6f8c839, scenario 3, `agentview.py`, the line stayed after each of 11 made up turns nobody typed and printed `typed while working -> lines []`; `test_r17_*`.
+- R18: passed 2026-12-31 at 6f8c839, scenario 4, the PostToolUse hook in `guard.py`, printed `notes per call [True, False, True, False] deny/block keys present False`; `test_r18_*`.
+- R19: passed 2026-12-31 at 6f8c839, scenario 5, `agentview.py` and the hook on broken input, exit 0 and printed `screen wrote: []`; `test_r19_*`. No test times the screen. Alternating runs at be77c3f gave a median of 0.85s before the change and 0.94s after with nothing flagged.

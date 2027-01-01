@@ -1,8 +1,8 @@
 {
- "date": "2026-12-29",
- "claude": "2.1.358",
+ "date": "2026-12-31",
+ "claude": "2.1.355",
  "seconds": 48,
- "cost": 0.021,
+ "cost": 0.023,
  "wiring": {
   "PreToolUse": [
    {
@@ -74,6 +74,28 @@
       "timeout": 15
      }
     ]
+   },
+   {
+    "matcher": "*",
+    "hooks": [
+     {
+      "script": "awake_tool.py",
+      "timeout": 15,
+      "async": true
+     }
+    ]
+   }
+  ],
+  "PostToolUseFailure": [
+   {
+    "matcher": "*",
+    "hooks": [
+     {
+      "script": "awake_tool.py",
+      "timeout": 15,
+      "async": true
+     }
+    ]
    }
   ],
   "UserPromptSubmit": [
@@ -86,6 +108,15 @@
      {
       "script": "autosave.py",
       "timeout": 15
+     }
+    ]
+   },
+   {
+    "hooks": [
+     {
+      "script": "awake.py",
+      "timeout": 15,
+      "async": true
      }
     ]
    }
@@ -120,6 +151,15 @@
     "hooks": [
      {
       "script": "route.py",
+      "timeout": 15
+     }
+    ]
+   },
+   {
+    "matcher": "compact|resume",
+    "hooks": [
+     {
+      "script": "reports.py",
       "timeout": 15
      }
     ]
@@ -158,6 +198,15 @@
       "timeout": 15
      }
     ]
+   },
+   {
+    "hooks": [
+     {
+      "script": "awake.py",
+      "timeout": 15,
+      "async": true
+     }
+    ]
    }
   ],
   "SubagentStop": [
@@ -173,6 +222,14 @@
     "hooks": [
      {
       "script": "lock.py",
+      "timeout": 15
+     }
+    ]
+   },
+   {
+    "hooks": [
+     {
+      "script": "reports.py",
       "timeout": 15
      }
     ]
@@ -195,6 +252,44 @@
     "hooks": [
      {
       "script": "lock.py",
+      "timeout": 15
+     }
+    ]
+   },
+   {
+    "hooks": [
+     {
+      "script": "awake.py",
+      "timeout": 15,
+      "async": true
+     }
+    ]
+   },
+   {
+    "hooks": [
+     {
+      "script": "reports.py",
+      "timeout": 15
+     }
+    ]
+   }
+  ],
+  "StopFailure": [
+   {
+    "hooks": [
+     {
+      "script": "awake.py",
+      "timeout": 15,
+      "async": true
+     }
+    ]
+   }
+  ],
+  "Interrupt": [
+   {
+    "hooks": [
+     {
+      "script": "awake.py",
       "timeout": 15
      }
     ]

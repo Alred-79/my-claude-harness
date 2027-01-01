@@ -2109,7 +2109,7 @@ class Gaps(unittest.TestCase):
 
 class Searches(unittest.TestCase):
     """Searches that only mention the router, the pause, the level or /heavy pass the forges() of pause.py and handslevel.py
-    and burst.forges_heavy, and nothing else does. burst.forges_heavy also takes one commit: tests.py holds its forms."""
+    and burst.forges_heavy, and nothing else does. burst.forges_heavy also takes one commit: test_burst.py holds its forms."""
 
     def forged(self, command):
         import burst, handslevel, pause
@@ -2367,7 +2367,7 @@ class Install(unittest.TestCase):
                                env=env, capture_output=True, text=True, timeout=180)
             self.assertEqual(r.returncode, 0, r.stderr)
         install('--skip-plugins')
-        for name in ('invariants.py', 'tests.py', 'test_invariants.py', 'test_record.py'):   # tests.py loads the last two
+        for name in ('invariants.py', 'tests.py', 'test_invariants.py', 'test_record.py'):   # tests.py runs the last two
             self.assertTrue(os.path.exists(os.path.join(cfg, 'harness', 'guard', name)), name)
         with open(os.path.join(cfg, 'settings.json')) as f:
             pre = json.load(f)['hooks']['PreToolUse']
