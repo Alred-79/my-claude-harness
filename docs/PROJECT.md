@@ -33,6 +33,7 @@ Always ask me about:
 - Not doing a changelog or README published from decisions: a separate feature, not memory. (2026-12-24)
 - No graph memory: Graphiti, Cognee, Mem0 and an ontology skill rejected. Why: thin evidence; they would be a second source of truth. Obsidian is an optional viewer. Report: research/knowledge-graph-harness-2026-12-21/REPORT.md. (agreed, 2026-12-21)
 - Save conflicts, hands off and safety hook build: [notes](notes/holistic-build-decisions.md)
+- Older and parked ideas: [later](notes/later.md)
 - Wipe: what can be downloaded or rebuilt is wiped and what you made is kept, by the table in specs/wipe.md. Spare repo copies made by agents are saved to a small archive and wiped; was: only listed. Project build folders are shown in /wipe and go only when picked; was: wiped by themselves after 3 days. (you, 2027-01-01)
 
 ## Features
@@ -44,10 +45,7 @@ Always ask me about:
 
 ## Later
 Not agreed work. Do not build or design for these.
-- Harness learning layer: rules learned from usage, stored locally by project kind, public once they hold across kinds. Parked 2026-12-22: Auto Dream only tidies memory. Revisit when picked up.
 - /pause leftovers: zero-width space before /unpause; pipes via env, xargs or a quoted claude; pause.py --unpause in unattended runs. Parked 2026-12-22. Revisit if one bites.
-- Cold-start check: a fresh agent reads only PROJECT.md and STATE.md and says where things stand. Parked 2026-12-20: try in the trial week; icm-architect not adopted. Revisit after.
-- Search inside one worker (qmd), only past about 100 files. Parked 2026-12-21: not needed yet. Revisit if graph memory is wanted and this is not enough.
 - Wrap-up and save edges: timer wake-ups or resumed agents may misfire wrap-ups, live Stop payload unseen; /save on an orchestrator gives no wait notice, one starting before yes forces a new list. Parked 2026-12-22. Revisit if one bites.
 - Six gaps to a software factory: intake, unattended PR loop, sandboxed runs, CI with hidden tests, ship and monitor, metrics. Parked 2026-12-24. Revisit if it should run unattended.
 - Ledger `topic` field. Parked 2026-12-24. Revisit if lookup gets noisy at scale.

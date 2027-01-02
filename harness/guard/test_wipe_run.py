@@ -28,6 +28,75 @@ class Sweep(Box):
         self.assertTrue(os.path.exists(self.typed))
         self.assertEqual([], wipe.index(self.world)['items'])
 
+    def only_logged(self):
+        self.assertTrue(os.path.exists(self.path))
+        self.assertIn('would', self.log()[-1]['why'])
+
+    def test_r13_the_marker_of_an_older_version_only_logs(self):
+        wipe.save(self.world, 'swept', float(self.world.now))   # what a sweep that ran during the install writes
+        self.sweep(3600)
+        self.only_logged()
+
+    def test_r13_the_first_sweep_after_the_wipe_code_changed_only_logs(self):
+        with unittest.mock.patch.object(wipe, 'CODE', 'the code before the install', create=True):
+            self.sweep()
+        self.sweep(3600)
+        self.only_logged()
+        self.sweep(3600)
+        self.assertFalse(os.path.exists(self.path))
+
+    def test_r13_an_install_during_a_sweep_only_logs(self):
+        copy = self.p('copy')
+        os.makedirs(copy)
+        for name in ('wipe.py', 'wipe_kinds.py', 'wipe_copies.py'):
+            shutil.copy(os.path.join(os.path.dirname(wipe.__file__), name), copy)
+        real = wipe.scan
+
+        def scan(world, runs):
+            found = real(world, runs)
+            with open(os.path.join(copy, 'wipe_kinds.py'), 'a') as f:   # the install lands after the load
+                f.write('#')
+            return found
+
+        with unittest.mock.patch.object(wipe, 'HERE', copy, create=True), \
+                unittest.mock.patch.object(wipe, 'CODE', wipe.code_digest(copy)):
+            self.sweep()
+            with unittest.mock.patch.object(wipe, 'scan', scan):
+                self.sweep(3600)
+        self.only_logged()
+
+    def test_r13_the_table_is_loaded_before_anything_slow(self):
+        did, load, finish = [], wipe.importlib.import_module, wipe.finish
+
+        def loaded(name):
+            did.append(name)
+            return load(name)
+
+        def finished(world):
+            did.append('finish')
+            return finish(world)
+
+        with unittest.mock.patch.object(wipe.importlib, 'import_module', loaded), \
+                unittest.mock.patch.object(wipe, 'finish', finished):
+            self.sweep()
+        self.assertEqual(did[:3], ['wipe_kinds', 'wipe_copies', 'finish'])
+
+    def test_r13_the_marker_holds_a_digest_of_the_wipe_files(self):
+        guard = os.path.dirname(wipe.__file__)
+        copy = self.p('copy')
+        os.makedirs(copy)
+        names = ('wipe.py', 'wipe_kinds.py', 'wipe_copies.py')
+        for name in names:
+            shutil.copy(os.path.join(guard, name), copy)
+        self.assertEqual(wipe.code_digest(copy), wipe.CODE)
+        for name in names:
+            before = wipe.code_digest(copy)
+            with open(os.path.join(copy, name), 'a') as f:
+                f.write('#')
+            self.assertNotEqual(wipe.code_digest(copy), before, name)
+        self.sweep()
+        self.assertEqual(wipe.load(self.world, 'swept', {}), {'at': float(self.world.now), 'code': wipe.CODE})
+
     def test_r13_a_sweep_within_the_hour_does_nothing_unless_the_disk_is_low(self):
         with unittest.mock.patch.object(wipe, 'free', lambda world: 100e9):
             self.sweep()

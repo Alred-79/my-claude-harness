@@ -7,13 +7,13 @@ import sys
 if __name__ == '__main__':
     sys.dont_write_bytecode = True
 
-import collections, contextlib, ctypes, fcntl, functools, hashlib, importlib, json, os, plistlib, re, secrets, stat
-import struct, subprocess, time, unicodedata
+import bisect, collections, contextlib, ctypes, fcntl, functools, hashlib, heapq, importlib, itertools, json, os
+import plistlib, re, secrets, stat, struct, subprocess, time, unicodedata
 
 import burst, guard, route, usage
 
 TRASH = '.harness-trash'   # in home and in the temp root, so that a move never crosses a volume
-SEEN = 2_000_000           # entries the survey reads before it says it was cut
+SEEN = 10_000_000          # entries the survey reads before it says it was cut
 DATALESS = 0x40000000      # stat st_flags of a file that is only in the cloud
 DIR = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
 TESTS = ('CLAUDE_GUARD_STATE', 'CLAUDE_GUARD_QUEUE', 'CLAUDE_GUARD_PS', 'CLAUDE_AWAKE_PS')
@@ -65,7 +65,53 @@ Item = collections.namedtuple('Item', 'kind path size why root extra', defaults=
 Kept = collections.namedtuple('Kept', 'path size why kind', defaults=('',))
 Ask = collections.namedtuple('Ask', 'key path size what pro con')
 Kind = collections.namedtuple('Kind', 'id number name runs back find check act', defaults=(None,))
-Survey = collections.namedtuple('Survey', 'projects builds links repos complete mcp denied')
+class Survey(collections.namedtuple('Survey', 'projects builds links repos complete mcp denied unread')):
+    """What one walk found. Its links are indexed once by where they lead: asked per thing, a loop over every link
+    costs items times links. The next walk is a new Survey with its own index."""
+    @functools.cached_property
+    def by_target(self):
+        """Numbers of the links, as under() compares their targets: by target, by target without an ending slash, and
+        by every folder above the target."""
+        at, stem, above = (collections.defaultdict(list) for _ in range(3))
+        for n, (_, target) in enumerate(self.links):
+            target = target.casefold()
+            at[target].append(n)
+            stem[target.rstrip(os.sep)].append(n)
+            for end in (i for i, c in enumerate(target) if c == os.sep):
+                above[target[:end]].append(n)
+        return at, stem, above
+
+    def leading_to(self, path):
+        """The numbers of the links whose target the path is at or under."""
+        at, stem, _ = self.by_target
+        path = path.casefold()
+        yield from at.get(path, ())
+        for end in (i for i, c in enumerate(path) if c == os.sep):
+            yield from stem.get(path[:end], ())
+
+    def also_linked(self, wanted):
+        """wanted and every other way to spell it through the links, each link taken once and in their order."""
+        todo = list({n for x in wanted for n in self.leading_to(x)})
+        heapq.heapify(todo)
+        queued = set(todo)
+        while todo:
+            n = heapq.heappop(todo)
+            link, target = self.links[n]
+            for new in {link + x[len(target):] for x in wanted if under(x, target)} - wanted:
+                wanted.add(new)
+                for later in self.leading_to(new):
+                    if later > n and later not in queued:
+                        queued.add(later)
+                        heapq.heappush(todo, later)
+        return wanted
+
+    def reaching(self, real, project):
+        """The links that lead to real or below it, or to the project itself."""
+        at, _, above = self.by_target
+        real = real.casefold()
+        for n in (*at.get(real, ()), *above.get(real.rstrip(os.sep), ()),
+                  *(at.get(project.casefold(), ()) if project else ())):
+            yield self.links[n][0]
 # in the trash, not yet judged. again: the kind's own check, when it asks the processes
 Moved = collections.namedtuple('Moved', 'root path held before dev ino sides again', defaults=(None,))
 BATCH = 100                # things moved aside before any is judged; a killed run leaves at most these
@@ -628,8 +674,8 @@ def real_processes():
         else:
             files[pid].append(unescaped(value))
     rows = (line.strip().partition(' ') for line in ps.split('\n'))
-    return [Proc(int(n), command.strip(), folders.get(int(n), ''), tuple(files.get(int(n), ())))
-            for n, _, command in rows if n.isdigit() and int(n) not in (os.getpid(), lsof.pid)]
+    return Reading(Proc(int(n), command.strip(), folders.get(int(n), ''), tuple(files.get(int(n), ())))
+                   for n, _, command in rows if n.isdigit() and int(n) not in (os.getpid(), lsof.pid))
 
 
 def real_crontab():
@@ -686,11 +732,11 @@ class World:
 
     def survey(self):
         """One bounded walk of home and the temp root, made once. complete is False when a folder could not be read
-        or the walk hit its limit, and then anything a link could protect stays. It skips Desktop, Downloads, media
+        or the walk hit its limit, and unread names those folders: see linked(). It skips Desktop, Downloads, media
         and cloud folders and most of Library, and still counts as complete. It does list Documents."""
         if self.found:
             return self.found
-        projects, builds, links, repos, mcp, denied = [], [], [], [], [], []
+        projects, builds, links, repos, mcp, denied, unread = [], [], [], [], [], [], []
         complete, count = True, 0
         skip = {TRASH, '.trash', 'downloads', 'desktop', 'pictures', 'movies', 'music'}
         stack = [(self.home, False), (self.temp, False)]
@@ -704,11 +750,13 @@ class World:
                 continue
             except OSError:
                 denied.append(folder)
+                unread.append(folder)
                 complete = False
                 continue
             count += len(inside)
             if count > SEEN:
                 complete = False
+                unread += [folder, *(left for left, _ in stack)]
                 break
             lower = {e.name.casefold() for e in inside}
             if not built and (lower & MARKS or any(e.name in MANIFESTS for e in inside)):
@@ -717,23 +765,32 @@ class World:
                     repos.append(folder)
             for e in inside:
                 name = e.name.casefold()
-                if e.is_symlink():
-                    links.append((e.path, os.path.realpath(e.path)))
-                elif name == '.mcp.json' and not built:
-                    mcp.append(e.path)
-                elif e.is_dir(follow_symlinks=False):
-                    if folder == self.home and (name in skip or name.startswith(CLOUD)):
-                        continue
-                    if folder == self.home and name == 'library':
-                        stack.append((os.path.join(e.path, 'pnpm'), True))   # the rest is app data macOS guards
-                        continue
-                    s = e.stat(follow_symlinks=False)
-                    if s.st_dev != dev or dataless(s):
-                        continue
-                    if e.name in BUILDS and not built:
-                        builds.append(e.path)
-                    stack.append((e.path, built or e.name in BUILDS))
-        self.found = Survey(projects, builds, links, repos, complete, mcp, denied)
+                try:
+                    if e.is_symlink():
+                        os.readlink(e.path)   # realpath returns the link itself where it may not be read
+                        links.append((e.path, os.path.realpath(e.path)))
+                    elif name == '.mcp.json' and not built:
+                        mcp.append(e.path)
+                    elif e.is_dir(follow_symlinks=False):
+                        if folder == self.home and (name in skip or name.startswith(CLOUD)):
+                            continue
+                        if folder == self.home and name == 'library':
+                            stack.append((os.path.join(e.path, 'pnpm'), True))   # the rest is app data macOS guards
+                            continue
+                        s = e.stat(follow_symlinks=False)
+                        if s.st_dev != dev or dataless(s):
+                            continue
+                        if e.name in BUILDS and not built:
+                            builds.append(e.path)
+                        stack.append((e.path, built or e.name in BUILDS))
+                except FileNotFoundError:
+                    continue
+                except OSError:   # listed but not entered: what it holds stays unknown
+                    if unread[-1:] != [folder]:
+                        denied.append(folder)
+                        unread.append(folder)
+                    complete = False
+        self.found = Survey(projects, builds, links, repos, complete, mcp, denied, unread)
         return self.found
 
 
@@ -773,8 +830,8 @@ def spelled(text):
 
 
 def names(text, path):
-    """Whether plain text names the path or something in it."""
-    return re.search(re.escape(plain(path)) + r'(?![\w.~+-])', text) is not None
+    """Where plain text first names the path or something in it, or None."""
+    return re.search(re.escape(plain(path)) + r'(?![\w.~+-])', text)
 
 
 def project_of(world, path):
@@ -783,23 +840,70 @@ def project_of(world, path):
     return None if above in (world.home, world.temp) else above
 
 
+def places(pairs):
+    """From (process number, path) in process order: the first process at each path, and the first below each folder,
+    as under() compares them."""
+    at, inside = {}, {}
+    for n, path in pairs:
+        path = path.casefold()
+        at.setdefault(path, n)
+        end = path.rfind(os.sep)
+        while end >= 0 and path[:end] not in inside:   # a folder already there has all above it there too
+            inside[path[:end]] = n
+            end = path.rfind(os.sep, 0, end)
+    return at, inside
+
+
+class Reading(tuple):
+    """One reading of the processes. What is asked of it is worked out once: a tuple cannot change, so none of that
+    goes stale, and the next reading starts over."""
+    @functools.cached_property
+    def opened(self):
+        return places((n, f) for n, proc in enumerate(self) for f in (*proc.files, proc.cwd) if f)
+
+    @functools.cached_property
+    def folders(self):
+        return places((n, proc.cwd) for n, proc in enumerate(self) if proc.cwd)
+
+    @functools.cached_property
+    def commands(self):
+        """Every command as names() reads it, end to end with a NUL between, and where each one starts."""
+        texts = [spelled(plain(proc.command)) for proc in self]
+        return '\0'.join(texts), list(itertools.accumulate((len(t) + 1 for t in texts[:-1]), initial=0))
+
+    def first(self, found, folder):
+        """The number of the first process in found, opened or folders, at or under folder; else len(self)."""
+        at, inside = found
+        folder = folder.casefold()
+        return min(at.get(folder, len(self)), inside.get(folder.rstrip(os.sep), len(self)))
+
+    def naming(self, path):
+        """The number of the first process whose command names path or something in it, else len(self)."""
+        text, starts = self.commands
+        found = names(text, path)
+        return bisect.bisect_right(starts, found.start()) - 1 if found else len(self)
+
+
 def held_open(world, paths, project=None, procs=None):
-    """Why a process keeps one of the paths, or None."""
+    """Why a process keeps one of the paths, or None. The first process with a reason gives it."""
     procs = world.processes() if procs is None else procs
     if procs is None:
         return 'processes cannot be told'
     wanted = {x for path in paths for x in (path, os.path.realpath(path))}
     if any(unicodedata.category(c).startswith('C') for x in wanted for c in x):   # ps and lsof escape these
         return 'it cannot be told whether a process uses it: its name holds a control character'
-    for proc in procs:
-        if any(under(f, x) for f in (*proc.files, proc.cwd) if f for x in wanted):
-            return 'a process has it open or works in it'
-        text = spelled(plain(proc.command))
-        if any(names(text, x) for x in wanted):
-            return 'a process names it'
-        if project and proc.cwd and under(proc.cwd, project):
-            return 'a process works in its project'
-    return None
+    # a list may change, so it is read each time. Not isinstance: run as a script this file is loaded twice, as
+    # __main__ and as wipe, and the reading of the one is not of the other's class
+    reading = procs if hasattr(procs, 'naming') else Reading(procs)
+    opens = min((reading.first(reading.opened, x) for x in wanted), default=len(reading))
+    named = min((reading.naming(x) for x in wanted), default=len(reading))
+    works = reading.first(reading.folders, project) if project else len(reading)
+    first = min(opens, named, works)
+    if first == len(reading):
+        return None
+    if first == opens:
+        return 'a process has it open or works in it'
+    return 'a process names it' if first == named else 'a process works in its project'
 
 
 def may_name(world, sid, text):
@@ -877,8 +981,7 @@ def named_somewhere(world, path):
     project = project_of(world, path)
     mine = [path] + ([project] if project else [])
     wanted = set(mine) | {os.path.realpath(x) for x in mine}
-    for link, target in world.survey().links:   # the same folder reached through a linked one
-        wanted |= {link + x[len(target):] for x in list(wanted) if under(x, target)}
+    wanted = world.survey().also_linked(wanted)   # the same folder reached through a linked one
     own = {x for x in wanted if under(x, path) or under(x, os.path.realpath(path))}
     homes = re.compile(r'\$\{home\}|\$home(?!\w)|(?<![\w./-])~(?:%s)?(?![\w.~+-])'
                        % re.escape(plain(os.path.basename(world.home))))
@@ -935,12 +1038,13 @@ def named_somewhere(world, path):
 
 def linked(world, path):
     survey, project = world.survey(), project_of(world, path)
-    if not survey.complete:
-        return 'the look for links was cut short, so a link may reach it'
+    if not survey.complete:   # a table that cannot say a link from there could not reach it keeps it
+        spared = getattr(importlib.import_module('wipe_kinds'), 'beyond_links', None)
+        if not (spared and spared(world, path, survey.unread)):
+            return 'the look for links was cut short, so a link may reach it'
     real = os.path.realpath(path)
-    for link, target in survey.links:
-        if not under(link, path) and (under(target, real) or project and target.casefold() == project.casefold()):
-            return 'a link from elsewhere reaches it'
+    if any(not under(link, path) for link in survey.reaching(real, project)):
+        return 'a link from elsewhere reaches it'
     return None
 
 
@@ -1275,28 +1379,53 @@ def haiku(world, asks):
         save(world, 'looks.json', looks)
 
 
+def code_digest(folder):
+    """One digest of the files that decide what is deleted."""
+    digest = hashlib.sha256()
+    for name in ('wipe.py', 'wipe_kinds.py', 'wipe_copies.py'):
+        with opened(os.path.join(folder, name)) as f:
+            digest.update(f.read())
+    return digest.hexdigest()
+
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+CODE = code_digest(HERE)   # of what this process runs
+
+
+def installed_code_is_ours():
+    """Whether the files still are what CODE was taken from. Not when they cannot be read."""
+    try:
+        return code_digest(HERE) == CODE
+    except OSError:
+        return False
+
+
 def sweep(world):
-    """The background run: at most hourly unless the disk is low. The first one only logs what it would delete."""
+    """The background run: at most hourly unless the disk is low. The first one, and the first after the wipe code
+    changed, only logs what it would delete."""
     if not mac():
         return
     with locked(world) as mine:
         if not mine:
             return
         os.nice(10)
+        for name in ('wipe_kinds', 'wipe_copies'):   # now, so that an install cannot swap them in after the digest
+            importlib.import_module(name)
         for kept in finish(world):
             log(world, kept.path, f'not deleted: {kept.why}')
-        last = load(world, 'swept', 0.0)
-        if last and world.now - last < 3600 and free(world) >= LOW or low_battery(world):
+        last = load(world, 'swept', {})   # an older version's marker is a bare number: it loads as {}
+        at = last.get('at')
+        if isinstance(at, float) and world.now - at < 3600 and free(world) >= LOW or low_battery(world):
             return
         found, known = scan(world, BACKGROUND), kinds()
         auto = [r for r in found['items'] if known[r['kind']].runs == 'auto']
-        if last:
+        if last.get('code') == CODE and installed_code_is_ours():
             apply(world, found, auto)
         else:
             for row in auto:
                 log(world, row['path'], f'would delete: {row["why"]}')
         haiku(world, found['asks'])
-        save(world, 'swept', float(world.now))
+        save(world, 'swept', {'at': float(world.now), 'code': CODE})
 
 
 # --- what the user is told, and what they answer

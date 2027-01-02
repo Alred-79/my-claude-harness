@@ -1,8 +1,8 @@
 """The table of /wipe (docs/specs/wipe.md R1): what each kind is, how it is proven and who runs it. wipe.py deletes
 what is found, except that a kind with an `act` deletes through it: uv, Docker and Ollama models. A check proves from
 the path alone that a thing is of its kind, since the index is untrusted."""
-import base64, csv, ctypes, fnmatch, functools, glob, hashlib, importlib, json, os, re, shutil, stat, struct
-import subprocess, urllib.parse
+import base64, collections, csv, ctypes, fnmatch, functools, glob, hashlib, importlib, json, os, re, shutil, stat
+import struct, subprocess, urllib.parse
 
 import wipe
 
@@ -291,6 +291,20 @@ def repo_above(world, path):
     return None
 
 
+def beyond_links(world, path, unread):
+    """Whether no link in the folders the search did not read could matter to path (R3): a plain download cache, a
+    log, or a build folder whose own project was all read. Anything else could be linked to from there."""
+    parts = home_parts(world, path)
+    if updater(parts) or any(c.plain and '/'.join(parts) == c.folder for c in CACHES):
+        return True
+    if parts[:2] == ('Library', 'Logs') and len(parts) > 2:
+        return True
+    if not parts or not build_place(world, path):
+        return False
+    project = repo_above(world, os.path.dirname(path)) or os.path.dirname(path)
+    return not any(wipe.under(at, project) or wipe.under(project, at) for at in unread)
+
+
 def tracked(world, path):
     """Why git keeps this folder, or None. Every repo above it is asked."""
     at = repo_above(world, os.path.dirname(path))
@@ -396,16 +410,28 @@ def build_find(world):
 # --- kind 1: download caches
 
 CACHE = 'download cache'
-# (folder below home, the programs that use it). Only caches: never a profile, cookies, history or app data.
+# Only caches: never a profile, cookies, history or app data. plain: tools copy out of it and never link into it
+# (R3). Leave it unset when unsure. brew links into its downloads only from inside its own cache. Yarn v1's cache has
+# no row: Plug'n'Play projects name its folders by path in .pnp.js, which no link search sees.
+Cache = collections.namedtuple('Cache', 'folder tools plain', defaults=(False,))   # folder is below home
+PLAIN = True
+NPM = ('npm', 'npx')
 CACHES = (
-    ('.npm/_cacache', ('npm', 'npx')), ('.npm/_npx', ('npm', 'npx')), ('.npm/_prebuilds', ('npm', 'npx')),
-    ('Library/Caches/pip', ('pip',)), ('Library/Caches/Homebrew/downloads', ('brew',)),
-    ('Library/Caches/Yarn', ('yarn',)), ('Library/pnpm/store', ('pnpm',)), ('Library/Caches/pnpm', ('pnpm',)),
-    ('Library/Caches/go-build', ('go',)), ('go/pkg/mod', ('go',)), ('.cargo/registry/cache', ('cargo', 'rustc')),
-    ('.gradle/caches', ('gradle', 'gradlew')), ('Library/Caches/node-gyp', ('node-gyp', 'npm')),
-    ('Library/Caches/Google/Chrome', ('Google Chrome',)), ('Library/Caches/Firefox', ('firefox',)),
+    Cache('.npm/_cacache', NPM, PLAIN), Cache('.npm/_npx', NPM), Cache('.npm/_prebuilds', NPM, PLAIN),
+    Cache('Library/Caches/pip', ('pip',), PLAIN), Cache('Library/Caches/Homebrew/downloads', ('brew',), PLAIN),
+    Cache('Library/pnpm/store', ('pnpm',)),
+    Cache('Library/Caches/pnpm', ('pnpm',)), Cache('Library/Caches/go-build', ('go',), PLAIN),
+    Cache('go/pkg/mod', ('go',)), Cache('.cargo/registry/cache', ('cargo', 'rustc'), PLAIN),
+    Cache('.gradle/caches', ('gradle', 'gradlew')),
+    Cache('Library/Caches/node-gyp', ('node-gyp', 'npm'), PLAIN),
+    Cache('Library/Caches/Google/Chrome', ('Google Chrome',), PLAIN),
+    Cache('Library/Caches/Firefox', ('firefox',), PLAIN),
 )
-UPDATERS = ('.ShipIt', '-updater')   # what an app's updater leaves in Library/Caches
+UPDATERS = ('.ShipIt', '-updater')   # what an app's updater leaves in Library/Caches, all plain
+
+
+def updater(parts):
+    return len(parts) == 3 and parts[:2] == ('Library', 'Caches') and parts[2].endswith(UPDATERS)
 
 
 def squash(text):
@@ -446,17 +472,19 @@ def cache_check(world, item):
     parts = home_parts(world, item.path)
     if not parts or os.path.islink(item.path) or not os.path.isdir(item.path):
         return OTHER
-    for folder, tools in CACHES:
-        if '/'.join(parts) == folder:
-            return running(world, tools)
-    if len(parts) == 3 and parts[:2] == ('Library', 'Caches') and parts[2].endswith(UPDATERS):
+    for cache in CACHES:
+        if '/'.join(parts) == cache.folder:
+            if cache.folder == 'Library/Caches/go-build' and os.path.lexists(os.path.join(item.path, 'fuzz')):
+                return 'it holds the Go fuzz corpus, which cannot be downloaded again'
+            return running(world, cache.tools)
+    if updater(parts):
         stem = parts[2].removesuffix('.ShipIt').removesuffix('-updater')
         return running(world, app=squash(stem.rsplit('.', 1)[-1]))
     return OTHER
 
 
 def cache_find(world):
-    paths = [os.path.join(world.home, folder) for folder, _ in CACHES]
+    paths = [os.path.join(world.home, cache.folder) for cache in CACHES]
     for ending in UPDATERS:
         paths += sorted(glob.glob(os.path.join(glob.escape(world.home), 'Library', 'Caches', '*' + ending)))
     return *sift(world, 'caches', paths, cache_check, CACHE), []
@@ -701,10 +729,18 @@ def log_find(world):
     kept, paths = [], []
     todo = matching(world, kept, 'Library/Logs')
     while todo:
-        for e in inside(todo.pop(), kept):
-            if not e.is_dir(follow_symlinks=False):
+        folder = todo.pop()
+        for e in inside(folder, kept):
+            try:
+                s = e.stat(follow_symlinks=False)
+            except PermissionError:   # listed but not entered: nothing in it can be checked
+                kept.append(wipe.Kept(folder, 0, NO_ACCESS))
+                break
+            except OSError:   # gone
+                continue
+            if not stat.S_ISDIR(s.st_mode):
                 paths.append(e.path)
-            elif not wipe.dataless(e.stat(follow_symlinks=False)):   # listing a cloud folder downloads it
+            elif not wipe.dataless(s):   # listing a cloud folder downloads it
                 todo.append(e.path)
     told = {}
     items, busy = sift(world, 'logs', sorted(paths), log_check, LOG, told=told)
@@ -920,7 +956,8 @@ UNKNOWN = ('.*/*', 'Library/Caches/*')
 # hidden home folders that hold models, programs' own data or what is already thrown away
 NOT_ASKED = ('.ollama', '.lmstudio', '.local', '.trash', wipe.TRASH)
 KNOWN = tuple(tuple(p.casefold().split('/')) for p in (
-    *(folder for folder, _ in CACHES),
+    *(cache.folder for cache in CACHES),
+    'Library/Caches/Yarn',   # never deleted, so never asked about (see CACHES)
     *('.cache/' + name for name in ('uv', 'huggingface', 'lm-studio', 'whisper', 'torch'))))
 PERSONAL = re.compile(r'chat|conversation|history|session|setting|credential|transcript|^config(\..*)?$|'
                       r'^auth\.json$|^\.env|^\.wipe-keep$')

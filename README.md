@@ -12,6 +12,8 @@ Long work with Claude Code loses track of decisions and can burn through your us
 
 **The biggest change is that your main chat normally cannot read, edit or run things in your project.** Put `/quick` in a message to lift that for that message. The main chat hands work to agents in the background, so the chat stays short.
 
+To set it up see [Install and remove](#install-and-remove).
+
 | Feature | What it does for you |
 |---|---|
 | [Save](#save) | Records your clear decisions in the background. Brings clashes to you before they pile up across chats. |
@@ -29,47 +31,6 @@ Long work with Claude Code loses track of decisions and can burn through your us
 `/light <task>` has one Sonnet worker build it and one reviewer check it. The main chat also starts this by itself for small and medium work. It is never used for code that deletes data, guards security, handles sign in, money, privacy or migrations, or needs a spec.
 
 You choose how much Claude decides alone with `/handsoff` and `/handson` ([details](docs/HARNESS.md#hands-on-and-hands-off)).
-
-## Install and remove
-
-```sh
-git clone https://github.com/Alred-79/my-claude-harness.git
-cd my-claude-harness
-./install.sh        # into ~/.claude, or $CLAUDE_CONFIG_DIR if set
-./uninstall.sh      # remove what install.sh added
-```
-
-Start a new Claude Code session after installing. Both scripts take `--config-dir DIR` so you can try a scratch folder first. You need Python 3 and the `claude` CLI. Without the CLI plugins are skipped. It is built for macOS and Linux is untested. [docs/HARNESS.md](docs/HARNESS.md) lists where each part goes.
-
-## What it changes and deletes
-
-- It backs up `settings.json` and `CLAUDE.md` first and writes one marked block into `CLAUDE.md`.
-- It adds hooks on 12 events. Hand installed copies of its guard hooks are replaced.
-- It sets `autoCompactWindow` (when a chat compacts) to 433000, turns `idleCompaction` off and shows some skills by name only. It adds a status line only if you have none.
-- An agent or skill of yours with the same name moves to the backup folder `~/.claude/backups/harness-<stamp>`.
-- It installs plugins from the Anthropic and Trail of Bits marketplaces on GitHub. Some are switched off and their skills copied into a library that workers read. `--skip-plugins` leaves all plugins out.
-
-Uninstall removes what it added and puts back what it replaced. A setting you changed since stays yours. The backup folder and queued job records stay.
-
-### Cleanup and wipe
-
-Two parts free disk space and both are new. Agents install packages in their chats' temp folders and these pile up.
-
-The background sweep runs by itself on a Mac once you load the scheduler. The installer never loads it. It prints this command unless the scheduler is already loaded. If an earlier install already loaded it the sweep starts with no step from you.
-
-```sh
-cp ~/.claude/harness/launchd/local.claude-queue.plist ~/Library/LaunchAgents/ && launchctl load ~/Library/LaunchAgents/local.claude-queue.plist
-launchctl list local.claude-queue     # is it loaded?
-launchctl unload ~/Library/LaunchAgents/local.claude-queue.plist && rm ~/Library/LaunchAgents/local.claude-queue.plist
-```
-
-One scheduler runs both the job queue and the background sweep so you cannot have one without the other. Unloading it is the only off switch. Uninstall does not unload it and only prints the command.
-
-The first sweep after an install only logs. Later sweeps delete download caches, unused Docker images and build cache, logs and Xcode leftovers. They also prune uv's cache. An older install cleanup still removes some leftover installs such as `node_modules` in chats' temp folders, under the [cleanup rules](docs/specs/cleanup.md). Under 25 GB free that can include a `node_modules` in a chat that is still busy. `/wipe` only lists the temp files of ended chats. A sweep starts at most once an hour. Under 25 GB free it can start every 5 minutes. It does not run on battery under 30 percent. [Full rules](docs/specs/wipe.md).
-
-`/wipe` is a command you type. It works only on a Mac and has only been tried on made up folders. It does what the sweep does at once. It also takes installers in Downloads and old Trash after 30 days. Project build folders go only when you pick them by number or range with `/wipe yes`, such as `/wipe yes 3-9`. Downloaded AI models and large unknown folders (500 MB or more) are asked about once. A yes is deleted by the next `/wipe`. Spare repo copies are only listed and never deleted. It never deletes a folder that holds a `.wipe-keep` file. Preview it with `/wipe list`, which deletes nothing. [Full rules](docs/specs/wipe.md).
-
-Under 10 GB free on any Mac new agents, headless `claude -p` runs, test batches and queued jobs do not start. The override command does not lift this.
 
 ## Commands you can type
 
@@ -102,7 +63,7 @@ The quick and hands off commands are described above.
 | `cq run <name> --then "..." -- <command>` | Runs a long command and has Claude come back to decide |
 | `cq add <name> --then "..."` | Has Claude do something when there is room |
 
-Queued jobs need the scheduler above. On Linux the installer prints a cron line instead.
+Queued jobs need the scheduler described under [Cleanup and wipe](#cleanup-and-wipe). On Linux the installer prints a cron line instead.
 
 ## Save
 
@@ -220,6 +181,47 @@ running now
 - The usage guards are built for plans with 5 hour and weekly limits.
 - The safety hook and push guard match commands. A script or alias gets past them.
 - Without the scheduler nothing watches for fast use while every chat is idle.
+
+## Install and remove
+
+```sh
+git clone https://github.com/Alred-79/my-claude-harness.git
+cd my-claude-harness
+./install.sh        # into ~/.claude, or $CLAUDE_CONFIG_DIR if set
+./uninstall.sh      # remove what install.sh added
+```
+
+Start a new Claude Code session after installing. Both scripts take `--config-dir DIR` so you can try a scratch folder first. You need Python 3 and the `claude` CLI. Without the CLI plugins are skipped. It is built for macOS and Linux is untested. [docs/HARNESS.md](docs/HARNESS.md) lists where each part goes.
+
+## What it changes and deletes
+
+- It backs up `settings.json` and `CLAUDE.md` first and writes one marked block into `CLAUDE.md`.
+- It adds hooks on 12 events. Hand installed copies of its guard hooks are replaced.
+- It sets `autoCompactWindow` (when a chat compacts) to 433000, turns `idleCompaction` off and shows some skills by name only. It adds a status line only if you have none.
+- An agent or skill of yours with the same name moves to the backup folder `~/.claude/backups/harness-<stamp>`.
+- It installs plugins from the Anthropic and Trail of Bits marketplaces on GitHub. Some are switched off and their skills copied into a library that workers read. `--skip-plugins` leaves all plugins out.
+
+Uninstall removes what it added and puts back what it replaced. A setting you changed since stays yours. The backup folder and queued job records stay.
+
+### Cleanup and wipe
+
+Two parts free disk space and both are new. Agents install packages in their chats' temp folders and these pile up.
+
+The background sweep runs by itself on a Mac once you load the scheduler. The installer never loads it. It prints this command unless the scheduler is already loaded. If an earlier install already loaded it the sweep starts with no step from you.
+
+```sh
+cp ~/.claude/harness/launchd/local.claude-queue.plist ~/Library/LaunchAgents/ && launchctl load ~/Library/LaunchAgents/local.claude-queue.plist
+launchctl list local.claude-queue     # is it loaded?
+launchctl unload ~/Library/LaunchAgents/local.claude-queue.plist && rm ~/Library/LaunchAgents/local.claude-queue.plist
+```
+
+One scheduler runs both the job queue and the background sweep so you cannot have one without the other. Unloading it is the only off switch. Uninstall does not unload it and only prints the command.
+
+The first sweep after an install only logs. Later sweeps delete download caches, unused Docker images and build cache, logs and Xcode leftovers. They also prune uv's cache. An older install cleanup still removes some leftover installs such as `node_modules` in chats' temp folders, under the [cleanup rules](docs/specs/cleanup.md). Under 25 GB free that can include a `node_modules` in a chat that is still busy. `/wipe` only lists the temp files of ended chats. A sweep starts at most once an hour. Under 25 GB free it can start every 5 minutes. It does not run on battery under 30 percent. [Full rules](docs/specs/wipe.md).
+
+`/wipe` is a command you type. It works only on a Mac and has only been tried on made up folders. It does what the sweep does at once. It also takes installers in Downloads and old Trash after 30 days. Project build folders go only when you pick them by number or range with `/wipe yes`, such as `/wipe yes 3-9`. Downloaded AI models and large unknown folders (500 MB or more) are asked about once. A yes is deleted by the next `/wipe`. Spare repo copies are only listed and never deleted. It never deletes a folder that holds a `.wipe-keep` file. Preview it with `/wipe list`, which deletes nothing. [Full rules](docs/specs/wipe.md).
+
+Under 10 GB free on any Mac new agents, headless `claude -p` runs, test batches and queued jobs do not start. The override command does not lift this.
 
 ## Skills and credits
 

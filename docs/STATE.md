@@ -11,7 +11,7 @@ Where the work stands; finished work is taken out.
 - Hook fixes, routing change and lean pass live 2026-12-31; the push waits for the user.
 - Two gaps in the `Opus: user` check are accepted (assumed): a later "no" may not cancel a yes, and a plain yes may read as no.
 - Left out of release 2 (pushed, b5d0dd3): R25-R28, R24's main chat half, held job wakes, early slot frees, PowerShell.
-- Temp install cleanup is live; first 24 hours it only logs, and the list deletes nothing.
+- Temp install cleanup is live; its first day only logs and the list deletes nothing.
 - Saving final reports to a file is being built, not installed.
 - Lid root helper built; does nothing until its install script is run ([spec](specs/keep-awake-lid.md)).
 
@@ -39,4 +39,4 @@ Where the work stands; finished work is taken out.
 - Link orphan specs save-flow, explain-changes, cost-optimizer later.
 - A usage hold's 5% reserve is gone after /unpause; fix if it bites.
 - Small route.py and project.py fixes, hook limits: [Known limits](HARNESS.md#known-limits).
-- Twelve specs have an old Status: form, so saves refuse edits; leaning fix when touched.
+- Twelve specs have an old Status: form that saves refuse; fix when touched.

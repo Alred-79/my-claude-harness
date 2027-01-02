@@ -1,6 +1,7 @@
 """The engine's delete and its in use checks (docs/specs/wipe.md R2, R3, R17). Fixtures only: no real folder, process
 list, tool or wipe. `wipe_kinds` is a stub."""
-import contextlib, json, os, plistlib, shutil, stat, subprocess, sys, tempfile, time, types, unittest, unittest.mock
+import contextlib, importlib.util, json, os, plistlib, random, shutil, stat, subprocess, sys, tempfile, time, types
+import unittest, unittest.mock
 
 import testkit
 import wipe
@@ -303,6 +304,116 @@ class InUse(Box):
         self.procs = [self.proc(f'node {path}2/x', cwd=self.p('other'))]
         self.assertIsNone(self.used(path))
 
+    def scanned(self, paths, project, procs):
+        """held_open as it was: every item against every process and every open file. The answers must stay these."""
+        wanted = {x for path in paths for x in (path, os.path.realpath(path))}
+        for proc in procs:
+            if any(wipe.under(f, x) for f in (*proc.files, proc.cwd) if f for x in wanted):
+                return 'a process has it open or works in it'
+            text = wipe.spelled(wipe.plain(proc.command))
+            if any(wipe.names(text, x) for x in wanted):
+                return 'a process names it'
+            if project and proc.cwd and wipe.under(proc.cwd, project):
+                return 'a process works in its project'
+        return None
+
+    def test_r3_r18_looking_up_gives_the_answers_of_the_scan_over_every_process(self):
+        composed, split = 'caf\u00e9', 'cafe\u0301'
+        places = [self.home, self.home + os.sep, os.sep, self.p('a'), self.p('a', 'b'), self.p('a', 'b') + os.sep,
+                  self.p('a', 'bc'), self.p('a', 'B', 'c'), self.p('A', 'b', 'c', 'd'), self.p('a', 'b '),
+                  self.p(composed), self.p(composed, 'x'), self.p(split), self.p(split.upper(), 'x'),
+                  self.p('stra\u00dfe'), self.p('STRASSE', 'x'), self.p('q"uote'), self.p('quote')]
+        procs = [self.proc(files=[place], cwd='') for place in places]
+        procs += [self.proc(cwd=place) for place in places]
+        procs += [self.proc(f'node {place}', cwd='') for place in places]
+        procs += [self.proc(f'node {place}/in.js', cwd=place) for place in places]
+        procs += [self.proc(cwd='', files=['', places[-1]]), self.proc(f'x={self.p("a", "b")},y', cwd=self.p('a'))]
+        pick, seen = random.Random(3), set()
+        for _ in range(1500):
+            some = pick.sample(procs, pick.randrange(5))
+            paths = pick.sample(places, pick.randrange(1, 3))
+            project = pick.choice([None, *places])
+            expected = self.scanned(paths, project, some)
+            seen.add(expected)
+            for reading in (some, wipe.Reading(some)):
+                self.assertEqual(wipe.held_open(self.world, paths, project, reading), expected, (paths, project, some))
+        self.assertEqual(len(seen), 4, seen)   # every answer came up
+        reading = wipe.Reading(procs)
+        for path in places:   # and with one reading asked about everything
+            for project in (None, os.path.dirname(path)):
+                self.assertEqual(wipe.held_open(self.world, [path], project, reading),
+                                 self.scanned([path], project, procs), (path, project))
+
+    def test_r3_r18_a_list_of_processes_changed_in_place_is_looked_at_again(self):
+        path, procs = self.p('a'), []
+        self.assertIsNone(wipe.held_open(self.world, [path], procs=procs))
+        procs.append(self.proc(files=[path]))
+        self.assertTrue(wipe.held_open(self.world, [path], procs=procs))
+
+    def test_r18_an_item_is_not_compared_with_every_open_file(self):
+        procs = [self.proc(cwd=self.p('w', str(n)), files=[self.p('o', str(n), str(m)) for m in range(20)])
+                 for n in range(20)]
+        with unittest.mock.patch.object(wipe, 'under', wraps=wipe.under) as under:
+            for n in range(30):
+                wipe.held_open(self.world, [self.p('free', str(n))], self.p('free'), procs)
+        self.assertLess(under.call_count, 30)
+
+    def test_r18_one_reading_spells_each_command_once_for_all_items(self):
+        reading = wipe.Reading([self.proc(f'node {self.p("c", str(n))}') for n in range(20)])
+        with unittest.mock.patch.object(wipe, 'spelled', wraps=wipe.spelled) as spelled:
+            for n in range(30):
+                wipe.held_open(self.world, [self.p('free', str(n))], procs=reading)
+        self.assertEqual(spelled.call_count, 20)
+
+    def test_r14_a_reading_from_a_second_copy_of_the_engine_is_not_worked_out_again(self):
+        """Run as a script the engine is __main__, and wipe_kinds imports a second copy with a class of its own."""
+        spec = importlib.util.spec_from_file_location('wipe_again', wipe.__file__)
+        again = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(again)
+        reading = again.Reading([self.proc(files=[self.p('o', 'x')])])
+        with unittest.mock.patch.object(wipe, 'places', wraps=wipe.places) as mine, \
+                unittest.mock.patch.object(again, 'places', wraps=again.places) as theirs:
+            for _ in range(30):
+                self.assertIsNone(wipe.held_open(self.world, [self.p('free')], procs=reading))
+            self.assertTrue(wipe.held_open(self.world, [self.p('o')], procs=reading))
+        self.assertEqual((mine.call_count, theirs.call_count), (0, 1))
+
+    def odd_survey(self, pick, places):
+        links = [(pick.choice(places), pick.choice(places)) for _ in range(pick.randrange(9))]
+        return wipe.Survey([], [], links, [], True, [], [], [])
+
+    def odd_places(self):
+        composed, split = 'caf\u00e9', 'cafe\u0301'
+        return [os.sep, '/h', '/h/a', '/h/A', '/h/a/b', '/h/a/bc', '/h/a/B/c', '/h/a/b ', f'/h/{composed}',
+                f'/h/{composed}/x', f'/h/{split}', f'/h/{split.upper()}/x', '/h/stra\u00dfe', '/h/STRASSE/x',
+                '/h/l', '/h/l/in', '/t', '/t/a']
+
+    def test_r3_r14_the_paths_that_reach_a_thing_through_links_are_those_of_the_loop_over_every_link(self):
+        places, pick, grown = self.odd_places(), random.Random(14), 0
+        for _ in range(4000):
+            survey = self.odd_survey(pick, places)
+            start = set(pick.sample(places, pick.randrange(1, 4)))
+            wanted = set(start)
+            for link, target in survey.links:   # as it was
+                wanted |= {link + x[len(target):] for x in list(wanted) if wipe.under(x, target)}
+            self.assertEqual(survey.also_linked(set(start)), wanted, (survey.links, start))
+            grown += len(wanted) > len(start) + 1
+        self.assertGreater(grown, 100)
+
+    def test_r3_r14_a_link_from_elsewhere_is_found_as_by_the_loop_over_every_link(self):
+        places, pick, seen = self.odd_places(), random.Random(15), set()
+        for _ in range(4000):
+            survey = self.odd_survey(pick, places)
+            path = pick.choice(places)
+            project, real = wipe.project_of(self.world, path), os.path.realpath(path)
+            expected = any(not wipe.under(link, path)
+                           and (wipe.under(target, real) or project and target.casefold() == project.casefold())
+                           for link, target in survey.links)
+            self.world.found = survey
+            self.assertEqual(wipe.linked(self.world, path) is not None, bool(expected), (survey.links, path))
+            seen.add(bool(expected))
+        self.assertEqual(seen, {True, False})
+
     def test_r3_processes_that_cannot_be_told_keep_everything(self):
         path = self.tree()
         self.procs = None
@@ -452,6 +563,19 @@ class InUse(Box):
         os.chmod(self.p('locked'), 0o700)
         with unittest.mock.patch.object(wipe, 'SEEN', 2):
             self.assertTrue(self.used(path))
+
+    def test_r3_the_walk_says_which_folders_it_did_not_read(self):
+        for name in ('a', 'b', 'locked'):
+            write(self.p(name, 'x'))
+        os.chmod(self.p('locked'), 0)
+        self.assertEqual(self.build().survey().unread, [self.p('locked')])
+        os.chmod(self.p('locked'), 0o700)
+        with unittest.mock.patch.object(wipe, 'SEEN', 4):   # home holds four: the next folder popped goes over
+            unread = self.build().survey().unread
+        self.assertEqual(sorted(unread), sorted(self.p(n) for n in ('.claude', 'a', 'b', 'locked')))
+
+    def test_r3_r13_the_walk_limit_is_far_above_a_home_of_three_and_a_half_million_entries(self):
+        self.assertGreaterEqual(wipe.SEEN, 10_000_000)   # at 2,000,000 the search was cut and nothing was freed
 
     def test_r3_never_places_are_kept(self):
         for parts in (('Library', 'CloudStorage', 'OneDrive', 'x'), ('Library', 'Application Support', 'b', 'x'),
@@ -647,7 +771,9 @@ class OffMac(Box):
         with unittest.mock.patch.object(wipe.subprocess, 'Popen', return_value=lsof) as opened_, \
                 unittest.mock.patch.object(wipe.subprocess, 'run',
                                            return_value=unittest.mock.Mock(stdout='5 vi\n')) as ps:
-            proc, = wipe.real_processes()
+            reading = wipe.real_processes()
+        self.assertIsInstance(reading, wipe.Reading)   # else nothing is looked up once
+        proc, = reading
         self.assertEqual(proc.cwd, '/x/caf\u00e9')
         self.assertEqual(proc.files, ('/x/new\nline\there', '/x/a\\x41', '/x/two\u2028lines'))
         for call in (opened_, ps):

@@ -1,6 +1,6 @@
 """The table of kinds (docs/specs/wipe.md R4-R12). Tiny fixtures and a fake world.run only, but for real git on them:
 no real tool, docker or wipe."""
-import base64, hashlib, io, json, os, socket, stat, subprocess, sys, time, unittest, unittest.mock
+import base64, contextlib, hashlib, io, json, os, shutil, socket, stat, subprocess, sys, time, unittest, unittest.mock
 
 import wipe
 import wipe_kinds
@@ -26,6 +26,10 @@ def databases(*top):
 
 class Table(Box):
     kind_id = ''
+
+    def setUp(self):
+        super().setUp()
+        self.kinds.beyond_links = wipe_kinds.beyond_links   # Box stands a stub in for the table
 
     def find(self):
         self.world.found = None
@@ -382,6 +386,164 @@ class OneLook(Table):
         self.assertGreater(len(looks), 1)
 
 
+class Unread(Table):
+    """A folder the search could not read keeps only what a link from it could really reach."""
+    PLAIN = ('.npm/_cacache', '.npm/_prebuilds', 'Library/Caches/pip', 'Library/Caches/Homebrew/downloads',
+             'Library/Caches/go-build', '.cargo/registry/cache', 'Library/Caches/node-gyp',
+             'Library/Caches/Google/Chrome', 'Library/Caches/Firefox', 'Library/Caches/com.example.app.ShipIt',
+             'Library/Caches/example-updater')
+    LINKED = ('Library/pnpm/store', 'Library/Caches/pnpm', '.npm/_npx', 'go/pkg/mod', '.gradle/caches')
+
+    def unenterable(self, name):
+        """A folder that can be listed but not entered."""
+        os.makedirs(self.p(name), exist_ok=True)
+        os.chmod(self.p(name), 0o444)
+        self.addCleanup(os.chmod, self.p(name), 0o700)
+        self.world.found = None
+        return self.p(name)
+
+    def test_r3_r4_a_folder_that_cannot_be_entered_is_unread_and_the_walk_goes_on(self):
+        write(self.p('elsewhere/sub/x'))
+        write(self.p('code/app/package.json'), '{}')
+        folder = self.unenterable('elsewhere')
+        survey = self.world.survey()
+        self.assertFalse(survey.complete)
+        self.assertEqual(survey.unread, [folder])
+        self.assertIn(self.p('code/app'), survey.projects)
+        items = self.caches(self.PLAIN[:1])
+        self.assertIsNone(self.delete(items[0]))
+
+    def test_r3_r4_a_link_in_a_folder_that_cannot_be_entered_leaves_it_unread(self):
+        os.makedirs(self.p('elsewhere'))
+        os.symlink(write(self.p('.npm/_npx/blob')), self.p('elsewhere/made'))
+        folder = self.unenterable('elsewhere')
+        self.assertEqual(self.world.survey().unread, [folder])
+        self.assertTrue(wipe.linked(self.world, self.p('.npm/_npx')))
+
+    def test_r3_r4_a_folder_that_vanishes_mid_walk_is_skipped(self):
+        write(self.p('elsewhere/gone/x'))
+        real = os.scandir
+
+        @contextlib.contextmanager
+        def scandir(path):
+            with real(path) as found:
+                inside = list(found)
+            if path == self.p('elsewhere'):
+                shutil.rmtree(self.p('elsewhere/gone'))
+            yield inside
+
+        self.world.found = None
+        with unittest.mock.patch.object(wipe.os, 'scandir', scandir):
+            survey = self.world.survey()
+        self.assertTrue(survey.complete)
+        self.assertEqual(survey.unread, [])
+
+    def locked(self, *parts):
+        write(self.p(*parts, 'x'))
+        os.chmod(self.p(*parts), 0)
+        return self.p(*parts)
+
+    def caches(self, paths):
+        self.kind_id = 'caches'
+        for path in paths:
+            write(self.p(path, 'blob'))
+        return self.find()[0]
+
+    def test_r3_r4_a_plain_download_cache_goes_though_a_folder_is_refused(self):
+        self.locked('elsewhere')
+        items = self.caches(self.PLAIN)
+        self.assertEqual(sorted(i.path for i in items), sorted(map(self.p, self.PLAIN)))
+        for item in items:
+            self.assertIsNone(self.delete(item), item.path)
+            self.assertFalse(os.path.exists(item.path))
+
+    def test_r3_r4_a_plain_download_cache_goes_though_the_search_hit_its_limit(self):
+        with unittest.mock.patch.object(wipe, 'SEEN', 1):
+            items = self.caches(self.PLAIN[:1])
+            self.assertIsNone(self.delete(items[0]))
+        self.assertFalse(os.path.exists(items[0].path))
+
+    def test_r3_r4_a_cache_that_tools_link_into_stays_when_a_folder_is_refused(self):
+        self.locked('elsewhere')
+        self.assertEqual(self.caches(self.LINKED), [])
+        for path in self.LINKED:
+            self.assertTrue(self.delete(wipe.Item('caches', self.p(path), 1, 'x', self.home)), path)
+            self.assertTrue(os.path.exists(self.p(path, 'blob')))
+
+    def test_r3_r4_a_link_that_was_found_still_keeps_a_plain_cache(self):
+        self.locked('elsewhere')
+        write(self.p('.npm/_cacache/blob'))
+        os.makedirs(self.p('code'))
+        os.symlink(self.p('.npm/_cacache/blob'), self.p('code/made'))
+        self.assertEqual(self.caches(()), [])
+        self.assertTrue(self.delete(wipe.Item('caches', self.p('.npm/_cacache'), 1, 'x', self.home)))
+
+    def test_r3_what_is_not_marked_stays_when_a_folder_is_refused(self):
+        self.locked('elsewhere')
+        self.world.found = None
+        for path in ('.cache/uv', '.cache/huggingface/hub/models--a--b', 'Library/Caches/unknown',
+                     '.unknown', '.Trash/old', '.Trash/node_modules', 'Downloads/a.dmg', 'Library/Caches/pip/http',
+                     'Library/Logs', 'Library/Developer/Xcode/DerivedData/app-x',
+                     'Library/Developer/Xcode/iOS DeviceSupport/17'):
+            self.assertTrue(wipe.linked(self.world, self.p(path)), path)
+
+    def test_r3_r9_a_log_goes_though_a_folder_is_refused(self):
+        self.locked('elsewhere')
+        self.kind_id = 'logs'
+        log = write(self.p('Library/Logs/tool/a.log'))
+        item, = self.find()[0]
+        self.assertIsNone(self.delete(item))
+        self.assertFalse(os.path.exists(log))
+
+    def test_r3_r9_a_log_that_a_found_link_reaches_stays_when_a_folder_is_refused(self):
+        self.locked('elsewhere')
+        self.kind_id = 'logs'
+        log = write(self.p('Library/Logs/tool/a.log'))
+        os.makedirs(self.p('code'))
+        os.symlink(log, self.p('code/latest'))
+        self.assertEqual(self.found(), [])
+        self.assertTrue(self.delete(wipe.Item('logs', log, 1, 'x', self.home)))
+        self.assertTrue(os.path.exists(log))
+
+    def test_r3_r9_xcode_build_data_stays_when_a_folder_is_refused(self):
+        self.locked('elsewhere')
+        self.kind_id = 'logs'
+        write(self.p('Library/Developer/Xcode/DerivedData/app-x/a'))
+        self.assertEqual(self.found(), [])
+
+    def project(self, git=False):
+        self.kind_id = 'builds'
+        write(self.p('code/repo/app/package.json'), '{}')
+        write(self.p('code/repo/app/node_modules/.package-lock.json'), json.dumps({'packages': {}}))
+        if git:
+            subprocess.run(['git', 'init', '-q', self.p('code/repo')], check=True)
+        return self.p('code/repo/app/node_modules')
+
+    def run_command(self, argv, **kwargs):
+        return subprocess.run(argv, **kwargs) if argv[0] == 'git' else super().run_command(argv, **kwargs)
+
+    def test_r3_r5_a_build_folder_goes_when_the_unread_folder_is_outside_its_project(self):
+        path = self.project()
+        self.locked('code/repo/other')   # beside the manifest's folder, and no git makes them one project
+        item, = self.find()[0]
+        self.assertIsNone(self.delete(item))
+        self.assertFalse(os.path.exists(path))
+
+    def test_r3_r5_a_build_folder_stays_when_its_own_project_has_an_unread_folder(self):
+        for git, unread in ((False, 'code/repo/app/locked'), (True, 'code/repo/other')):
+            path = self.project(git)
+            locked = self.locked(unread)
+            self.assertEqual(self.found(), [], unread)
+            self.assertTrue(self.delete(wipe.Item('builds', path, 1, 'x', self.home)), unread)
+            os.chmod(locked, 0o700)
+            self.assertEqual(self.found(), [os.path.relpath(path, self.box)])
+
+    def test_r3_r5_a_build_folder_stays_when_a_folder_above_its_project_is_unread(self):
+        path = self.project()
+        self.world.found = wipe.Survey([], [], [], [], False, [], [], [self.p('code')])
+        self.assertTrue(wipe.linked(self.world, path))
+
+
 class Caches(Table):
     kind_id = 'caches'
 
@@ -398,6 +560,21 @@ class Caches(Table):
         for item in items:
             self.assertIsNone(self.delete(item))
             self.assertFalse(os.path.exists(item.path))
+
+    def test_r4_the_yarn_cache_is_never_deleted_nor_asked_about(self):
+        path = self.cache('Library', 'Caches', 'Yarn')   # .pnp.js names its folders by path
+        self.assertEqual(self.found(), [])
+        self.assertTrue(self.delete(wipe.Item('caches', path, 1, 'x', self.home)))
+        self.assertTrue(ROWS['unknown'].check(self.world, wipe.Item('unknown', path, 0, '')))
+        self.assertTrue(os.path.exists(path))
+
+    def test_r4_a_go_build_cache_with_a_fuzz_corpus_stays(self):
+        path = self.cache('Library', 'Caches', 'go-build')
+        write(os.path.join(path, 'fuzz', 'example.com', 'FuzzX', 'a1'))
+        self.assertEqual(self.found(), [])
+        self.assertEqual([k.path for k in self.find()[1]], [path])
+        self.assertTrue(self.delete(wipe.Item('caches', path, 1, 'x', self.home)))
+        self.assertTrue(os.path.exists(path))
 
     def test_r3_a_cache_with_a_credential_folder_inside_stays_and_is_told(self):
         path = self.cache('.npm', '_cacache')
@@ -775,6 +952,17 @@ class Logs(Table):
     def delete_all(self):
         for item in self.find()[0]:
             self.assertIsNone(self.delete(item), item.path)
+
+    def test_r9_a_folder_that_cannot_be_entered_does_not_stop_the_other_logs(self):
+        log = write(self.p('Library/Logs/app.log'))
+        write(self.p('Library/Logs/shut/sub/x.log'))
+        write(self.p('Library/Logs/flat/x.log'))
+        for name in ('shut', 'flat'):
+            os.chmod(self.p('Library/Logs', name), 0o444)
+            self.addCleanup(os.chmod, self.p('Library/Logs', name), 0o700)
+        self.assertEqual([i.path for i in self.find()[0]], [log])
+        self.assertEqual(self.skipped(), {'Library/Logs/shut': wipe_kinds.NO_ACCESS,
+                                          'Library/Logs/flat': wipe_kinds.NO_ACCESS})
 
     def test_r19_a_kept_database_is_told_once_for_its_folder(self):
         for name in ('x.db', 'x.db-wal', 'app.log'):
