@@ -34,7 +34,7 @@ MAIN_CHAT = {
     'handson': 'Only when you type /handson: real forks in this chat are asked again. Every chat starts this way.',
     'heavy': 'Only when you type /heavy: lifts the limits on fast usage and many agents, and uses Opus at high effort with no reason needed, until the 5-hour window resets.',
     'override': 'Only when you type /override: lifts every usage guard for all chats until the 5-hour window resets. The agent limits stay. /override off ends it early.',
-    'wipe': 'Only when you type /wipe: deletes rebuildable folders in the temp folders of ended chats. /wipe list deletes nothing.',
+    'wipe': 'Only when you type /wipe: deletes caches, logs, old installers and old Trash to free disk space. /wipe list deletes nothing.',
 }
 
 

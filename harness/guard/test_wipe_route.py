@@ -4,13 +4,34 @@ import atexit, contextlib, io, json, os, shutil, subprocess, sys, tempfile, time
 HERE = os.path.dirname(os.path.abspath(__file__))
 TMP = tempfile.mkdtemp()
 atexit.register(shutil.rmtree, TMP, True)
-os.environ['CLAUDE_GUARD_STATE'] = os.path.join(TMP, 'state')
-os.environ['CLAUDE_GUARD_QUEUE'] = os.path.join(TMP, 'queue')
-os.environ['CLAUDE_GUARD_PS'] = os.devnull
-os.environ.pop('CLAUDE_CODE_ENTRYPOINT', None)
-os.environ.pop('CLAUDE_UNATTENDED', None)
+STATE = os.path.join(TMP, 'state')
+ENV = dict(CLAUDE_GUARD_STATE=STATE, CLAUDE_GUARD_QUEUE=os.path.join(TMP, 'queue'), CLAUDE_GUARD_PS=os.devnull)
 sys.path.insert(0, HERE)
-import burst, handslevel, route, wipe
+
+
+def own_env():
+    """This module's environment, for as long as the returned patch is on. No other module inherits it."""
+    patch = unittest.mock.patch.dict(os.environ, ENV)
+    patch.start()
+    os.environ.pop('CLAUDE_CODE_ENTRYPOINT', None)
+    os.environ.pop('CLAUDE_UNATTENDED', None)
+    return patch
+
+
+_at_import = own_env()
+try:
+    import burst, handslevel, route, usage, wipe
+finally:
+    _at_import.stop()
+
+
+def setUpModule():
+    unittest.addModuleCleanup(own_env().stop)
+    # Another module may have imported usage first, which fixes its state folder.
+    for patch in (unittest.mock.patch.object(usage, 'STATE', STATE),
+                  unittest.mock.patch.object(usage, 'CACHE', os.path.join(STATE, 'usage.json'))):
+        patch.start()
+        unittest.addModuleCleanup(patch.stop)
 
 
 class Case(unittest.TestCase):
@@ -36,6 +57,11 @@ def call(tool, **args):
     return route.decide(dict(hook_event_name='PreToolUse', session_id='s', tool_name=tool, tool_input=args))
 
 
+def fake_world(box):
+    return wipe.World(home=box, temp=box, state=os.path.join(box, 'state'), config=box, now=time.time(), run=None,
+                      processes=lambda: [], crontab=lambda: '', jobs=lambda: [])
+
+
 def refused(out):
     said = (out or {}).get('hookSpecificOutput', {})
     return said.get('permissionDecision') == 'deny' and '/wipe' in said.get('permissionDecisionReason', '')
@@ -51,6 +77,23 @@ class Typed(Case):
                 self.assertTrue(out['hookSpecificOutput']['suppressOriginalPrompt'])
                 self.assertEqual(self.wipe.typed.call_args[0][0]['prompt'], text)
         self.wipe.news.assert_not_called()
+
+    def test_r14_an_answer_to_a_numbered_line_is_answered_by_the_hook(self):
+        for text in ('/wipe yes 3', '/wipe no 4', '/wipe yes 3-9', '/wipe yes 3-9 12', '/wipe yes builds'):
+            with self.subTest(text):
+                out = prompt(text)
+                self.assertEqual((out or {}).get('reason'), 'Your /wipe result: the report')
+                self.assertEqual(self.wipe.typed.call_args[0][0]['prompt'], text)
+
+    def test_r15_a_forged_answer_is_refused(self):
+        for tool, args in (('ScheduleWakeup', {'prompt': '/wipe yes 3'}), ('SendMessage', {'message': '/wipe no 2'}),
+                           ('CronCreate', {'prompt': 'run /wipe yes builds'}), ('Skill', {'skill': 'wipe yes 3'}),
+                           ('Bash', {'command': 'echo /wipe yes 3 | claude -p'}),
+                           ('Bash', {'command': 'tmux send-keys -t s "/wipe yes builds" Enter'}),
+                           ('Bash', {'command': 'python3 x/wipe.py pick'}), ('Bash', {'command': 'x/wipe.py sweep'}),
+                           ('Bash', {'command': 'cq add n --then "/wipe yes 3"'})):
+            with self.subTest(tool=tool, **args):
+                self.assertTrue(refused(call(tool, **args)))
 
     def test_a_mention_or_another_form_starts_nothing(self):
         for text in ('/wipe everything', 'please /wipe', '/WIPE', '/wipers', '/wipe\nlist', 'what does /wipe do?',
@@ -174,8 +217,7 @@ class Started(unittest.TestCase):
 
     def setUp(self):
         box = tempfile.mkdtemp(dir=TMP)
-        world = wipe.World(home=box, temp=box, state=os.path.join(box, 'state'), config=box, temps=(box,), projects=(),
-                           here=None, run=None, crontab=lambda: '', now=time.time())
+        world = fake_world(box)
         self.start = unittest.mock.Mock()
         self.start.return_value.wait.return_value = 0
         self.above = []   # the commands above the hook, nearest first
@@ -313,7 +355,19 @@ class Started(unittest.TestCase):
         self.put('p/.claude/scheduled_tasks.json', '{"tasks": []}')
         self.assertTrue(self.starts('/wipe', cwd=here))
         self.put('p/.claude/loop.md', '/wipe')
-        self.assertTrue(self.starts('/wipe list', cwd=here))
+        with unittest.mock.patch.object(wipe, 'listing', return_value='THE-LIST'):
+            self.assertIn('THE-LIST', prompt('/wipe list', cwd=here)['reason'])
+
+    def test_r14_list_and_status_start_no_run(self):
+        with unittest.mock.patch.object(wipe, 'listing', return_value='THE-LIST'):
+            self.assertFalse(self.starts('/wipe list'))
+        self.assertFalse(self.starts('/wipe status'))
+
+    def test_r15_a_typed_answer_from_a_program_is_not_kept(self):
+        self.above = ['claude -p x', '-zsh']
+        with unittest.mock.patch.object(wipe, 'respond') as respond:
+            self.assertIn('unattended', prompt('/wipe yes 3')['reason'])
+        respond.assert_not_called()
 
 
 class Stdin(unittest.TestCase):
@@ -342,10 +396,10 @@ class Token(unittest.TestCase):
 
     def setUp(self):
         box = tempfile.mkdtemp(dir=TMP)
-        self.world = wipe.World(home=box, temp=box, state=os.path.join(box, 'state'), config=box, temps=(box,),
-                                projects=(), here=None, run=None, crontab=lambda: '', now=time.time())
-        # empty() is the first thing a run deletes, so it is called once for each run that got past the token
-        for name, value in (('scan', ([], [], [])), ('empty', None)):
+        self.world = fake_world(box)
+        # finish() is the first thing a run deletes, so it is called once for each run that got past the token
+        none = {'at': 0, 'items': [], 'kept': [], 'asks': [], 'notes': {}}
+        for name, value in (('mac', True), ('scan', none), ('finish', [])):
             patch = unittest.mock.patch.object(wipe, name, return_value=value)
             self.deleted = patch.start()
             self.addCleanup(patch.stop)
@@ -497,6 +551,82 @@ class Closed(Case):
                            ('Skill', {'skill': 'codebase-design', 'args': 'read skills/wipe/SKILL.md'})):
             with self.subTest(tool=tool, **args):
                 self.assertFalse(refused(call(tool, **args)))
+
+
+class Helpers(Case):
+    """A file of an agent's own that imports wipe could call wipe.token and wipe.wipe itself."""
+
+    CODE = 'import os, sys\nimport wipe\nwipe.wipe(world, wipe.token(world))\n'
+
+    def setUp(self):
+        super().setUp()
+        self.box = tempfile.mkdtemp(dir=TMP)
+        os.makedirs(os.path.join(self.box, 'harness', 'guard'))
+        for path, text in (('h.py', self.CODE), ('plain', '#!/usr/bin/env python3\n' + self.CODE),
+                           ('ok.py', 'import os\n# import wipe\n'), ('harness/guard/test_x.py', self.CODE)):
+            with open(os.path.join(self.box, path), 'w', encoding='utf-8') as f:
+                f.write(text)
+            os.chmod(os.path.join(self.box, path), 0o755)
+
+    def here(self, tool, **args):
+        return route.decide(dict(hook_event_name='PreToolUse', session_id='s', cwd=self.box, tool_name=tool,
+                                 tool_input=args))
+
+    def test_r15_writing_a_file_that_imports_wipe_is_refused(self):
+        new = os.path.join(self.box, 'new.py')
+        for tool, args in (('Write', {'file_path': new, 'content': self.CODE}),
+                           ('Write', {'file_path': new[:-3], 'content': '#!/usr/bin/env python3\n' + self.CODE}),
+                           ('Edit', {'file_path': new, 'old_string': 'x', 'new_string': 'from wipe import token'}),
+                           ('MultiEdit', {'file_path': new, 'edits': [{'old_string': 'x', 'new_string': 'import wipe'}]}),
+                           ('Write', {'file_path': new, 'content': 'w = __import__("wipe")'})):
+            with self.subTest(tool=tool, **args):
+                self.assertTrue(refused(self.here(tool, **args)))
+
+    def test_r15_running_a_file_that_imports_wipe_is_refused(self):
+        h = os.path.join(self.box, 'h.py')
+        for command in (f'python3 {h}', 'python3 -u "h.py"', './h.py', 'nohup ./plain', 'python3 plain',
+                        f'cd {self.box} && python3 h.py', 'uv run python h.py', 'python3 -m h',
+                        'python3 h.py ' + '#' * handslevel.LOOK_CAP):
+            with self.subTest(command[:80]):
+                self.assertTrue(refused(self.here('Bash', command=command)))
+
+    def test_r15_a_glob_of_the_script_name_is_refused(self):
+        for command in ('python3 x/wip?.py', 'python3 x/w*.py run', 'x/wip[e].py', './wi?e.py', 'uv run x/wipe.p?',
+                        'nohup python3 -u "x/wip*" run'):
+            with self.subTest(command):
+                self.assertTrue(refused(self.here('Bash', command=command)))
+
+    def test_r15_the_harness_tests_and_ordinary_work_stay_free(self):
+        for command in ('python3 ok.py', 'python3 harness/guard/test_x.py', 'cat h.py', 'wc -l h.py x/wip?.py',
+                        'ls x/*.py', 'python3 x/test_*.py', 'python3 x/wipe_*.py', 'python3 missing.py',
+                        'cd harness/guard && python3 -m unittest test_wipe_route', 'git diff -- x/w*.py'):
+            with self.subTest(command):
+                self.assertFalse(refused(self.here('Bash', command=command)))
+        for tool, args in (('Read', {'file_path': os.path.join(self.box, 'h.py')}),
+                           ('Write', {'file_path': os.path.join(self.box, 'harness/guard/test_y.py'), 'content': self.CODE}),
+                           ('Edit', {'file_path': '/x/wipe.py', 'new_string': 'import wipe'}),
+                           ('Edit', {'file_path': '/x/h.py', 'old_string': 'import wipe', 'new_string': 'import os'}),
+                           ('Write', {'file_path': '/x/notes.md', 'content': self.CODE}),
+                           ('Write', {'file_path': '/x/a.py', 'content': 'import wipe_finds\n'})):
+            with self.subTest(tool=tool, **args):
+                self.assertFalse(refused(self.here(tool, **args)))
+
+    def test_r15_the_modules_that_import_wipe_are_held_like_it(self):
+        with open(os.path.join(self.box, 'k.py'), 'w', encoding='utf-8') as f:
+            f.write('import wipe_kinds\nwipe_kinds.wipe.token(world)\n')
+        commands = ['python3 k.py']
+        for name in ('wipe_kinds', 'wipe_copies'):
+            commands += [f'python3 -c "import {name}"', f'python3 -c "import os, {name}"',
+                         f'python3 -c "from {name} import KINDS"',
+                         f'python3 -c "import importlib; importlib.import_module(\'{name}\')"',
+                         f'echo import {name} ' + '#' * handslevel.LOOK_CAP]
+        for command in commands:
+            with self.subTest(command[:80]):
+                self.assertTrue(refused(self.here('Bash', command=command)))
+        for name in ('wipe_kinds', 'wipe_copies'):
+            with self.subTest(name):
+                new = os.path.join(self.box, 'new.py')
+                self.assertTrue(refused(self.here('Write', file_path=new, content=f'import {name}\n')))
 
 
 if __name__ == '__main__':

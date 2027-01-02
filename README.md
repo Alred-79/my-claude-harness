@@ -10,7 +10,7 @@
 
 Long work with Claude Code loses track of decisions and can burn through your usage limit. This harness builds on Matt Pocock's skills, Superpowers, Everything Claude Code, Trail of Bits and the Karpathy rules and goes beyond them with 23 skills written here and hooks (scripts Claude Code runs at set moments) that act on their own.
 
-**The biggest change is that your main chat can no longer read, edit or run things in your project.** Put `/quick` in a message to lift that for that message. Starting Claude Code with `CLAUDE_MAIN_TOOLS=all` lifts it for a whole session. It also lifts once your usage reaches the usage reserve, the last part of your limit that is kept back from agents. That is 90% of the 5 hour window or 97% of the week. While the override command is on it is 98% of either.
+**The biggest change is that your main chat normally cannot read, edit or run things in your project.** Put `/quick` in a message to lift that for that message. The main chat hands work to agents in the background, so the chat stays short.
 
 | Feature | What it does for you |
 |---|---|
@@ -18,6 +18,8 @@ Long work with Claude Code loses track of decisions and can burn through your us
 | [Subagent context limits](#subagent-context-limits) | Keeps the main chat small. Each worker (subagent) has its own context window of 100k to 200k tokens. |
 | [Burst guard](#burst-guard-and-usage-guard) | Stops a batch once 30% of your 5 hour usage window goes in 30 minutes. |
 | [Memory](#how-memory-is-stored) | New chats know the project from plain files. Old history is never loaded. |
+| [Keep awake](#keep-awake) | Your Mac stays up while jobs run and can sleep after. |
+| [Agent view](#see-what-is-running) | One screen shows every running agent and what used your limits. |
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/assets/flow-dark.svg">
@@ -53,7 +55,7 @@ Uninstall removes what it added and puts back what it replaced. A setting you ch
 
 Two parts free disk space and both are new. Agents install packages in their chats' temp folders and these pile up.
 
-The cleanup sweep runs by itself on a Mac once you load the scheduler. The installer never loads it. It prints this command unless the scheduler is already loaded. If an earlier install already loaded it the sweep starts with no step from you.
+The background sweep runs by itself on a Mac once you load the scheduler. The installer never loads it. It prints this command unless the scheduler is already loaded. If an earlier install already loaded it the sweep starts with no step from you.
 
 ```sh
 cp ~/.claude/harness/launchd/local.claude-queue.plist ~/Library/LaunchAgents/ && launchctl load ~/Library/LaunchAgents/local.claude-queue.plist
@@ -61,11 +63,11 @@ launchctl list local.claude-queue     # is it loaded?
 launchctl unload ~/Library/LaunchAgents/local.claude-queue.plist && rm ~/Library/LaunchAgents/local.claude-queue.plist
 ```
 
-One scheduler runs both the job queue and the cleanup sweep so you cannot have one without the other. Unloading it is the only off switch. Uninstall does not unload it and only prints the command.
+One scheduler runs both the job queue and the background sweep so you cannot have one without the other. Unloading it is the only off switch. Uninstall does not unload it and only prints the command.
 
-The sweep only logs for its first 24 hours. Then it deletes the `node_modules`, `.venv`, `venv`, `.next` and `target` folders in those temp folders that a tool can make again. A temp folder must be unchanged for 6 hours first and nothing may be using its installs. Under 25 GB free the sweep runs more often and the wait drops to 1 hour. A busy chat can then lose a `node_modules` whose project has not changed for 6 hours. Copies of repos are only listed. `python3 ~/.claude/harness/guard/cleanup.py --list` shows what would go and changes nothing. [Full rules](docs/specs/cleanup.md).
+The first sweep after an install only logs. Later sweeps delete download caches, unused Docker images and build cache, logs and Xcode leftovers. They also prune uv's cache. An older install cleanup still removes some leftover installs such as `node_modules` in chats' temp folders, under the [cleanup rules](docs/specs/cleanup.md). Under 25 GB free that can include a `node_modules` in a chat that is still busy. `/wipe` only lists the temp files of ended chats. A sweep starts at most once an hour. Under 25 GB free it can start every 5 minutes. It does not run on battery under 30 percent. [Full rules](docs/specs/wipe.md).
 
-`/wipe` is a command you type. It works only on a Mac and has only been tried on made up folders. It deletes only inside temp folders of chats that have ended and had no change for 6 hours. There it removes folders a tool can rebuild, tool caches it can verify and empty chat folders. Project installs, caches and repo copies are only listed. It never deletes a folder that holds a `.wipe-keep` file. Preview it with `/wipe list`. [Full rules](docs/specs/wipe.md).
+`/wipe` is a command you type. It works only on a Mac and has only been tried on made up folders. It does what the sweep does at once. It also takes installers in Downloads and old Trash after 30 days. Project build folders go only when you pick them by number or range with `/wipe yes`, such as `/wipe yes 3-9`. Downloaded AI models and large unknown folders (500 MB or more) are asked about once. A yes is deleted by the next `/wipe`. Spare repo copies are only listed and never deleted. It never deletes a folder that holds a `.wipe-keep` file. Preview it with `/wipe list`, which deletes nothing. [Full rules](docs/specs/wipe.md).
 
 Under 10 GB free on any Mac new agents, headless `claude -p` runs, test batches and queued jobs do not start. The override command does not lift this.
 
@@ -80,7 +82,7 @@ The quick and hands off commands are described above.
 | `/compact yes` | Saves the list you were shown, then compacts |
 | `/think` | Tries three directions and recommends one |
 | `/heavy` | Lifts the burst guard with its 36 agent cap for all chats until the 5 hour window resets. In that chat design, build and review agents use Opus, which costs more. |
-| `/override` | Lifts the usage reserve and the burst guard for all chats until the window resets. The 36 agent cap stays. `/override off` ends it. |
+| `/override` | Lifts the burst guard and the 90% to 98% usage stops for all chats until the 5 hour window resets. The 36 agent cap stays. `/override off` ends it. |
 | `/adr` | Records a rule that must always hold |
 | `/agentview` | Shows every running agent in every chat. `/agentview week` shows the week. |
 | `/pause` | Holds every subagent in every chat and starts no new ones. Lapses after 24 hours. |
@@ -130,7 +132,7 @@ A long answer in the main chat becomes a private page with a version and a time.
 | 150k | 99k | `worker-sonnet`, `engineering-worker`, `frontend-worker`, `data-worker`, `writing-worker`, `research-worker`, `browser-worker`, `vercel-worker` |
 | 200k | 142k | `review-worker`, `worker-opus`, `security-worker`, `orchestrator` |
 
-A worker also writes the note at 85% of its turn limit. The note is a `HANDOFF` block and a fresh worker starts from it. A worker task gets 2 handoffs. An `orchestrator` runs a larger task and has no such limit, which was tested in a headless run only. One chat runs at most 8 orchestrators and 10 agents at once.
+A worker also writes the note at 85% of its turn limit. The note is a `HANDOFF` block and a fresh worker starts from it. A worker task gets 2 handoffs. An `orchestrator` (a worker that runs other workers) runs a larger task and has no such limit, which was tested in a headless run only. One chat runs at most 8 orchestrators and 10 agents at once.
 
 ## Burst guard and usage guard
 
@@ -157,30 +159,61 @@ Project memory is plain Markdown in the project's `docs/` folder. You can read a
 
 History is never loaded. A start file loads only with the marker line save writes. A fresh clone loads neither until you confirm the notes are yours. A save is refused if it writes a start file with a broken link or removes a file one links to.
 
-## What runs by itself
+## What happens by itself
 
-| Part | What it does |
+| In the background | What it does |
 |---|---|
-| Edit lock | One chat at a time edits a git repo or your Claude config folder. It frees when that chat's work finishes or after 30 minutes without an edit. Writes made by scripts slip past. Start with `CLAUDE_EDIT_LOCK=off` to turn it off. |
-| Checking rounds | A separate worker checks work that matters. One full check, two for important work. Later rounds check only what changed. Hands on allows two rechecks. Hands off has no cap and stops when a round finds nothing serious or no fewer problems than the last. This is a written rule, not a hook. |
-| Push guard | Refuses a push to GitHub from Claude's shell calls if an outgoing commit's email is not a GitHub noreply address. Your own terminal is not checked. It has no off switch. If the check itself fails the push goes through. |
-| Safety hook | Refuses sweeping git such as `reset --hard` and commits holding a known secret pattern. A push or deploy asks you first, and is refused under hands off. |
-| Retry rule | A written rule. Agents try a step up to 3 times and ask you before a 4th. |
+| Edit lock | Stops chats overwriting each other. One chat at a time edits a git repo or your Claude config folder. It frees when that chat's work finishes or after 30 minutes without an edit. Writes made by scripts slip past. `CLAUDE_EDIT_LOCK=off` turns it off. |
+| Memory pruning | Saving drops stale notes and finished plans. Dropped text stays in `docs/work/removed/` for at least 30 days. |
+| Kept reports | An orchestrator has its last report saved to disk. A chat that compacts can still read it. |
+| Slow burn warning | Flags a chat that has run 2 hours without you and used a lot. It shows in `/agentview` and stops nothing. |
+| Saving and cleanup | Decisions are saved and disk space is freed ([Save](#save), [Cleanup and wipe](#cleanup-and-wipe)). |
+| Checking rounds | A separate worker checks work that matters. This is a written rule, not a hook ([details](docs/HARNESS.md#how-work-flows)). |
+| Retry rule | Agents try a step up to 3 times and ask before a 4th. |
+| Push guard | Refuses a push to GitHub from Claude if a commit's email is not a GitHub noreply address. Your own terminal is not checked. It has no off switch and a failed check lets the push through. |
+| Safety hook | Refuses sweeping git such as `reset --hard` and commits holding a known secret pattern. A push or deploy asks you first. Under hands off it is refused. |
 
-### Keep awake
+## Keep awake
 
-A Mac stays awake while any chat, agent or queued job is still working. With work live on battery, subagents are held and new ones refused under 25% with the lid open or 35% shut. Work resumes on mains or once the charge is 50% and no queued job starts under 40%. Under 20% the Mac may sleep. It may also sleep when nothing has moved for an hour. There is no off switch. Without the scheduler a long quiet job can lose its hold. Real sleep has not been tested.
+Your Mac stays awake while a chat, agent or queued job is working. After that it can sleep. It uses macOS `caffeinate`. This is on by itself with no off switch. Without the scheduler a long quiet job can lose its hold.
 
-### Closed lid
+| On battery | What happens |
+|---|---|
+| Under 40% | No queued job starts |
+| Under 25% with the lid open or 35% shut | Running agents are held and new ones refused. The Mac may sleep after 5 minutes |
+| Back on mains or at 50% | Held work carries on |
+| Under 20% | The Mac may sleep |
 
-An optional root helper keeps a Mac awake with the lid shut. It has not been tried on a real closed lid or battery. Read [`harness/lid`](harness/lid) first. It needs your password.
+It may also sleep, even on mains, when nothing has moved for an hour. Staying awake with the lid shut needs an optional root helper and your password. Read [`harness/lid`](harness/lid) first.
 
 ```sh
 sudo /bin/sh ~/.claude/harness/lid/install.sh
 sudo /bin/sh ~/.claude/harness/lid/uninstall.sh
 ```
 
-With the lid already shut a hold starts only on mains. A hold that already started survives unplugging whether the lid was open or shut at the start. It ends under 30% battery at the latest. It ends sooner if the Mac gets too hot. With the lid shut it also ends after 2 hours on battery or 12 hours in all. When a hold ends with the lid shut the helper puts the Mac to sleep unless closing the lid would not sleep it. Installing sets `SleepDisabled` (the macOS switch that turns sleep off) to 0 even if you had set it to 1, and uninstalling the helper does not put your 1 back. Remove the helper with its `uninstall.sh` before you uninstall the harness.
+A hold with the lid already shut starts only on mains. Unplugging does not end a hold. It ends under 30% battery, after 2 hours on battery, after 12 hours in all or when the Mac gets too hot. Installing sets the macOS `SleepDisabled` switch to 0 and removing the helper does not restore a 1 you had set. Remove the helper before you uninstall the harness.
+
+## See what is running
+
+Type `/agentview` to see who is running on which model, how long each may still need and what used your limits. A script draws it so it costs no usage. It warns about agents that are idle, stuck, going in circles or showing no real work. It suggests what to stop or run on a cheaper model. It flags files two plans both own. Time left is a guess from past runs. This sample is cut short and the names are made up. In it an indented row is counted in the row above.
+
+```
+5h 42% (resets 18:40)  week 61%  all 2/36
+Mac kept awake by 2 agents.
+
+agent                                  model    tok   run  state          left
+shop#4f1a  orchestrators 1/8  agents 1/10
+  orchestrator    Checkout rebuild     opus    210k   38m  waiting on 1   ~30m-1h40 left, 2/5 steps
+    worker          Cart totals        sonnet   64k   12m  idle 1m        4-19m left
+
+Used most this 5 hour window (42% used)
+Estimates from tokens weighted by model price. Share of what this machine used.
+running now
+  share  tokens  model   what
+    41%    9.8M  opus    orchestrator  Checkout rebuild
+    18%    4.1M  sonnet    worker      Cart totals
+    59%   11.2M          everything not listed
+```
 
 ## Known limits
 

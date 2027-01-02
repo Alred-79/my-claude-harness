@@ -1,11 +1,14 @@
-"""The core of /wipe. Everything runs on fixtures in a sandbox: no real folder, tool or wipe."""
-import contextlib, io, json, os, shlex, shutil, sys, tempfile, time, unittest, unittest.mock, warnings
+"""The engine's delete and its in use checks (docs/specs/wipe.md R2, R3, R17). Fixtures only: no real folder, process
+list, tool or wipe. `wipe_kinds` is a stub."""
+import contextlib, json, os, plistlib, shutil, stat, subprocess, sys, tempfile, time, types, unittest, unittest.mock
 
 import testkit
-import burst, cleanup, wipe
+import wipe
 
-HERE = os.path.dirname(os.path.abspath(__file__))
-BASE = '/var/tmp' if os.path.realpath(tempfile.gettempdir()).startswith('/private/tmp') else None
+FIXTURES = os.path.abspath(os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', '..', '..', 'fx'))
+BASE = (FIXTURES if os.path.isdir(FIXTURES)
+        else '/var/tmp' if os.path.realpath(tempfile.gettempdir()).startswith('/private/tmp') else None)
+DAY = 86400
 
 
 def write(path, text='x'):
@@ -15,658 +18,691 @@ def write(path, text='x'):
     return path
 
 
-def read(path):
-    with open(path) as f:
-        return f.read()
-
-
-def tree(root):
-    """Every path below `root` with its size and time, to show that nothing changed."""
-    found = []
-    for at, folders, files in os.walk(root):
-        for name in folders + files:
-            path = os.path.join(at, name)
-            s = os.lstat(path)
-            found.append((path, s.st_size, s.st_mtime_ns))
-    return sorted(found)
-
-
-def finder(*items, kept=()):
-    return lambda world: (list(items), list(kept))
-
-
 class Box(unittest.TestCase):
     def setUp(self):
         self.box = os.path.realpath(tempfile.mkdtemp(dir=BASE))
-        self.addCleanup(shutil.rmtree, self.box, True)
+        self.addCleanup(self.drop)
         self.home, self.temp, self.state = (os.path.join(self.box, n) for n in ('home', 'temp', 'state'))
-        for folder in (self.home, self.temp, self.state):
+        self.config = os.path.join(self.home, '.claude')
+        for folder in (self.home, self.temp, self.state, self.config):
             os.makedirs(folder)
-        self.ran = []
-        with contextlib.suppress(OSError):
-            shutil.rmtree(cleanup.home())
-        self.world = wipe.World(home=self.home, temp=self.temp, state=self.state,
-                                config=os.path.join(self.home, '.claude'), temps=(self.temp,), projects=(), here=None,
-                                run=self.run_command, crontab=lambda: '', now=time.time())
-
-    def run_command(self, argv, **kwargs):
-        self.ran.append(argv)
-        return unittest.mock.Mock(returncode=0)
-
-    def install(self, *parts):
-        """An install in the temp root, the only place a thing is deleted."""
-        path = os.path.join(self.temp, *(parts or ('project', 'sid', 'node_modules')))
-        write(os.path.join(path, 'pkg', 'index.js'), 'a' * 100)
-        return path
-
-    def item(self, path, kind='temp',still=lambda: None, command=None, size=100):
-        return wipe.Item(kind, path, size, 'rebuildable', still, command)
-
-    def wipe(self, *items, kept=()):
-        return wipe.run_wipe(self.world, [finder(*items, kept=kept)], wipe.token(self.world))
-
-    def log(self):
-        try:
-            return [json.loads(line) for line in read(cleanup.home('log')).splitlines()]
-        except FileNotFoundError:
-            return []
-
-
-class Delete(Box):
-    def test_r5_an_offered_install_is_removed(self):
-        path = self.install()
-        self.wipe(self.item(path))
-        self.assertFalse(os.path.lexists(path))
-        self.assertTrue(os.path.isdir(os.path.dirname(path)))
-        self.assertEqual([], os.listdir(os.path.join(self.temp, cleanup.TRASH)))
-
-    def test_r5_nothing_outside_the_roots_is_touched(self):
-        outside = os.path.join(self.box, 'other', 'node_modules')
-        write(os.path.join(outside, 'a'))
-        sneaky = os.path.join(self.temp, 'project', '..', '..', 'other', 'node_modules')
-        report = self.wipe(self.item(outside), self.item(sneaky), self.item(self.home, 'cache'),
-                           self.item(outside, 'cache', command=(['clean'], {})))
-        self.assertTrue(os.path.exists(os.path.join(outside, 'a')))
-        self.assertTrue(os.path.isdir(self.home))
-        self.assertEqual([], self.ran)
-        self.assertIn('not inside', report)
-
-    def test_r5_a_symlink_on_the_way_is_not_followed(self):
-        real = os.path.join(self.box, 'elsewhere')
-        write(os.path.join(real, 'node_modules', 'a'))
-        os.symlink(real, os.path.join(self.temp, 'link'))
-        self.wipe(self.item(os.path.join(self.temp, 'link', 'node_modules')))
-        self.assertTrue(os.path.exists(os.path.join(real, 'node_modules', 'a')))
-
-    def test_r5_an_item_that_is_a_symlink_stays_and_so_does_its_target(self):
-        real = os.path.join(self.box, 'elsewhere')
-        write(os.path.join(real, 'a'))
-        os.makedirs(os.path.join(self.temp, 'project'))
-        link = os.path.join(self.temp, 'project', 'node_modules')
-        os.symlink(real, link)
-        self.wipe(self.item(link))
-        self.assertTrue(os.path.islink(link))
-        self.assertTrue(os.path.exists(os.path.join(real, 'a')))
-
-    def test_r5_a_symlink_inside_an_item_is_removed_without_its_target(self):
-        real = os.path.join(self.box, 'elsewhere')
-        write(os.path.join(real, 'a'))
-        path = self.install()
-        os.symlink(real, os.path.join(path, 'out'))
-        self.wipe(self.item(path))
-        self.assertFalse(os.path.lexists(path))
-        self.assertTrue(os.path.exists(os.path.join(real, 'a')))
-
-    def test_r5_a_kind_only_takes_its_own_places(self):
-        source = write(os.path.join(self.home, 'code', 'app', 'src', 'main.py'))
-        loose = write(os.path.join(self.temp, 'project', 'f'))
-        repo = write(os.path.join(self.home, 'code', 'repo', 'f'))
-        self.wipe(self.item(os.path.dirname(source), 'install'), self.item(os.path.dirname(source), 'temp'),
-                  self.item(os.path.dirname(loose), 'temp'), self.item(os.path.dirname(repo), 'copy'),
-                  self.item(os.path.dirname(repo), 'other'))
-        for path in (source, loose, repo):
-            self.assertTrue(os.path.exists(path), path)
-
-    def test_r5_temp_items_are_removed(self):
-        chat = os.path.join(self.temp, 'project', 'sid')
-        write(os.path.join(chat, 'a'))
-        one = write(os.path.join(self.temp, 'project', 'other', 'big.log'))
-        self.wipe(self.item(chat, 'temp'), self.item(one, 'temp'))
-        self.assertFalse(os.path.lexists(chat))
-        self.assertFalse(os.path.lexists(one))
-
-    def test_r9_a_copy_item_is_never_deleted(self):
-        paths = (os.path.join(self.temp, 'project', 'sid', 'clone'),
-                 os.path.join(self.home, 'code', 'docs', 'work', 'task', 'clone'))
-        for path in paths:
-            write(os.path.join(path, 'a'))
-        self.wipe(*[self.item(path, 'copy') for path in paths])
-        for path in paths:
-            self.assertTrue(os.path.exists(os.path.join(path, 'a')), path)
-
-    def test_r9_a_temp_item_that_holds_a_repo_stays(self):
-        bare = ('HEAD', 'objects/x', 'refs/x')
-        cases = [(f'deep/{mark}/x',) for mark in ('.git', '.hg', '.jj', '.svn', '.bzr', '.GIT')]
-        cases += [('deep/.git',), bare, tuple('deep/er/' + name for name in bare)]
-        for number, files in enumerate(cases):
-            with self.subTest(files=files):
-                path = os.path.join(self.temp, 'project', f'sid{number}')
-                for name in files:
-                    write(os.path.join(path, name))
-                report = self.wipe(self.item(path, 'temp'))
-                self.assertTrue(os.path.exists(os.path.join(path, files[0])))
-                self.assertIn('repo', report)
-
-    def test_r9_a_temp_item_that_is_a_repo_folder_stays(self):
-        path = os.path.join(self.temp, 'project', 'sid', '.git')
-        write(os.path.join(path, 'config'))
-        self.wipe(self.item(path, 'temp'))
-        self.assertTrue(os.path.exists(os.path.join(path, 'config')))
-
-    def test_r9_a_temp_item_with_only_part_of_a_bare_repo_goes(self):
-        path = os.path.join(self.temp, 'project', 'sid')
-        write(os.path.join(path, 'objects', 'x'))
-        write(os.path.join(path, 'refs', 'x'))
-        self.wipe(self.item(path, 'temp'))
-        self.assertFalse(os.path.lexists(path))
-
-    def test_r5_odd_names_are_removed_as_they_are(self):
-        paths = [self.install(name, 'node_modules') for name in ('a b', 'two\nlines', '-rf')]
-        bystander = write(os.path.join(self.temp, 'a', 'f'))
-        report = self.wipe(*[self.item(p) for p in paths])
-        self.assertEqual([False] * 3, [os.path.lexists(p) for p in paths])
-        self.assertTrue(os.path.exists(bystander))
-        self.assertLessEqual(len(report.splitlines()), 18)
-
-    def test_r6_r7_a_cache_or_project_install_a_finder_offers_stays_and_no_command_runs(self):
-        cache, modules = os.path.join(self.home, '.npm'), os.path.join(self.home, 'code', 'app', 'node_modules')
-        for path in (cache, modules):
-            write(os.path.join(path, 'a'))
-        report = self.wipe(self.item(cache, 'cache'), self.item(modules, 'install'),
-                           self.item(cache, 'cache', command=(['npm', 'cache', 'clean'], {'X': '1'})))
-        for path in (cache, modules):
-            self.assertTrue(os.path.exists(os.path.join(path, 'a')), path)
-        self.assertEqual([], self.ran)
-        self.assertEqual([], self.log())
-        self.assertIn(wipe.NOT_DELETED, report)
-
-    def test_r6_a_temp_item_with_a_command_stays_and_the_command_is_not_run(self):
-        path = self.install()
-        report = self.wipe(self.item(path, command=(['npm', 'cache', 'clean'], {})))
-        self.assertTrue(os.path.exists(path))
-        self.assertEqual([], self.ran)
-        self.assertIn(wipe.NOT_DELETED, report)
-
-
-class Never(Box):
-    def stays(self, path, kind='install'):
-        write(os.path.join(path, 'data'))
-        if kind != 'temp':   # its own rule keeps it, not only that /wipe deletes no such kind
-            self.assertIsNotNone(wipe.refused(self.world, kind, path), path)
-        self.wipe(self.item(path, kind), self.item(path, kind, command=(['clean'], {})))
-        self.assertTrue(os.path.exists(os.path.join(path, 'data')), path)
-        self.assertEqual([], self.ran)
-
-    def test_r10_a_wipe_keep_file_above_keeps_all_in_the_folder(self):
-        write(os.path.join(self.home, 'code', '.wipe-keep'))
-        self.stays(os.path.join(self.home, 'code', 'app', 'node_modules'))
-        write(os.path.join(self.temp, 'project', '.wipe-keep'))
-        self.stays(self.install(), 'temp')
-
-    def test_r10_a_wipe_keep_file_inside_keeps_the_item(self):
-        path = self.install()
-        write(os.path.join(path, 'deep', '.wipe-keep'))
-        self.stays(path, 'temp')
-
-    def test_r10_backups_and_claude_folders_stay(self):
-        self.stays(os.path.join(self.home, 'code', 'Backups', 'node_modules'))
-        self.stays(os.path.join(self.home, '.claude', 'x', 'node_modules'))
-        holds = os.path.join(self.temp, 'project', 'sid')
-        write(os.path.join(holds, 'backups', 'a'))
-        self.stays(holds, 'temp')
-
-    def test_r10_an_install_that_holds_an_ssh_or_claude_folder_stays(self):
-        for i, name in enumerate(('.ssh', '.SSH', '.claude', '.Claude')):
-            path = self.install(f'p{i}', 'node_modules')
-            key = write(os.path.join(path, 'pkg', 'deep', name, 'key'))
-            self.stays(path, 'temp')
-            self.assertTrue(os.path.exists(os.path.join(path, 'pkg', 'deep', name, 'key')), key)
-
-    def test_r10_cloud_media_credentials_and_browser_data_stay(self):
-        for parts in (('Library', 'CloudStorage', 'OneDrive-x', 'p', 'node_modules'), ('OneDrive', 'p', 'node_modules'),
-                      ('Library', 'Mobile Documents', 'p', 'node_modules'), ('Pictures', 'p', 'node_modules'),
-                      ('Library', 'Application Support', 'p', 'node_modules'), ('.ssh', 'p', 'node_modules'),
-                      ('.m2', 'repository'), ('.cache', 'huggingface', 'hub')):
-            self.stays(os.path.join(self.home, *parts), 'cache' if parts[0] in ('.m2', '.cache') else 'install')
-
-    def test_r10_a_folder_that_holds_a_protected_one_stays(self):
-        path = os.path.join(self.home, '.cache')
-        write(os.path.join(path, 'torch', 'data'))
-        self.assertIsNotNone(wipe.refused(self.world, 'cache', path))
-        self.wipe(self.item(path, 'cache'))
-        self.assertTrue(os.path.exists(os.path.join(path, 'torch', 'data')))
-
-    def test_r10_documents_stay_when_icloud_syncs_them(self):
-        os.makedirs(os.path.join(self.home, 'Library', 'Mobile Documents', 'com~apple~CloudDocs', 'Documents'))
-        self.stays(os.path.join(self.home, 'Documents', 'app', 'node_modules'))
-
-    def test_r10_the_case_of_a_name_does_not_open_a_synced_folder(self):
-        os.makedirs(os.path.join(self.home, 'Library', 'Mobile Documents', 'com~apple~CloudDocs', 'Documents'))
-        self.stays(os.path.join(self.home, 'documents', 'app', 'node_modules'))
-
-    def test_r10_unsynced_documents_projects_are_kept_only_for_their_kind(self):
-        path = os.path.join(self.home, 'Documents', 'app', 'node_modules')
-        write(os.path.join(path, 'data'))
-        self.assertIsNone(wipe.refused(self.world, 'install', path))
-        self.assertIn(wipe.NOT_DELETED, self.wipe(self.item(path, 'install')))
-        self.assertTrue(os.path.exists(os.path.join(path, 'data')))
-
-    def test_r10_the_guard_state_and_config_folder_stay(self):
-        self.world.state = os.path.join(self.home, 'h', 'state')
-        self.world.config = os.path.join(self.home, 'h', 'config')
-        self.stays(os.path.join(self.world.state, 'node_modules'))
-        self.stays(os.path.join(self.world.config, 'node_modules'))
-        self.stays(os.path.join(self.home, 'h'), 'cache')
-
-    def test_r10_a_plain_folder_directly_in_home_stays(self):
-        self.stays(os.path.join(self.home, 'stuff'), 'cache')
-
-
-class Again(Box):
-    def test_r11_the_finder_is_asked_right_before_the_delete(self):
-        path = self.install()
-        report = self.wipe(self.item(path, still=lambda: 'its tool is running'))
-        self.assertTrue(os.path.exists(path))
-        self.assertIn('its tool is running', report)
-
-    def test_r11_a_thing_changed_between_scan_and_delete_stays(self):
-        path = self.install()
-
-        def edit():
-            write(os.path.join(path, 'pkg', 'index.js'), 'edited')
-        report = self.wipe(self.item(path, still=edit))
-        self.assertEqual('edited', read(os.path.join(path, 'pkg', 'index.js')))
-        self.assertIn('changed', report)
-
-    def test_r11_a_change_between_the_check_and_the_move_is_put_back(self):
-        path = self.install()
-        rename = os.rename
-
-        def late(src, dst, **kwargs):
-            if src == 'node_modules':
-                write(os.path.join(path, 'new'), 'new')
-            return rename(src, dst, **kwargs)
-        with unittest.mock.patch('os.rename', late):
-            report = self.wipe(self.item(path))
-        self.assertEqual('new', read(os.path.join(path, 'new')))
-        self.assertIn('changed', report)
-        self.assertEqual([], os.listdir(os.path.join(self.temp, cleanup.TRASH)))
-
-    def test_r11_one_failure_does_not_stop_the_rest(self):
-        first, second = self.install('a', 'node_modules'), self.install('b', 'node_modules')
-
-        def broken():
-            raise RuntimeError('boom')
-        report = self.wipe(self.item(first, still=broken, size=500), self.item(second))
-        self.assertTrue(os.path.exists(first))
-        self.assertFalse(os.path.lexists(second))
-        self.assertIn('RuntimeError', report)
-
-    def test_r11_a_failing_delete_or_finder_does_not_stop_the_rest(self):
-        first, path = self.install('a', 'node_modules'), self.install('b', 'node_modules')
-        rename = os.rename
-
-        def failing(src, dst, **kwargs):
-            if src == 'node_modules' and os.fstat(kwargs['src_dir_fd']).st_ino == os.stat(os.path.dirname(first)).st_ino:
-                raise OSError('no')
-            return rename(src, dst, **kwargs)
-
-        def dead(world):
-            raise ValueError('bad')
-        with unittest.mock.patch('os.rename', failing):
-            report = wipe.run_wipe(self.world, [dead, finder(self.item(first, size=500), self.item(path))],
-                                   wipe.token(self.world))
-        self.assertTrue(os.path.exists(first))
-        self.assertFalse(os.path.lexists(path))
-        self.assertIn('ValueError', report)
-        self.assertIn('OSError', report)
-
-    def test_r11_only_one_wipe_runs_at_a_time(self):
-        path = self.install()
-        with wipe.lock(self.world) as mine:
-            self.assertTrue(mine)
-            report = self.wipe(self.item(path))
-        self.assertTrue(os.path.exists(path))
-        self.assertIn('already running', report)
-
-    def test_r11_a_second_wipe_leaves_the_report_of_the_first_alone(self):
-        path = self.install()
-        wipe.write_report(self.world, 'first')
-        secret = wipe.token(self.world)
-        with wipe.lock(self.world):
-            code = wipe.main(['run'], world=self.world, finders=[finder(self.item(path))], stdin=io.StringIO(secret))
-        self.assertEqual(wipe.LOCKED, code)
-        self.assertEqual('first', wipe.take(self.world))
-        self.assertTrue(os.path.exists(path))
-
-    def test_r11_an_item_a_finder_got_wrong_does_not_stop_the_rest(self):
-        path = self.install()
-        self.wipe(self.item(None), self.item(path))
-        self.assertFalse(os.path.lexists(path))
-
-    def test_r11_what_a_killed_wipe_left_in_the_trash_goes(self):
-        def trashed(root):
-            bin_ = os.path.join(root, cleanup.TRASH)
-            os.mkdir(bin_, 0o700)
-            write(os.path.join(bin_, 'made', 'a'))
-            s = os.stat(os.path.join(bin_, 'made'))
-            left = os.path.join(bin_, f'{s.st_dev}-{s.st_ino}-1')
-            os.rename(os.path.join(bin_, 'made'), left)
-            return left, write(os.path.join(bin_, 'held-1', 'a'))
-
-        (left, other), (at_home, _) = trashed(self.temp), trashed(self.home)
-        self.wipe()
-        self.assertFalse(os.path.lexists(left))
-        self.assertTrue(os.path.exists(other))
-        self.assertTrue(os.path.exists(at_home))   # only what is in the temp root is deleted
-
-
-class Log(Box):
-    def test_r12_each_delete_is_logged_before_it_happens(self):
-        paths = self.install('a', 'node_modules'), self.install('b', 'modules')
-        seen = {}
-        rename = os.rename
-
-        def spy(src, dst, **kwargs):
-            if src in ('node_modules', 'modules'):
-                seen[src] = [line['path'] for line in self.log()]
-            return rename(src, dst, **kwargs)
-        with unittest.mock.patch('os.rename', spy):
-            self.wipe(*map(self.item, paths))
-        for path in paths:
-            self.assertIn(path, seen[os.path.basename(path)])
-
-    def test_r12_without_a_log_nothing_is_deleted(self):
-        path = self.install()
-        os.makedirs(cleanup.home('log'))
-        report = self.wipe(self.item(path))
-        self.assertTrue(os.path.exists(path))
-        self.assertIn('log', report)
-
-
-class Report(Box):
-    def test_r3_list_changes_nothing_and_runs_nothing(self):
-        path, cache = self.install(), os.path.join(self.home, '.npm')
-        write(os.path.join(cache, 'a'))
-        checked = unittest.mock.Mock(return_value=None)
-        before = tree(self.home), tree(self.temp)
-        out = io.StringIO()
-        with contextlib.redirect_stdout(out):
-            code = wipe.main(['list'], world=self.world, finders=[finder(
-                self.item(path, size=2_000_000_000, still=checked),
-                self.item(cache, 'cache', command=(['npm'], {}), size=1_000_000_000))])
-        self.assertEqual(0, code)
-        self.assertEqual(before, (tree(self.home), tree(self.temp)))
-        self.assertEqual(['lock', 'plan'], sorted(os.listdir(os.path.join(self.state, 'wipe'))))
-        self.assertEqual([], self.ran)
-        self.assertEqual([], self.log())
-        self.assertIn('Would remove 2.0 GB in all', out.getvalue())
-        self.assertIn(f'1.0 GB ~/.npm: {wipe.NOT_DELETED}', out.getvalue())
-        self.assertIn('Nothing was deleted', out.getvalue())
-
-    def test_r3_the_command_line_list_counts_the_folder_it_was_run_in(self):
-        with unittest.mock.patch.object(wipe.World, 'real', return_value=None) as real, \
-                contextlib.redirect_stdout(io.StringIO()):
-            wipe.main(['list'])
-        real.assert_called_once_with(os.getcwd())
-
-    def test_r13_the_report_is_short_and_says_what_went_and_what_stayed(self):
-        paths = [self.install(f'p{n}', 'node_modules') for n in range(20)]
-        kept = [wipe.Kept(os.path.join(self.home, f'k{n}'), n * 10**9, 'a chat may run') for n in range(30)]
-        report = self.wipe(*[self.item(p, size=10**9) for p in paths], kept=kept)
-        lines = report.splitlines()
-        self.assertLessEqual(len(lines), 16)
-        self.assertRegex(lines[0], r'Free space [\d.]+ GB before, [\d.]+ GB after')
-        self.assertIn('temp: 20 removed, 20.0 GB', report)
-        self.assertIn('29.0 GB ~/k29: a chat may run', report)
-        self.assertNotIn(self.home, report)
-
-    def listed(self, *items, kept=()):
-        report = wipe.plan(self.world, [finder(*items, kept=kept)])
-        return report, read(wipe.state(self.world, 'plan'))
-
-    def test_r13_the_list_names_the_ten_biggest_and_writes_every_item_to_a_file(self):
-        items = [self.item(self.install(f'p{n:02}', 'node_modules'), size=(n + 1) * 10**9) for n in range(12)]
-        kept = [wipe.Kept(os.path.join(self.home, 'big'), 10**9, 'a chat may run'),
-                wipe.Kept(os.path.join(self.home, 'small'), 10, 'a process uses it')]
-        report, written = self.listed(*items, kept=kept)
-        named = [line for line in report.splitlines() if line.endswith('/node_modules')]
-        self.assertEqual(10, len(named))
-        self.assertIn(items[11].path, named[0])
-        self.assertIn(wipe.state(self.world, 'plan'), report)
-        for n in range(12):
-            self.assertIn(f'temp\t{n + 1}.0 GB\t{items[n].path}\trebuildable\n', written)
-        self.assertIn('kept\t1.0 GB\t~/big\ta chat may run\n', written)
-        self.assertNotIn('small', written)
-
-    def test_r13_both_reports_point_to_the_cleanup_offer_in_one_line(self):
-        done = self.wipe(self.item(self.install('p1', 'node_modules')))
-        listed, _ = self.listed(self.item(self.install('p2', 'node_modules')))
-        for report in (done, listed):
-            lines = [line for line in report.splitlines() if 'cleanup.py' in line]
-            self.assertEqual(1, len(lines), report)
-            self.assertIn(f'python3 {shlex.quote(cleanup.__file__)} --list', lines[0])
-            self.assertIn('yes', lines[0])
-
-    def test_r6_a_store_to_prune_is_listed_and_not_in_the_total(self):
-        store = os.path.join(self.home, 'Library', 'pnpm', 'store')
-        write(os.path.join(store, 'a'))
-        prune = self.item(store, 'cache', command=(['pnpm', 'store', 'prune'], {}), size=7 * 10**9)
-        big = [self.item(self.install(f'p{n}', 'node_modules'), size=8 * 10**9) for n in range(10)]
-        report, written = self.listed(prune, *big)
-        self.assertIn('Would remove 80.0 GB in all', report)
-        self.assertNotIn('cache:', report)
-        self.assertIn(f'  7.0 GB ~/Library/pnpm/store: {wipe.NOT_DELETED}', report)
-        self.assertIn(f'kept\t7.0 GB\t~/Library/pnpm/store\t{wipe.NOT_DELETED}\n', written)
-
-    def test_r11_a_list_holds_the_lock_and_says_it_is_the_one_running(self):
-        seen = []
-
-        def find(world):
-            seen.append(wipe.busy(world))
-            return [], []
-        wipe.plan(self.world, [find])
-        self.assertEqual(['list'], seen)
-        self.assertEqual('', wipe.busy(self.world))
-
-    def test_r11_a_wipe_says_it_is_the_one_running(self):
-        seen = []
-
-        def find(world):
-            seen.append(wipe.busy(world))
-            return [], []
-        wipe.run_wipe(self.world, [find], wipe.token(self.world))
-        self.assertEqual(['wipe'], seen)
-
-    def test_r11_no_list_runs_beside_a_wipe(self):
-        scanned = unittest.mock.Mock(return_value=([], []))
-        out = io.StringIO()
-        with wipe.lock(self.world), contextlib.redirect_stdout(out):
-            code = wipe.main(['list'], world=self.world, finders=[scanned])
-            shown = wipe.main(['show'], world=self.world, finders=[scanned])
-        self.assertEqual((wipe.LOCKED, wipe.LOCKED), (code, shown))
-        self.assertIn('already running', out.getvalue())
-        scanned.assert_not_called()
-        self.assertEqual('', wipe.take(self.world))
-
-    def test_r11_no_wipe_runs_beside_a_list(self):
-        path = self.install()
-        with wipe.lock(self.world, 'list'):
-            report = self.wipe(self.item(path))
-        self.assertIn('already running', report)
-        self.assertTrue(os.path.exists(path))
-
-
-class Projects(Box):
-    def test_r7_a_recorded_git_folder_stands_for_its_repo(self):
-        app, plain = os.path.join(self.home, 'app'), os.path.join(self.home, 'plain')
-        os.makedirs(os.path.join(app, '.git'))
-        os.makedirs(plain)
-        write(os.path.join(self.state, 'projects'), ''.join(
-            json.dumps(entry) + '\n' for entry in (os.path.join(app, '.git'), plain, app,
-                                                   os.path.join(self.home, 'gone', '.git'))))
-        with unittest.mock.patch.object(wipe.usage, 'STATE', self.state):
-            self.assertEqual((app, plain), wipe.known_projects())
-
-
-class Token(Box):
-    def run_child(self, secret, *items):
-        with contextlib.redirect_stderr(io.StringIO()):
-            return wipe.main(['run'], world=self.world, finders=[finder(*items)], stdin=io.StringIO(secret))
-
-    def test_r2_without_a_token_nothing_is_deleted(self):
-        path = self.install()
-        self.assertNotEqual(0, self.run_child('', self.item(path)))
-        self.assertNotEqual(0, self.run_child('forged', self.item(path)))
-        self.assertTrue(os.path.exists(path))
-
-    def test_r2_an_imported_run_without_a_token_deletes_nothing(self):
-        path = self.install()
-        find = [finder(self.item(path))]
-        for secret in ((), ('',), ('forged',)):
-            with self.subTest(secret=secret):
-                report = wipe.run_wipe(self.world, find, *secret)
-                self.assertTrue(os.path.exists(path))
-                self.assertIn('only a typed /wipe', report)
-        secret = wipe.token(self.world)
-        self.assertIn('/wipe done', wipe.run_wipe(self.world, find, secret))
-        path = self.install()
-        wipe.run_wipe(self.world, [finder(self.item(path))], secret)
-        self.assertTrue(os.path.exists(path))
-
-    def test_r2_a_token_works_once(self):
-        path = self.install()
-        secret = wipe.token(self.world)
-        self.assertNotIn(secret, str(os.listdir(os.path.join(self.state, 'wipe'))))
-        self.assertNotEqual(0, self.run_child('forged', self.item(path)))
-        self.assertEqual(0, self.run_child(secret, self.item(path)))
-        self.assertFalse(os.path.lexists(path))
-        path = self.install()
-        self.assertNotEqual(0, self.run_child(secret, self.item(path)))
-        self.assertTrue(os.path.exists(path))
-
-    def test_r2_an_old_token_is_refused(self):
-        path = self.install()
-        secret = wipe.token(self.world)
-        self.world.now += 61
-        self.assertNotEqual(0, self.run_child(secret, self.item(path)))
-        self.assertTrue(os.path.exists(path))
-
-
-CHILD = '''import os, sys, time
-sys.path.insert(0, {here!r})
-import wipe
-
-world = wipe.World(home={home!r}, temp={temp!r}, state={state!r}, config={home!r} + '/.claude', temps=({temp!r},),
-                   projects=(), here=None, run=None, crontab=lambda: '', now=time.time())
-
-
-def find(world):
-    time.sleep({slow})
-    return [wipe.Item('temp', {path!r}, 100, 'rebuildable', lambda: None, None)], []
-
-
-sys.exit(wipe.main(sys.argv[1:], world=world, finders=[find]))
-'''
-
-
-class Typed(Box):
-    def setUp(self):
-        super().setUp()
-        quiet = warnings.catch_warnings()   # a hook ends while its child runs on, which Popen warns about
-        quiet.__enter__()
-        self.addCleanup(quiet.__exit__, None, None, None)
-        warnings.filterwarnings('ignore', 'subprocess .* is still running', ResourceWarning)
-        self.path = self.install()
-        self.child(0)
-        for patch in (unittest.mock.patch.object(wipe.World, 'real', lambda here=None: self.world),
-                      unittest.mock.patch.object(burst, 'unattended', lambda: False),
-                      unittest.mock.patch.object(wipe, 'mac', lambda: True)):
+        self.ran, self.procs, self.cron, self.held = [], [], '', []
+        self.battery = "Now drawing from 'AC Power'\n"
+        self.items, self.asks, self.kept, self.why = [], [], [], None
+        self.world = self.build()
+        self.kinds = types.ModuleType('wipe_kinds')
+        self.kinds.KINDS = [self.kind('caches', 1, 'auto'), self.kind('installers', 7, 'typed'),
+                            self.kind('models', 8, 'ask')]
+        for patch in (unittest.mock.patch.dict(sys.modules, wipe_kinds=self.kinds),
+                      unittest.mock.patch.object(wipe.sys, 'platform', 'darwin'),
+                      unittest.mock.patch.object(wipe.os, 'nice', lambda n: None)):
             patch.start()
             self.addCleanup(patch.stop)
 
-    def child(self, slow):
-        script = write(os.path.join(self.box, 'child.py'), CHILD.format(
-            here=HERE, home=self.home, temp=self.temp, state=self.state, slow=slow, path=self.path))
-        patch = unittest.mock.patch.object(wipe, 'CHILD', [sys.executable, script])
-        patch.start()
-        self.addCleanup(patch.stop)
+    def drop(self):
+        for at, folders, _ in os.walk(self.box):
+            for name in folders:
+                with contextlib.suppress(OSError):
+                    if not os.path.islink(os.path.join(at, name)):
+                        os.chmod(os.path.join(at, name), 0o700)
+        shutil.rmtree(self.box, True)
 
-    def test_r1_only_the_exact_command_starts(self):
-        for prompt in ('wipe', '/wipe now', 'please /wipe', '/wipe\n/wipe', '/WIPE', '/wipe  list', '', None):
-            self.assertIsNone(wipe.typed({'prompt': prompt}), prompt)
-        self.assertTrue(os.path.exists(self.path))
+    def build(self):
+        return wipe.World(home=self.home, temp=self.temp, state=self.state, config=self.config, now=time.time(),
+                          run=self.run_command, processes=lambda: self.procs, crontab=lambda: self.cron,
+                          jobs=lambda: self.held)
 
-    def test_r1_an_agent_or_a_report_starts_nothing(self):
-        self.assertIsNone(wipe.typed({'prompt': '/wipe', 'agent_id': 'a1'}))
-        with unittest.mock.patch.object(wipe.guard, 'is_report', lambda prompt: True):
-            self.assertIsNone(wipe.typed({'prompt': '/wipe'}))
-        self.assertTrue(os.path.exists(self.path))
+    def run_command(self, argv, **kwargs):
+        self.ran.append(argv)
+        out = self.battery if 'pmset' in argv[0] else getattr(self, 'reply', '{}')
+        return unittest.mock.Mock(returncode=0, stdout=out, stderr='')
 
-    def test_r1_an_unattended_run_is_refused(self):
-        with unittest.mock.patch.object(burst, 'unattended', lambda: True), \
-                unittest.mock.patch('subprocess.Popen') as start:
-            said = wipe.typed({'prompt': '/wipe'})
-        self.assertIn('unattended', said)
-        start.assert_not_called()
+    def kind(self, ident, number, runs, **more):
+        def find(world):
+            mine = [i for i in self.items if i.kind == ident]
+            return mine, list(self.kept) if number == 1 else [], list(self.asks) if runs == 'ask' else []
+        return wipe.Kind(ident, number, ident.title(), runs, 'download it again', find,
+                         lambda world, item: self.why, **more)
 
-    def test_r14_off_a_mac_nothing_happens(self):
-        with unittest.mock.patch.object(wipe, 'mac', lambda: False), unittest.mock.patch('subprocess.Popen') as start:
-            self.assertIsNone(wipe.typed({'prompt': '/wipe'}))
-        start.assert_not_called()
+    def p(self, *parts):
+        return os.path.join(self.home, *parts)
 
-    def test_r4_the_typed_command_wipes_and_reports_once(self):
-        said = wipe.typed({'prompt': '  /wipe\n', 'cwd': self.home})
-        self.assertIn('temp: 1 removed', said)
-        self.assertFalse(os.path.lexists(self.path))
-        self.assertEqual('', wipe.news({'prompt': 'hello'}))
-        self.assertIn('temp: 1 removed', wipe.typed({'prompt': '/wipe status'}))
+    def tree(self, *parts):
+        """A folder with a file in it, below home."""
+        path = self.p(*(parts or ('code', 'app', 'node_modules')))
+        write(os.path.join(path, 'pkg', 'index.js'), 'a' * 100)
+        return path
 
-    def test_r3_the_typed_list_deletes_nothing(self):
-        said = wipe.typed({'prompt': '/wipe list'})
-        self.assertIn('Nothing was deleted', said)
-        self.assertTrue(os.path.exists(self.path))
+    def item(self, path, kind='caches', size=100):
+        return wipe.Item(kind, path, size, 'rebuildable')
 
-    def test_r4_a_slow_wipe_is_reported_with_the_next_prompt(self):
-        self.child(1.5)
-        with unittest.mock.patch.object(wipe, 'WAIT', 0.2):
-            said = wipe.typed({'prompt': '/wipe'})
-            self.assertIn('still running', said)
-            self.assertEqual('', wipe.news({'prompt': 'hello'}))
-        deadline = time.time() + 20
-        while not os.path.exists(os.path.join(self.state, 'wipe', 'new')) and time.time() < deadline:
-            time.sleep(0.1)
-        self.assertEqual('', wipe.news({'prompt': 'x', 'agent_id': 'a1'}))
-        self.assertIn('temp: 1 removed', wipe.news({'prompt': 'hello'}))
-        self.assertEqual('', wipe.news({'prompt': 'hello'}))
+    def remove(self, path, root=None, still=lambda: None):
+        return wipe.remove(self.world, root or self.home, path, still)
 
-    def test_r11_status_says_which_one_is_running(self):
-        for what in ('list', 'wipe'):
-            with wipe.lock(self.world, what):
-                self.assertIn(f'A {what} is still running', wipe.typed({'prompt': '/wipe status'}))
+    def log(self):
+        try:
+            with open(os.path.join(self.state, 'wipe', 'log')) as f:
+                return [json.loads(line) for line in f]
+        except FileNotFoundError:
+            return []
 
-    def test_r4_status_before_any_wipe(self):
-        self.assertIn('No wipe', wipe.typed({'prompt': '/wipe status'}))
+    def bin(self, root=None):
+        return os.path.join(root or self.home, wipe.TRASH)
 
 
-class Real(unittest.TestCase):
-    def test_r14_a_test_never_gets_the_real_world(self):
-        with unittest.mock.patch.object(wipe, 'mac', lambda: True):
+class Delete(Box):
+    def test_r2_a_tree_is_removed_and_logged(self):
+        path = self.tree()
+        self.assertIsNone(self.remove(path))
+        self.assertFalse(os.path.lexists(path))
+        self.assertTrue(os.path.isdir(os.path.dirname(path)))
+        self.assertEqual([], os.listdir(self.bin()))
+        self.assertEqual(path, self.log()[0]['path'])
+
+    def test_r2_a_single_file_is_removed(self):
+        path = write(self.p('Downloads', 'a.dmg'))
+        self.assertIsNone(self.remove(path))
+        self.assertFalse(os.path.lexists(path))
+
+    def test_r2_nothing_outside_the_roots_is_touched(self):
+        outside = write(os.path.join(self.box, 'other', 'a'))
+        sneaky = os.path.join(self.temp, 'p', '..', '..', 'other')
+        for path, root in ((os.path.dirname(outside), self.home), (sneaky, self.temp), (self.home, self.home),
+                           (os.path.dirname(outside), self.box), (self.temp, self.temp)):
+            self.assertTrue(self.remove(path, root), path)
+        self.assertTrue(os.path.exists(outside))
+
+    def test_r2_a_link_on_the_way_is_not_followed(self):
+        real = os.path.join(self.box, 'elsewhere')
+        write(os.path.join(real, 'node_modules', 'a'))
+        os.symlink(real, self.p('link'))
+        self.assertTrue(self.remove(self.p('link', 'node_modules')))
+        self.assertTrue(os.path.exists(os.path.join(real, 'node_modules', 'a')))
+
+    def test_r2_a_link_as_the_item_stays_and_so_does_its_target(self):
+        real = os.path.join(self.box, 'elsewhere')
+        write(os.path.join(real, 'a'))
+        os.makedirs(self.p('code'))
+        os.symlink(real, self.p('code', 'node_modules'))
+        self.assertTrue(self.remove(self.p('code', 'node_modules')))
+        self.assertTrue(os.path.islink(self.p('code', 'node_modules')))
+        self.assertTrue(os.path.exists(os.path.join(real, 'a')))
+
+    def test_r2_a_link_inside_is_removed_without_its_target(self):
+        real = os.path.join(self.box, 'elsewhere')
+        write(os.path.join(real, 'a'))
+        path = self.tree()
+        os.symlink(real, os.path.join(path, 'out'))
+        os.symlink(real, os.path.join(path, 'pkg', 'out'))
+        self.assertIsNone(self.remove(path))
+        self.assertTrue(os.path.exists(os.path.join(real, 'a')))
+
+    def test_r2_a_read_only_folder_inside_is_still_emptied_and_one_outside_keeps_its_mode(self):
+        real = os.path.join(self.box, 'elsewhere')
+        os.makedirs(real)
+        os.chmod(real, 0o500)
+        path = self.tree()
+        os.symlink(real, os.path.join(path, 'out'))
+        os.chmod(os.path.join(path, 'pkg'), 0o500)
+        self.assertIsNone(self.remove(path))
+        self.assertFalse(os.path.lexists(path))
+        self.assertEqual(0o500, os.stat(real).st_mode & 0o777)
+
+    def test_r2_another_volume_or_owner_on_the_way_or_inside_keeps_it(self):
+        path = self.tree()
+        with unittest.mock.patch.object(wipe.os, 'getuid', lambda: os.stat(self.home).st_uid + 1):
+            self.assertTrue(self.remove(path))
+        self.assertTrue(os.path.exists(path))
+
+    def test_r2_no_log_no_delete(self):
+        path = self.tree()
+        os.makedirs(os.path.join(self.state, 'wipe', 'log'))
+        self.assertIn('log', self.remove(path))
+        self.assertTrue(os.path.exists(os.path.join(path, 'pkg', 'index.js')))
+
+    def test_r2_a_file_edited_after_it_was_looked_at_keeps_the_item(self):
+        path = self.tree()
+
+        def edit():
+            write(os.path.join(path, 'pkg', 'index.js'), 'changed')
+        self.assertIn('changed', self.remove(path, still=edit))
+        self.assertTrue(os.path.exists(os.path.join(path, 'pkg', 'index.js')))
+        self.assertIn('not deleted', self.log()[-1]['why'])
+
+    def test_r2_a_file_added_while_it_was_moved_puts_it_back(self):
+        path = self.tree()
+        real = os.rename
+
+        def rename(a, b, **fds):
+            real(a, b, **fds)
+            if str(b).startswith('held-'):
+                write(os.path.join(self.bin(), b, 'new'))
+        with unittest.mock.patch.object(wipe.os, 'rename', rename):
+            self.assertIn('put back', self.remove(path))
+        self.assertTrue(os.path.exists(os.path.join(path, 'new')))
+
+    def test_r2_the_kind_s_reason_keeps_it(self):
+        path = self.tree()
+        self.assertEqual('no', self.remove(path, still=lambda: 'no'))
+        self.assertTrue(os.path.exists(path))
+
+    def test_r2_a_trash_that_is_a_link_or_open_to_others_deletes_nothing(self):
+        path = self.tree()
+        os.makedirs(os.path.join(self.box, 'away'))
+        os.symlink(os.path.join(self.box, 'away'), self.bin())
+        self.assertTrue(self.remove(path))
+        os.unlink(self.bin())
+        os.mkdir(self.bin())
+        os.chmod(self.bin(), 0o777)
+        self.assertTrue(self.remove(path))
+        self.assertTrue(os.path.exists(path))
+
+    def test_r2_only_what_its_name_says_is_emptied_from_the_trash(self):
+        os.mkdir(self.bin(), 0o700)
+        stray = write(os.path.join(self.bin(), '1-2-3', 'a'))
+        held = write(os.path.join(self.bin(), 'held-x', 'a'))
+        done = self.tree('done')
+        s = os.stat(done)
+        os.rename(done, os.path.join(self.bin(), f'{s.st_dev}-{s.st_ino}-7'))
+        wipe.finish(self.world)
+        self.assertEqual(['1-2-3', 'held-x'], sorted(os.listdir(self.bin())))
+        self.assertTrue(os.path.exists(stray) and os.path.exists(held))
+
+    def test_r2_what_another_tool_holds_in_the_temp_trash_is_left_and_not_told(self):
+        os.mkdir(self.bin(self.temp), 0o700)
+        held = write(os.path.join(self.bin(self.temp), 'held-1-2-3', 'a'))
+        self.assertEqual(wipe.finish(self.world), [])
+        self.assertTrue(os.path.exists(held))
+
+
+@unittest.skipUnless(sys.platform == 'darwin', 'file flags and ACLs of macOS')
+class Locked(Box):
+    def lock(self, path, flag=stat.UF_IMMUTABLE):
+        os.chflags(path, flag)
+        self.addCleanup(lambda: os.path.lexists(path) and os.chflags(path, 0))
+
+    def whole(self):
+        path = self.tree()
+        for n in range(5):
+            write(os.path.join(path, f'd{n}', 'f'))
+        return path, sorted(os.walk(path))
+
+    def stays(self, path, before):
+        self.assertIn('locked', self.remove(path) or '')
+        self.assertIn('locked', wipe.used(self.world, path) or '')
+        self.assertEqual(before, sorted(os.walk(path)))
+
+    def test_r2_a_locked_file_or_folder_inside_leaves_the_whole_item(self):
+        for at, flag in ((('pkg', 'index.js'), stat.UF_IMMUTABLE), (('d3', 'f'), stat.UF_APPEND),
+                         (('d3',), stat.UF_IMMUTABLE)):
+            path, before = self.whole()
+            self.lock(os.path.join(path, *at), flag)
+            self.stays(path, before)
+            os.chflags(os.path.join(path, *at), 0)
+
+    def test_r2_an_acl_that_denies_the_delete_leaves_the_whole_item(self):
+        path, before = self.whole()
+        file = os.path.join(path, 'pkg', 'index.js')
+        subprocess.run(['/bin/chmod', '+a', 'everyone deny delete', file], check=True)
+        self.addCleanup(subprocess.run, ['/bin/chmod', '-N', file], capture_output=True)
+        self.stays(path, before)
+
+    def test_r2_a_locked_side_file_keeps_the_database(self):
+        db = write(self.p('code', 'x', 'a.db'))
+        wal = write(db + '-wal')
+        self.lock(wal)
+        self.assertIn('locked', self.remove(db) or '')
+        self.assertIn('locked', wipe.used(self.world, db) or '')
+        self.assertTrue(os.path.exists(db) and os.path.exists(wal))
+
+    def test_r19_a_database_with_a_link_for_a_side_file_is_not_deleted_and_called_skipped(self):
+        db = write(self.p('code', 'x', 'a.db'))
+        os.symlink(write(self.p('code', 'x', 'elsewhere')), db + '-wal')
+        self.assertEqual(self.remove(db), 'a side file of it is a link')
+        self.assertTrue(os.path.exists(db) and os.path.islink(db + '-wal'))
+
+    def test_r18_only_a_database_takes_its_side_files_with_it(self):
+        folder = self.tree('code', 'x', 'out')
+        plain = write(self.p('code', 'x', 'notes'))
+        sides = [write(path + end) for path in (folder, plain) for end in ('-wal', '-shm')]
+        self.assertIsNone(self.remove(folder))
+        self.assertIsNone(self.remove(plain))
+        self.assertTrue(all(map(os.path.exists, sides)))
+        self.assertIsNone(self.remove(sides[0]))   # a file of its own, not a part of a database
+
+    def test_r18_a_database_of_any_name_takes_its_side_files(self):
+        db = write(self.p('code', 'x', 'Cookies'), 'SQLite format 3\x00rest')
+        wal = write(db + '-wal')
+        self.assertIsNone(self.remove(db))
+        self.assertFalse(os.path.exists(wal))
+
+    def test_r2_a_delete_that_fails_part_way_is_not_reported_as_kept_whole(self):
+        path = self.tree()
+        with unittest.mock.patch.object(wipe.os, 'rmdir', side_effect=PermissionError(1, 'no')):
+            told = self.remove(path)
+        self.assertIn('partly deleted', told)
+        self.assertIn(wipe.TRASH, told)
+
+
+class InUse(Box):
+    def used(self, path):
+        return wipe.used(self.build(), path)
+
+    def proc(self, command='x', cwd='/', files=()):
+        return wipe.Proc(99999999, command, cwd, tuple(files))
+
+    def test_r3_a_free_folder_is_not_in_use(self):
+        self.assertIsNone(self.used(self.tree()))
+
+    def test_r3_an_open_file_a_working_folder_or_a_command_naming_it_keeps_it_in_any_case(self):
+        path = self.tree()
+        for proc in (self.proc(files=[os.path.join(path, 'pkg', 'index.js').upper()]), self.proc(cwd=path.upper()),
+                     self.proc(cwd=os.path.dirname(path)), self.proc(f'node {path.upper()}/pkg/index.js')):
+            self.procs = [proc]
+            self.assertIn('process', self.used(path) or '', proc)
+        self.procs = [self.proc(f'node {path}2/x', cwd=self.p('other'))]
+        self.assertIsNone(self.used(path))
+
+    def test_r3_processes_that_cannot_be_told_keep_everything(self):
+        path = self.tree()
+        self.procs = None
+        self.assertTrue(self.used(path))
+
+    def test_r3_a_process_that_starts_before_the_move_ends_puts_it_back(self):
+        path = self.tree()
+        reads = []
+
+        def processes():
+            reads.append(1)
+            held = [n for n in os.listdir(self.bin()) if n.startswith('held-')] if os.path.isdir(self.bin()) else []
+            return [self.proc(files=[os.path.join(self.bin(), held[0], 'pkg')])] if held else []
+        self.world = self.build()
+        self.world.processes = processes
+        self.assertIn('put back', self.remove(path, still=lambda: wipe.used(self.world, path)))
+        self.assertTrue(os.path.exists(path))
+
+    def test_r3_the_crontab_keeps_it_however_the_path_is_written(self):
+        path = self.tree('code', 'my app', 'node_modules')
+        name = os.path.basename(self.home)
+        os.symlink(self.p('code'), self.p('via'))
+        for line in (f'"{path}"', '~/code/my\\ app/node_modules/x', '$HOME/code/my\\ app', '${HOME}/code/MY APP/node_modules',
+                     'cd code/my\\ app && make', f'~{name}/code/my\\ app', 'cd ~/via/my\\ app && npm start',
+                     f'{self.home}/via/my\\ app/node_modules/.bin/x'):
+            self.cron = f'0 * * * * {line}\n'
+            self.assertIn('crontab', self.used(path) or '', line)
+        self.cron = '0 * * * * ~/code/other\n'
+        self.assertIsNone(self.used(path))
+
+    def test_r3_a_name_through_a_link_outside_the_roots_keeps_it(self):
+        """As /tmp/claude-1 names /private/tmp/claude-1: the link is in neither root, so no survey sees it."""
+        path = self.tree('temp-like', 'my app', 'out dir')
+        short = os.path.join(self.box, 'short')
+        os.symlink(self.p('temp-like'), short)
+        named = os.path.join(short, 'my app', 'out dir', 'pkg', 'index.js')
+        quoted = named.replace(' ', '\\ ')
+        self.procs = [self.proc(f'python3 {named}')]
+        self.assertIn('names it', self.used(path) or '', 'process')
+        self.procs = [self.proc(f'x PYTHONPATH=/nowhere:{named.upper()}')]
+        self.assertIn('names it', self.used(path) or '', 'environment')
+        self.procs = []
+        self.cron = f'0 * * * * python3 {quoted}\n'
+        self.assertIn('crontab', self.used(path) or '')
+        self.cron = ''
+        plist = self.p('Library', 'LaunchAgents', 'x.plist')
+        os.makedirs(os.path.dirname(plist))
+        with open(plist, 'wb') as f:
+            plistlib.dump({'ProgramArguments': ['python3', named]}, f)
+        self.assertIn('LaunchAgent', self.used(path) or '')
+        os.unlink(plist)
+        for file, told in ((os.path.join(self.config, 'settings.json'), {'hooks': {'x': named}}),
+                           (self.p('code', '.mcp.json'), {'mcpServers': {'s': {'command': named}}})):
+            write(file, json.dumps(told))
+            self.assertIn('config', self.used(path) or '', file)
+            os.unlink(file)
+        self.held = [json.dumps({'cmd': ['python3', named]})]
+        self.assertIn('job', self.used(path) or '')
+        self.held = []
+        self.assertIsNone(self.used(path))
+
+    def test_r3_a_crontab_that_cannot_be_read_keeps_everything(self):
+        self.cron = None
+        self.assertTrue(self.used(self.tree()))
+
+    def test_r3_a_launch_agent_or_claude_config_naming_it_keeps_it(self):
+        path = self.tree('code', 'a&b', 'node_modules')
+        plist = self.p('Library', 'LaunchAgents', 'x.plist')
+        os.makedirs(os.path.dirname(plist))
+        with open(plist, 'wb') as f:
+            plistlib.dump({'ProgramArguments': ['node', path + '/x.js']}, f)
+        self.assertTrue(self.used(path))
+        os.unlink(plist)
+        for file, told in ((os.path.join(self.config, 'settings.json'), {'hooks': {'x': path}}),
+                           (self.p('.claude.json'), {'projects': {'p': {'mcpServers': {'s': {'command': path}}}}}),
+                           (self.p('code', 'a&b', '.mcp.json'), {'mcpServers': {'s': {'args': ['node_modules/x']}}})):
+            write(file, json.dumps(told).replace('&', '\\u0026'))
+            self.assertTrue(self.used(path), file)
+            os.unlink(file)
+        self.assertIsNone(self.used(path))
+
+    def test_r3_the_list_of_all_projects_in_the_claude_config_keeps_nothing(self):
+        path = self.tree()
+        write(self.p('.claude.json'), json.dumps({'projects': {os.path.dirname(path): {'mcpServers': {}}}}))
+        self.assertIsNone(self.used(path))
+
+    def test_r3_a_project_mcp_config_spelled_another_way_still_keeps_it(self):
+        path = self.tree()
+        for name in ('.MCP.json', '.mcp.j\u017fon'):   # the Mac opens either one as .mcp.json
+            file = write(self.p('code', 'other', name),   # not the project's own, which is opened by its path
+                         json.dumps({'mcpServers': {'s': {'command': path}}}))
+            self.assertTrue(self.used(path), name)
+            os.unlink(file)
+
+    def test_r3_a_launch_agent_ending_in_capitals_still_keeps_it(self):
+        path = self.tree()
+        os.makedirs(self.p('Library', 'LaunchAgents'))
+        with open(self.p('Library', 'LaunchAgents', 'x.PLIST'), 'wb') as f:
+            plistlib.dump({'ProgramArguments': ['node', path + '/x.js']}, f)
+        self.assertTrue(self.used(path))
+
+    def test_r3_a_database_side_file_in_capitals_goes_only_with_its_database(self):
+        write(self.p('code', 'x', 'a.db'))
+        side = write(self.p('code', 'x', 'a.db-WAL'))
+        self.assertIn('database', self.remove(side) or '')
+        self.assertTrue(os.path.exists(side))
+
+    def test_r3_a_dangling_plist_keeps_nothing_and_a_broken_one_keeps_everything(self):
+        path = self.tree()
+        os.makedirs(self.p('Library', 'LaunchAgents'))
+        os.symlink(self.p('gone'), self.p('Library', 'LaunchAgents', 'a.plist'))
+        self.assertIsNone(self.used(path))
+        write(self.p('Library', 'LaunchAgents', 'b.plist'), 'not a plist')
+        self.assertTrue(self.used(path))
+
+    def test_r3_a_queued_job_naming_it_keeps_it(self):
+        path = self.tree()
+        self.held = [json.dumps({'cwd': os.path.dirname(path), 'cmd': ['make']})]
+        self.assertIn('job', self.used(path))
+        self.held = None
+        self.assertTrue(self.used(path))
+
+    def test_r3_a_link_from_elsewhere_keeps_the_folder_it_reaches(self):
+        path = self.tree('code', 'lib', 'node_modules')
+        os.makedirs(self.p('code', 'app', 'node_modules'))
+        link = self.p('code', 'app', 'node_modules', 'lib')
+        for to in ('../../lib', os.path.join(path, 'pkg')):   # `file:../lib`, and a link into it
+            os.symlink(to, link)
+            self.assertIn('link', self.used(path) or '', to)
+            os.unlink(link)
+        os.symlink('pkg', os.path.join(path, 'own'))
+        self.assertIsNone(self.used(path))
+
+    def test_r3_a_link_into_the_temp_root_from_a_project_s_install_keeps_it(self):
+        target = os.path.join(self.temp, 'p', 'sid', 'lib')
+        write(os.path.join(target, 'a'))
+        os.makedirs(self.p('code', 'app', 'node_modules'))
+        os.symlink(target, self.p('code', 'app', 'node_modules', 'lib'))
+        self.assertIn('link', self.used(target))
+
+    def test_r3_a_walk_that_was_cut_or_could_not_read_a_folder_keeps_everything(self):
+        path = self.tree()
+        os.makedirs(self.p('locked'))
+        os.chmod(self.p('locked'), 0)
+        self.assertFalse(self.build().survey().complete)
+        self.assertTrue(self.used(path))
+        os.chmod(self.p('locked'), 0o700)
+        with unittest.mock.patch.object(wipe, 'SEEN', 2):
+            self.assertTrue(self.used(path))
+
+    def test_r3_never_places_are_kept(self):
+        for parts in (('Library', 'CloudStorage', 'OneDrive', 'x'), ('Library', 'Application Support', 'b', 'x'),
+                      ('.ssh', 'x'), ('.claude', 'projects', 'x'), ('.aws', 'x'), ('.config', 'x'), ('Pictures', 'x'),
+                      ('OneDrive - Org', 'x'), ('code', 'Backups', 'x'), ('code',), ('Library',), ('.cache',),
+                      ('Library', 'Caches'), ('Downloads',), (wipe.TRASH, 'x')):
+            path = self.tree(*parts)
+            self.assertTrue(self.used(path), parts)
+            self.assertTrue(self.remove(path), parts)
+            self.assertTrue(os.path.exists(path), parts)
+        for path in (self.state, os.path.join(self.state, 'x'), self.temp, '/etc'):
+            self.assertTrue(self.used(path), path)
+
+    def test_r3_documents_synced_to_icloud_are_kept(self):
+        path = self.tree('Documents', 'app', 'node_modules')
+        self.assertIsNone(self.used(path))
+        os.makedirs(self.p('Library', 'Mobile Documents', 'com~apple~CloudDocs', 'Documents'))
+        self.assertIn('cloud', self.used(path))
+
+    def test_r3_a_wipe_keep_file_keeps_the_folder_and_all_in_it(self):
+        path = self.tree()
+        write(os.path.join(path, 'pkg', '.Wipe-Keep'))
+        self.assertIn('wipe-keep', self.remove(path))
+        os.unlink(os.path.join(path, 'pkg', '.Wipe-Keep'))
+        write(self.p('code', '.wipe-keep'))
+        self.assertIn('wipe-keep', self.used(path))
+
+    def test_r3_a_task_folder_with_an_undo_script_or_backup_is_kept(self):
+        for name in ('undo.sh', 'settings.backup'):
+            task = self.p('code', 'docs', 'work', name.replace('.', '-'))
+            path = os.path.join(task, 'clone', 'node_modules')
+            write(os.path.join(path, 'a'))
+            write(os.path.join(task, name))
+            self.assertIn('undo', self.used(path), name)
+            self.assertIn('undo', self.remove(os.path.dirname(os.path.dirname(task))) or '', name)
+            self.assertTrue(os.path.exists(path))
+
+    def test_r3_a_repo_in_a_temp_folder_stays(self):
+        for mark in ('.git', '.hg', '.jj', '.svn', '.bzr', '.sl', '_darcs', '.pijul', '.fslckout', '_FOSSIL_', 'CVS'):
+            chat = os.path.join(self.temp, 'p', mark)
+            write(os.path.join(chat, 'clone', mark, 'x'))
+            self.assertIn('repo', self.remove(chat, self.temp) or '', mark)
+        bare = os.path.join(self.temp, 'p', 'bare')
+        for name in ('HEAD', 'objects/a', 'refs/a'):
+            write(os.path.join(bare, 'r', name))
+        self.assertIn('repo', self.remove(bare, self.temp))
+        self.assertTrue(os.path.isdir(bare))
+
+    def test_r3_a_running_chat_keeps_its_temp_folder(self):
+        sid = '0' * 8 + '-1111-2222-3333-' + '4' * 12
+        path = os.path.join(self.temp, '-x-app', sid)
+        write(os.path.join(path, 'scratchpad', 'a'))
+        self.assertIsNone(self.used(path))
+        record = write(os.path.join(self.config, 'sessions', '77.json'), json.dumps({'pid': 77, 'sessionId': sid}))
+        self.procs = [wipe.Proc(77, '/srv/a b/bin/claude', '/x/app', ())]
+        self.assertIn('chat', self.used(path))
+        self.assertIn('chat', self.used(os.path.join(path, 'scratchpad')))
+        os.unlink(record)   # a chat that left no record, under a path with a space
+        self.assertIn('chat', self.used(path))
+        self.procs = [wipe.Proc(77, '/srv/a b/bin/claude', '/elsewhere', ())]
+        self.assertIsNone(self.used(path))
+        self.procs = [wipe.Proc(77, 'claude', '', ())]
+        self.assertIn('chat', self.used(path))
+
+    def test_r3_a_running_chat_or_its_worker_keeps_its_short_scratchpad(self):
+        sid = '0' * 8 + '-1111-2222-3333-' + '4' * 12
+        path = os.path.join(self.temp, 's', '123456')
+        write(os.path.join(path, 'scratchpad', 'a'))
+        write(os.path.join(self.config, 'sessions', '77.json'), json.dumps({'pid': 77, 'sessionId': sid}))
+        self.procs = [wipe.Proc(77, 'claude', '/x/app', ())]
+        project = os.path.join(self.config, 'projects', '-x-app')
+        os.makedirs(project)
+        self.assertIn('chat', self.used(path) or '', 'no transcript yet: whose folder it is cannot be told')
+        write(os.path.join(project, sid + '.jsonl'), '{"text": "nothing of it"}\n')
+        self.assertIsNone(self.used(path))
+        worker = write(os.path.join(project, sid, 'subagents', 'agent-a1.jsonl'), '{"cwd": "/t/s/123456/scratchpad"}\n')
+        self.assertIn('chat', self.used(path) or '', 'only its worker names it')
+        os.chmod(os.path.dirname(worker), 0)
+        self.assertIn('chat', self.used(path) or '', 'its workers cannot be listed')
+
+    def test_r3_quiet_keeps_what_changed_lately(self):
+        path = self.tree()
+        self.assertIn('changed', wipe.used(self.world, path, quiet=DAY))
+        self.world.now += 2 * DAY
+        self.assertIsNone(wipe.used(self.world, path, quiet=DAY))
+
+
+class CloudOnly(Box):
+    """A placeholder is never read, and what hangs on it cannot be told."""
+    def cloud(self, file, ask):
+        """ask() while file is only in the cloud, and check that it was not opened."""
+        marked, real, read = os.stat(file).st_ino, open, []
+
+        def spy(path, *args, **kwargs):
+            read.append(path)
+            return real(path, *args, **kwargs)
+        with unittest.mock.patch.object(wipe, 'dataless', lambda s: s.st_ino == marked), \
+                unittest.mock.patch('builtins.open', spy):
+            told = ask()
+        self.assertNotIn(file, read)
+        return told
+
+    def test_r18_a_cloud_chat_record_or_transcript_keeps_the_temp_folder(self):
+        path = os.path.join(self.temp, 's', 'ab12', 'x')
+        write(path)
+        record = write(os.path.join(self.config, 'sessions', '77.json'), json.dumps({'pid': 77, 'sessionId': 'one'}))
+        transcript = write(os.path.join(self.config, 'projects', 'p', 'one.jsonl'), 'nothing of it')
+        self.procs = [wipe.Proc(77, 'claude', '/elsewhere', ())]
+        self.assertIsNone(wipe.used(self.world, path))
+        for file in (record, transcript):
+            self.assertIn('chat', self.cloud(file, lambda: wipe.used(self.build(), path)) or '', file)
+
+    def test_r18_a_cloud_config_or_agent_keeps_everything(self):
+        path = self.tree()
+        plist = self.p('Library', 'LaunchAgents', 'x.plist')
+        os.makedirs(os.path.dirname(plist))
+        with open(plist, 'wb') as f:
+            plistlib.dump({}, f)
+        for file in (write(os.path.join(self.config, 'settings.json'), '{}'), plist):
+            self.assertIn('cannot be read', self.cloud(file, lambda: wipe.used(self.build(), path)) or '', file)
+
+    def test_r18_a_cloud_scheduled_prompt_counts_as_naming_wipe(self):
+        prompt = write(self.p('prompt.md'), 'say hello')
+        self.assertTrue(self.cloud(prompt, lambda: wipe.names_wipe(prompt)))
+
+    def test_r18_cloud_state_files_are_not_read_or_written_over(self):
+        numbers = write(wipe.state(self.world, 'numbers.json'), '{"by": {"k": 4}}')
+        with self.assertRaisesRegex(OSError, 'cloud'):
+            self.cloud(numbers, lambda: wipe.book(self.world))
+        report = write(wipe.state(self.world, 'report'), 'told')
+        self.assertNotIn('told', self.cloud(report, lambda: wipe.status(self.world)))
+        secret = wipe.token(self.world)
+        token = wipe.token_file(self.world, secret)
+        self.assertFalse(self.cloud(token, lambda: wipe.claim(self.world, secret)))
+        log = write(wipe.state(self.world, 'log'), '')
+        path = self.tree()
+        self.assertIn('log', self.cloud(log, lambda: self.remove(path)) or '')
+        self.assertTrue(os.path.exists(path))
+
+    def test_r18_a_cloud_job_file_means_the_jobs_cannot_be_told(self):
+        job = write(self.p('queue', 'a', 'job.json'), '{"status": "done"}')
+        cq = types.SimpleNamespace(QUEUE=self.p('queue'), NAME=unittest.mock.Mock(),
+                                   path=lambda *parts: self.p('queue', *parts),
+                                   load=unittest.mock.Mock(return_value={'status': 'done'}))
+        with unittest.mock.patch.object(wipe.guard, 'load_cq', return_value=cq):
+            self.assertEqual(wipe.real_jobs(), [])
+            self.assertIsNone(self.cloud(job, wipe.real_jobs))
+        self.assertEqual(cq.load.call_count, 1)
+
+
+class OffMac(Box):
+    def test_r18_a_database_and_its_side_files_go_as_one(self):
+        db = write(self.p('code', 'x', 'a.db'))
+        wal, shm = write(db + '-wal'), write(db + '-shm')
+        self.assertIn('database', self.remove(wal))
+        self.procs = [wipe.Proc(7, 'sqlite3', '', (wal,))]
+        self.assertIn('a process', wipe.used(self.world, db))
+        self.procs = []
+        self.assertIsNone(self.remove(db))
+        self.assertFalse(any(map(os.path.lexists, (db, wal, shm))))
+
+    def test_r18_a_cloud_placeholder_is_never_opened_and_keeps_the_item(self):
+        path = self.tree()
+        marked = os.stat(os.path.join(path, 'pkg', 'index.js')).st_ino
+        with unittest.mock.patch.object(wipe, 'dataless', lambda s: s.st_ino == marked), \
+                unittest.mock.patch('builtins.open', side_effect=AssertionError('read')):
+            self.assertIn('cloud placeholder', wipe.used(self.world, path))
+        with unittest.mock.patch.object(wipe, 'dataless', lambda s: s.st_ino == marked):
+            self.assertIn('cloud placeholder', self.remove(path))
+        self.assertTrue(os.path.exists(os.path.join(path, 'pkg', 'index.js')))
+        self.assertTrue(wipe.dataless(types.SimpleNamespace(st_flags=0x40000000)))
+
+    def test_r18_apple_containers_suggestions_and_snapshots_are_never_deleted(self):
+        for parts in (('Library', 'Containers', 'com.apple.x', 'Data'), ('Library', 'Group Containers', 'g', 'c'),
+                      ('Library', 'Suggestions', 'a')):
+            self.assertIn('never deleted', self.remove(self.tree(*parts)), parts)
+        self.assertTrue(self.remove('/Volumes/.timemachine/x/2027.backup'))
+
+    def test_r3_an_lsof_that_saw_less_than_everything_tells_nothing(self):
+        mine = f'p{os.getpid()}'
+        for code, lines, told in ((0, mine, True), (1, mine, True), (-9, mine, False), (0, 'p1', False)):
+            lsof = unittest.mock.Mock(returncode=code, pid=2)
+            lsof.communicate.return_value = (lines + '\n', '')
+            with unittest.mock.patch.object(wipe.subprocess, 'Popen', return_value=lsof), \
+                    unittest.mock.patch.object(wipe.subprocess, 'run', return_value=unittest.mock.Mock(stdout='5 vi\n')):
+                self.assertEqual(told, wipe.real_processes() is not None, (code, lines))
+
+    def test_r3_names_lsof_and_ps_escape_are_read_in_a_utf8_locale(self):
+        told = (f'p{os.getpid()}\np5\nfcwd\nn/x/caf\\xc3\\xa9\nf3\nn/x/new\\nline\\there\nf4\n'
+                'nn/x/a\\\\x41\nf5\nn/x/two\u2028lines\n')
+        lsof = unittest.mock.Mock(returncode=0, pid=2)
+        lsof.communicate.return_value = (told.replace('nn/x/a', 'n/x/a'), '')
+        with unittest.mock.patch.object(wipe.subprocess, 'Popen', return_value=lsof) as opened_, \
+                unittest.mock.patch.object(wipe.subprocess, 'run',
+                                           return_value=unittest.mock.Mock(stdout='5 vi\n')) as ps:
+            proc, = wipe.real_processes()
+        self.assertEqual(proc.cwd, '/x/caf\u00e9')
+        self.assertEqual(proc.files, ('/x/new\nline\there', '/x/a\\x41', '/x/two\u2028lines'))
+        for call in (opened_, ps):
+            self.assertEqual(call.call_args.kwargs['env']['LC_ALL'], 'en_US.UTF-8')
+
+    def test_r3_a_name_the_process_list_cannot_match_keeps_the_item(self):
+        for name in ('new\nline', 'tab\there', 'zero\u200bwidth'):
+            path = self.tree('code', name, 'node_modules')
+            self.assertIn('cannot be told', wipe.held_open(self.world, [path], procs=[]) or '', name)
+        self.assertIsNone(wipe.held_open(self.world, [self.tree('code', 'caf\u00e9', 'node_modules')], procs=[]))
+
+    def test_r3_a_claude_under_a_path_with_a_space_is_a_chat(self):
+        self.assertTrue(wipe.CLAUDE.match('/a/Application Support/Claude/claude-code/2.1/claude --resume x'))
+        self.assertFalse(wipe.CLAUDE.match('/bin/cat /a/claude'.replace('/a/claude', '-n /a/claude')))
+
+    def test_r13_the_walk_never_lists_the_folders_macos_asks_about(self):
+        asked = [os.path.dirname(write(self.p(name, 'sub', 'f'))) for name in ('Downloads', 'Desktop', '.Trash')]
+        real, seen = os.scandir, []
+
+        def scandir(folder):
+            seen.append(folder)
+            return real(folder)
+        with unittest.mock.patch.object(wipe.os, 'scandir', scandir):
+            self.world.survey()
+        self.assertIn(self.home, seen)
+        self.assertFalse([f for f in seen if wipe.under(f, os.path.dirname(asked[0]))
+                          or wipe.under(f, os.path.dirname(asked[1])) or wipe.under(f, os.path.dirname(asked[2]))])
+
+    def test_r3_every_kind_of_repo_mark_keeps_a_temp_folder(self):
+        for mark in ('.git', '.hg', '.jj', '.svn', '.bzr', '.sl', '_darcs', '.pijul', '.fslckout', '_FOSSIL_', 'CVS'):
+            path = os.path.join(self.temp, 'p', mark.strip('._'))
+            write(os.path.join(path, 'sub', mark, 'x'))
+            self.assertIn('repo', self.remove(path, self.temp), mark)
+
+    def test_r17_off_a_mac_nothing_is_deleted(self):
+        path = self.tree()
+        with unittest.mock.patch.object(wipe.sys, 'platform', 'linux'):
+            self.assertTrue(self.remove(path))
             self.assertIsNone(wipe.World.real())
+            self.items = [self.item(path)]
+            wipe.sweep(self.world)
+            wipe.sweep(self.world)
+        self.assertTrue(os.path.exists(path))
 
-    def test_r14_off_a_mac_there_is_no_world(self):
-        with unittest.mock.patch.object(wipe, 'mac', lambda: False), unittest.mock.patch.dict(os.environ, clear=True):
-            self.assertIsNone(wipe.World.real())
+    def test_r17_a_test_never_gets_the_real_world(self):
+        self.assertIsNone(wipe.World.real())
+
+    def test_r2_no_world_when_the_home_lies_in_the_temp_root(self):
+        temp = f'/private/tmp/claude-{os.getuid()}'
+        for home, real in ((temp, False), (temp + '/p/chat/home', False), (temp.upper() + '/h', False),
+                           (temp + '-other', True), (self.home, True)):
+            with unittest.mock.patch.object(wipe, 'TESTS', ()), \
+                    unittest.mock.patch.object(wipe.os.path, 'expanduser', lambda path: home), \
+                    unittest.mock.patch.object(wipe.os.path, 'realpath', lambda path: path):
+                self.assertEqual(wipe.World.real() is not None, real, home)
 
 
 if __name__ == '__main__':

@@ -74,6 +74,17 @@ class Installer(unittest.TestCase):
         self.assertEqual(self.install('--uninstall').returncode, 0)
         self.assertEqual(self.settings_now(), {'autoCompactWindow': 300000, 'statusLine': mine})
 
+    def test_an_update_removes_the_old_cleanup_files_and_no_other(self):
+        self.assertEqual(self.install('--skip-plugins').returncode, 0)
+        names = ('offer', 'wipe_finds', 'test_offer', 'test_wipe_finds')
+        old = [self.put(f'harness/guard/{name}.py', 'installed by an earlier version') for name in names]
+        mine = [self.put(rel, 'MINE') for rel in ('harness/guard/mine.py', 'guard/cleanup.py')]
+        self.assertEqual(self.install('--skip-plugins').returncode, 0)
+        self.assertEqual([p for p in old if os.path.exists(p)], [])
+        self.assertEqual([p for p in mine if not os.path.exists(p)], [])
+        for name in ('wipe.py', 'wipe_kinds.py', 'wipe_copies.py'):
+            self.assertTrue(os.path.isfile(os.path.join(self.cfg, 'harness', 'guard', name)), name)
+
     def test_every_module_an_installed_guard_file_imports_is_installed(self):
         sys.path.insert(0, os.path.join(ROOT, 'harness'))
         import install, ast

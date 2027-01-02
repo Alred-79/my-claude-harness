@@ -27,6 +27,7 @@ WINDOW = 5 * 3600
 CHECK_EVERY = 30              # seconds between checks made from hooks
 READING = 300                 # seconds a reading may be old for the usage line of a wrap-up
 LOCK_WAIT = 5                 # seconds an Agent call or /heavy waits for a check that is running
+FLOOR = 10e9                  # bytes free on the disk under which nothing new starts (wipe.md R16)
 # Flags that can stand before -p without making the command line ambiguous: these take one word, the others none.
 ONE_WORD = {'--model', '--effort', '--output-format', '--input-format', '--permission-mode', '--max-turns', '--session-id',
             '--fallback-model', '--max-budget-usd', '--setting-sources'}
@@ -680,17 +681,33 @@ def forges_heavy(tool, args, cwd=None):
     return any(isinstance(v, str) and v.lstrip().startswith(('/heavy', '/override')) for k, v in args.items() if k == 'prompt')
 
 
+def free():
+    """Bytes free where the temp folders are, or None: not a Mac, a test, or it cannot be read."""
+    if sys.platform != 'darwin' or os.environ.get('CLAUDE_GUARD_STATE'):
+        return None
+    try:
+        s = os.statvfs('/private/tmp')
+    except OSError:
+        return None
+    return s.f_bavail * s.f_frsize
+
+
+def full():
+    """Why no new work may start for lack of disk space, or None. A hook calls this, so it walks nothing."""
+    space = free()
+    if space is None or space >= FLOOR:
+        return None
+    return (f'Only {space / 1e9:.1f} GB is free on this disk, under the {FLOOR / 1e9:.0f} GB floor, so new agents, headless '
+            'runs, test batches and queued jobs do not start. Ask the user to type /wipe, which frees space.')
+
+
 def refusal(runs=None, orchestrator=False):
     """Why new background work may not start now, or None. `runs` is headless(), if the caller has it. At AT_ONCE an
     `orchestrator` is told to wait for a slot, since it cannot ask the user. /override lifts only the first part, and
     nothing lifts the disk floor."""
-    try:
-        import cleanup
-        full = cleanup.full()
-    except Exception:   # space that cannot be read stops nothing
-        full = None
-    if full:
-        return full
+    no_room = full()
+    if no_room:
+        return no_room
     if in_force('heavy.json'):
         return None
     burst = tripped()

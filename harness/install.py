@@ -36,13 +36,15 @@ OLD_WINDOW = 400000  # what versions set that did not record it in the manifest
 # /quick (or the words "quick question"), /think, /heavy, /override, /agentview, /pause, /unpause, /handsoff, /handson and /wipe are only ever typed by the user, so they need no card. grilling interviews the user (the
 # installed loop-me runs it), so no worker gets it either.
 MAIN_SKILLS = {'save', 'brainstorming', 'grilling', 'light'}
-GUARD_FILES = ['guard.py', 'burst.py', 'route.py', 'context.py', 'project.py', 'wrapup.py', 'autosave.py', 'usage.py', 'statusline.py', 'lock.py', 'pushguard.py', 'agentview.py', 'slowburn.py', 'handoff.py', 'pause.py', 'handslevel.py', 'invariants.py', 'awake.py', 'awake_tool.py', 'cleanup.py', 'copies.py', 'offer.py', 'reports.py', 'page.py', 'page.html', 'wipe.py', 'wipe_finds.py', 'wipe_copies.py', 'cq',
+GUARD_FILES = ['guard.py', 'burst.py', 'route.py', 'context.py', 'project.py', 'wrapup.py', 'autosave.py', 'usage.py', 'statusline.py', 'lock.py', 'pushguard.py', 'agentview.py', 'slowburn.py', 'handoff.py', 'pause.py', 'handslevel.py', 'invariants.py', 'awake.py', 'awake_tool.py', 'reports.py', 'page.py', 'page.html', 'wipe.py', 'wipe_kinds.py', 'wipe_copies.py', 'cleanup.py', 'copies.py', 'cq',
                'tests.py', 'testkit.py',  # the test runner and what the test files share
                *sorted(f for f in os.listdir(os.path.join(REPO, 'harness', 'guard')) if f.startswith('test_') and f.endswith('.py'))]
 RULE_FILES = ['shared.md', 'main.md', 'routing.md', 'subagent.md']
 # Left by earlier versions: one rules file, the main rules' old name, the orchestrator launcher,
-# the skill cards as one file.
-STALE_FILES = ['rules.md', 'rules/orchestrator.md', 'bin/claude-orchestrator', 'skills-index.md']
+# the skill cards as one file, the old leftover list, the old wipe finds and their tests. The first run refuses a
+# harness folder it did not make, so whatever has one of these names there was put there by the installer.
+STALE_FILES = ['rules.md', 'rules/orchestrator.md', 'bin/claude-orchestrator', 'skills-index.md',
+               *(f'guard/{name}.py' for name in ('offer', 'wipe_finds', 'test_offer', 'test_wipe_finds'))]
 # What a hand install under <config>/guard/ ran before this harness (context.py and project.py are new here).
 HAND_SCRIPTS = ['guard.py', 'route.py', 'wrapup.py']
 

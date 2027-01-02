@@ -36,7 +36,7 @@ Each worker has a card for the skills listed with its name below, and opens one 
 | `statistician` | Use when a conclusion rests on comparing numbers, samples or groups. | engineering-worker, worker-sonnet, worker-opus, data-worker, review-worker |
 | `think` | Only when you type /think: three different directions at once, compared, one recommended. | main chat |
 | `unpause` | Only when you type /unpause: lets the held agents carry on and new agents start again. | main chat |
-| `wipe` | Only when you type /wipe: deletes rebuildable folders in the temp folders of ended chats. /wipe list deletes nothing. | main chat |
+| `wipe` | Only when you type /wipe: deletes caches, logs, old installers and old Trash to free disk space. /wipe list deletes nothing. | main chat |
 
 ### From superpowers (four of its skills, in skills/third-party/)
 

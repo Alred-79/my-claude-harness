@@ -478,9 +478,7 @@ def restart_full(hook, to):
             runs = burst.headless()
             if len(burst.subagents()) + len(runs) >= burst.AT_ONCE:
                 reason = burst.refusal(runs)
-        if not reason:   # a full disk stops a restart as it stops a new agent (cleanup.md R8)
-            import cleanup
-            reason = cleanup.full()
+            reason = reason or burst.full()   # a full disk stops a restart as it stops a new agent (wipe.md R16)
         return reason
     except Exception:
         return None
@@ -2134,15 +2132,29 @@ def orchestrator_net(command):
         NET_DEADLINE[0] = float('inf')
 
 
+AFTER_PRINT = []   # what wipe counts as shown once emit has printed it
+HOOK_LIMIT = 10_000   # characters; the host cuts a longer output, so its report was not shown
+
+
+def emit(out):
+    print(json.dumps(out))
+    sys.stdout.flush()
+    if len(json.dumps(out, ensure_ascii=False)) > HOOK_LIMIT:   # unescaped: \u codes are not what the user reads
+        AFTER_PRINT.clear()
+    while AFTER_PRINT:
+        AFTER_PRINT.pop(0)()
+
+
 def wipe_news(hook, prompt):
     """The report of a finished /wipe, for the next prompt the user types. wipe.news hands it out once, so a prompt the
     user did not type must not reach it. It looks at the process list itself, and only when a report waits."""
+    AFTER_PRINT.clear()
     try:
         import burst, guard
         if hook.get('agent_id') or guard.is_report(prompt) or burst.marked_unattended():
             return None
         import wipe
-        news = wipe.news(hook)
+        news = wipe.news(hook, AFTER_PRINT.append)
         return f'Show the user this report of their /wipe as it is:\n{news}' if news else None
     except Exception:
         return None
@@ -2204,10 +2216,62 @@ def touches_wipe_state(tool, args, cwd):
     return False
 
 
-def starts_wipe(tool, args):
+# A file of an agent's own that imports wipe could call wipe.token and wipe.wipe itself. The harness code and its tests
+# import it, so a file in a harness/guard folder is not held.
+WIPE_MODULE = r'wipe(?:_kinds|_copies)?'   # wipe.py and the modules that hold it and delete through it
+IMPORTS_WIPE = re.compile(rf'(?:^|;)[ \t]*(?:from[ \t]+{WIPE_MODULE}[ \t]+import\b'
+                          rf'|import[ \t]+(?:[\w.]+(?:[ \t]+as[ \t]+\w+)?[ \t]*,[ \t]*)*{WIPE_MODULE}(?![\w.]))'
+                          rf'|(?:__import__|import_module|run_module)\(\s*["\']{WIPE_MODULE}["\']', re.M)
+
+
+def own_code(path):
+    return os.path.basename(path) == 'wipe.py' or os.path.dirname(real(path)).endswith('/harness/guard')
+
+
+def writes_helper(args, cwd):
+    """Whether a file tool puts an import of wipe in a Python file."""
+    path = os.path.join(str(cwd or ''), str(args.get('file_path')))
+    edits = args.get('edits')
+    new = [args.get('content'), args.get('new_string')]
+    new += [e.get('new_string') for e in edits if isinstance(e, dict)] if isinstance(edits, list) else []
+    return not own_code(path) and any(isinstance(text, str) and (path.endswith('.py') or text.startswith('#!'))
+                                      and IMPORTS_WIPE.search(text) for text in new)
+
+
+def runs_helper(command, cwd):
+    """Whether a shell command runs, under a python or by its path, a file that imports wipe, or a glob that the name
+    wipe.py fits. It follows a leading cd only."""
+    import fnmatch, handslevel
+    command = command[:handslevel.LOOK_CAP].replace('\\\n', '')
+    word = r"""[^\s"';&|<>()]"""
+    moved = re.match(rf"""\s*cd[ \t]+["']?({word}+)""", command)
+    base = os.path.join(str(cwd or ''), os.path.expanduser(moved[1]) if moved else '')
+    under = (r'\b(?:uv[ \t]+run[ \t]+)?(?:(?:python|pypy)[\d.]*|uvx|uv[ \t]+run)(?:[ \t]+-\w+)*[ \t]+["\']?'
+             rf'(?!-)({word}+)')
+    by_path = r'(?:^|[;&|({])[ \t]*' + handslevel.BEFORE + rf"""["']?(?![-$])([^\s"';&|<>()=/]*/{word}+)"""
+    for name in re.findall(under, command) + re.findall(by_path, command, re.M):
+        last = os.path.basename(name).casefold()
+        if re.search(r'[*?\[]', last) and fnmatch.fnmatchcase('wipe.py', last):
+            return True
+        path = os.path.join(base, os.path.expanduser(name))
+        for file in (path, path + '.py'):   # .py for -m name
+            try:
+                if not os.path.isfile(file) or own_code(file):   # isfile before the open: a fifo would hold it
+                    continue
+                with open(file, encoding='utf-8', errors='replace') as f:
+                    text = f.read(200_000)
+            except (OSError, ValueError):
+                continue
+            if IMPORTS_WIPE.search(text) and (file.endswith('.py') or text.startswith('#!')):
+                return True
+    return False
+
+
+def starts_wipe(tool, args, cwd=None):
     """Whether a tool call would start /wipe in the user's place: a prompt that starts with it, the wipe skill, or a shell
-    command that types it into the user's hooks or claude, or runs or imports wipe.py. Reading, searching and editing
-    stay free, with the exemptions of handslevel.forges. It refuses the known ways in, not every way."""
+    command that types it into the user's hooks or claude, or runs or imports wipe.py, or a file that imports it.
+    Reading, searching and editing stay free, with the exemptions of handslevel.forges. It refuses the known ways in,
+    not every way."""
     if not isinstance(args, dict):
         return False
     if tool in ('Bash', 'Monitor'):
@@ -2215,12 +2279,14 @@ def starts_wipe(tool, args):
         command = str(args.get('command'))
         if only_looks(command):
             return False
+        if runs_helper(command, cwd):
+            return True
         joined = command.replace('\\\n', '')
         def has(pattern):
             return re.search(pattern, joined, re.I | re.M)
         if len(command) > handslevel.LOOK_CAP:
             joined = re.sub(r'[ \t]+', ' ', joined)
-            return bool(has(WIPE_FILE) or has(r'/wipe(?![\w-])') or has(r'\bimport wipe\b')
+            return bool(has(WIPE_FILE) or has(r'/wipe(?![\w-])') or has(rf'\bimport {WIPE_MODULE}\b')
                         or has(WIPE_TYPERS) and has(WIPE_WORD))
         run = WIPE_FILE + NOT_LIST
         by_path = r"""["']?[^\s;&|<>"'({]*""" + run
@@ -2236,12 +2302,14 @@ def starts_wipe(tool, args):
                            + r"""["']?[^\s;&|<>"'({]*""" + run)
                     or has(run + r'[^;&\n]{0,300}?(?<!\|)\|(?!\|)[^;&|\n]{0,100}?' + WIPE_PYTHON)
                     or has(r"""<[ \t]*["']?[^\s;&|<>]{0,300}?""" + run + r'[^;&|\n]{0,300}?' + WIPE_PYTHON)
-                    or has(r'\b(?:import|from)\s+(?:[\w.]+\s*,\s*)*wipe(?![\w-])')
+                    or has(rf'\b(?:import|from)\s+(?:[\w.]+\s*,\s*)*{WIPE_MODULE}(?![\w-])')
                     or has(r'(?<!\bgit commit )-m\s*wipe(?![\w-])')   # a commit message, not python's -m
-                    or has(r'__import__|importlib|import_module|runpy|run_path|run_module') and has(r'\bwipe\b'))
+                    or has(r'__import__|importlib|import_module|runpy|run_path|run_module') and has(rf'\b{WIPE_MODULE}\b'))
     if tool == 'Skill' and re.match(r'\s*/?(?:[\w.-]+:)?wipe(?![\w-])', str(args.get('skill')), re.I):
         return True
-    if tool in FILE_TOOLS:   # only the two files whose text a chat later runs as a prompt
+    if tool in FILE_TOOLS:   # the two files whose text a chat later runs as a prompt, and a helper that imports wipe
+        if tool in ('Write', 'Edit', 'MultiEdit') and writes_helper(args, cwd):
+            return True
         target = str(args.get('file_path'))
         return bool(tool not in ('Read', 'Grep', 'Glob', 'LSP')
                     and re.search(r'\.claude/(?:scheduled_tasks\.json|loop\.md)$', target, re.I)
@@ -2263,10 +2331,12 @@ def decide(hook):
                 return answered('Your /agentview screen:\n', agentview.screen(week=bool(view.group(1))))
             except Exception:
                 return {'decision': 'block', 'reason': 'agentview could not read the logs.'}
-        if re.fullmatch(r'/wipe(?: (?:list|status))?', prompt.strip()):   # spec wipe.md R1; answered here like /agentview
+        # spec wipe.md R14 and R15; answered here like /agentview
+        if re.fullmatch(r'/wipe(?: (?:list|status|(?:yes|no)(?:[ ,]+(?:builds|\d+(?:-\d+)?))+))?', prompt.strip()):
             try:
                 import wipe
-                text = wipe.typed(hook)
+                AFTER_PRINT.clear()
+                text = wipe.typed(hook, AFTER_PRINT.append)
             except Exception:   # it may have started deleting before it failed
                 return {'decision': 'block', 'reason': '/wipe failed, type /wipe status to see what it did.'}
             if text is None:
@@ -2333,7 +2403,7 @@ def decide(hook):
     if touches_wipe_state(tool, args, hook.get('cwd')):
         return deny('Refused: this could write in the state folder of /wipe, where a file can pass as a typed /wipe. Only '
                     'the harness writes there. Reading it stays free.')
-    if starts_wipe(tool, args):
+    if starts_wipe(tool, args, hook.get('cwd')):
         return deny('Refused: this would start /wipe, which deletes files and only the user starts, by typing /wipe '
                     'themselves. Reading the script and `wipe.py list` stay free.')
     orchestrator = agent_type(hook.get('agent_type')) == 'orchestrator'
@@ -2399,6 +2469,6 @@ if __name__ == '__main__':
         if not os.environ.get('CLAUDE_GUARD_PROBE'):
             out = decide(json.load(sys.stdin))
             if out:
-                print(json.dumps(out))
+                emit(out)
     except Exception as e:
         print(f'route hook: {e}', file=sys.stderr)

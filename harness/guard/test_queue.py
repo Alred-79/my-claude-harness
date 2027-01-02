@@ -1,5 +1,5 @@
 """The cq job queue."""
-import contextlib, io, json, os, shutil, subprocess, sys, tempfile, time, unittest, unittest.mock
+import ast, contextlib, io, json, os, shutil, subprocess, sys, tempfile, time, unittest, unittest.mock
 from testkit import HERE, TMP, QueueCase, JobCase, guard
 
 
@@ -509,3 +509,54 @@ class AutoJob(JobCase):
         self.assertIsNone(json.load(open(os.path.join(self.q, 'auto-1', 'job.json')))['told'])
         self.cq('retry', 'auto-1')
         self.assertEqual(self.status('auto-1'), 'waiting')
+
+
+class Ticking(unittest.TestCase):
+    def ran(self, call):
+        """What `call(cq)` ran of the install cleanup and of the wipe sweep, in order."""
+        cq = guard.load_cq()
+        order = unittest.mock.Mock()
+        with unittest.mock.patch.dict(sys.modules, {'cleanup': order.cleanup}), \
+                unittest.mock.patch.object(cq, 'start_sweep', order.start_sweep), \
+                unittest.mock.patch.object(cq, 'run_next'), unittest.mock.patch.object(cq, 'watch'), \
+                unittest.mock.patch.object(cq, 'keep_awake'):
+            call(cq)
+        return [name for name, _, _ in order.mock_calls]
+
+    def test_r7_the_queue_tick_runs_the_install_cleanup_then_starts_the_sweep(self):
+        self.assertEqual(self.ran(lambda cq: cq.tick()), ['cleanup.sweep', 'start_sweep'])
+
+    def test_r7_the_watch_of_a_long_job_runs_the_install_cleanup(self):
+        stop = unittest.mock.Mock()
+        stop.wait.side_effect = [False, True]
+        self.assertEqual(self.ran(lambda cq: cq.watch_while_running(stop)), ['cleanup.sweep', 'start_sweep'])
+
+    def test_the_watch_of_a_long_job_starts_a_sweep(self):
+        cq = guard.load_cq()
+        stop = unittest.mock.Mock()
+        stop.wait.side_effect = [False, True]
+        with unittest.mock.patch.object(cq, 'start_sweep') as sweep, unittest.mock.patch.object(cq, 'watch'), \
+                unittest.mock.patch.object(cq, 'keep_awake'):
+            cq.watch_while_running(stop)
+        self.assertEqual(sweep.call_count, 1)
+
+    def test_a_sweep_that_cannot_start_does_not_stop_the_queue(self):
+        cq = guard.load_cq()
+        out, state = io.StringIO(), tempfile.mkdtemp(dir=TMP)
+        with unittest.mock.patch.object(cq.usage, 'STATE', state), contextlib.redirect_stdout(out), \
+                unittest.mock.patch.object(cq.subprocess, 'Popen', side_effect=OSError('broke')):
+            cq.start_sweep()
+        self.assertIn('broke', out.getvalue())
+
+    def test_no_name_in_cq_hides_an_earlier_one(self):
+        with open(os.path.join(HERE, 'cq')) as f:   # a second `clean` in cq broke every queued Claude job
+            module = ast.parse(f.read())
+        for body in [module, *(n for n in module.body if isinstance(n, ast.ClassDef))]:
+            names = [n.name for n in body.body if isinstance(n, (ast.FunctionDef, ast.ClassDef))]
+            self.assertEqual([n for n in set(names) if names.count(n) > 1], [], getattr(body, 'name', ''))
+
+    def test_the_worker_rules_carry_one_line_on_shared_installs(self):
+        with open(os.path.join(os.path.dirname(HERE), 'rules', 'subagent.md')) as f:
+            (line,) = [l for l in f if 'cp -c -R' in l]
+        for text in ('lockfile', 'remove', 'your own'):
+            self.assertIn(text, line)

@@ -33,6 +33,7 @@ Always ask me about:
 - Not doing a changelog or README published from decisions: a separate feature, not memory. (2026-12-24)
 - No graph memory: Graphiti, Cognee, Mem0 and an ontology skill rejected. Why: thin evidence; they would be a second source of truth. Obsidian is an optional viewer. Report: research/knowledge-graph-harness-2026-12-21/REPORT.md. (agreed, 2026-12-21)
 - Save conflicts, hands off and safety hook build: [notes](notes/holistic-build-decisions.md)
+- Wipe: what can be downloaded or rebuilt is wiped and what you made is kept, by the table in specs/wipe.md. Spare repo copies made by agents are saved to a small archive and wiped; was: only listed. Project build folders are shown in /wipe and go only when picked; was: wiped by themselves after 3 days. (you, 2027-01-01)
 
 ## Features
 - Cross-chat edit lock: built; specs/cross-chat-lock.md. One chat edits a repo or `~/.claude` at a time; worktrees not used by default. Why: they add a merge step and the lock already prevents overwrites.

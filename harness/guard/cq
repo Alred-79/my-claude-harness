@@ -15,6 +15,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import burst, guard, usage
 
 QUEUE = os.environ.get('CLAUDE_GUARD_QUEUE') or os.path.join(usage.HERE, 'queue')
+WIPE = os.path.join(usage.HERE, 'wipe.py')
 START_BELOW = {'session': 85, 'week': 97}   # start a job only with this much room
 MAX_ATTEMPTS = 2
 MAX_CONTINUES = 4    # times a job may carry on from its own handoff note
@@ -548,14 +549,21 @@ def sweep_temp():
         print(time.ctime(), 'cleanup:', e)
 
 
+def start_sweep():
+    """Start `wipe.py sweep` on its own and do not wait for it: it decides itself whether a sweep is due (wipe.md R13).
+    A failure there never stops the queue."""
+    try:
+        os.makedirs(usage.STATE, exist_ok=True)
+        with open(os.path.join(usage.STATE, 'sweep.out'), 'a') as out:
+            subprocess.Popen([sys.executable, WIPE, 'sweep'], stdin=subprocess.DEVNULL, stdout=out, stderr=out,
+                             start_new_session=True)   # it outlives this tick
+    except Exception as e:
+        print(time.ctime(), 'sweep:', e)
+
+
 def disk_full():
     """Why nothing new may start for lack of disk space, or None."""
-    try:
-        import cleanup
-        return cleanup.full()
-    except Exception as e:
-        print(time.ctime(), 'cleanup:', e)
-        return None
+    return burst.full()
 
 
 def watch_while_running(stop):
@@ -564,11 +572,13 @@ def watch_while_running(stop):
         watch()
         keep_awake()
         sweep_temp()
+        start_sweep()
 
 
 def tick():
     keep_awake()
     sweep_temp()
+    start_sweep()
     try:
         run_next()
     finally:   # its lock is free again, so a job it ran no longer counts

@@ -7,9 +7,19 @@ ROOT = os.path.dirname(os.path.dirname(HERE))
 TMP = tempfile.mkdtemp()
 STATE = os.path.join(TMP, 'state')
 os.makedirs(STATE)
-os.environ.update(CLAUDE_GUARD_STATE=STATE, CLAUDE_GUARD_PS=os.devnull, CLAUDE_CODE_ENTRYPOINT='cli', CLAUDE_UNATTENDED='')
+ENV = dict(CLAUDE_GUARD_STATE=STATE, CLAUDE_GUARD_PS=os.devnull, CLAUDE_CODE_ENTRYPOINT='cli', CLAUDE_UNATTENDED='')
 sys.path.insert(0, HERE)
-import invariants  # noqa: E402
+with unittest.mock.patch.dict(os.environ, ENV):   # put back, so no other module inherits it
+    import invariants, usage  # noqa: E402
+
+
+def setUpModule():
+    # Another module may have imported usage first, which fixes its state folder, so both are set for these tests only.
+    for patch in (unittest.mock.patch.dict(os.environ, ENV), unittest.mock.patch.object(usage, 'STATE', STATE),
+                  unittest.mock.patch.object(usage, 'CACHE', os.path.join(STATE, 'usage.json'))):
+        patch.start()
+        unittest.addModuleCleanup(patch.stop)
+
 
 SCRIPT = os.path.join(HERE, 'invariants.py')
 # Fixtures are built by joining parts, so this file itself holds no secret a scan would find.

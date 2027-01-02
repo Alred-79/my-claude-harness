@@ -216,8 +216,31 @@ class R1(Case):
         rows = self.sweep()
         for folder, key in held.items():
             self.assertTrue(os.path.exists(key), key)
-            self.assertRegex(str(self.why(rows, folder)), r'a \.ssh or \.claude folder lies inside it')
+            self.assertRegex(str(self.why(rows, folder)), r'a credential or \.claude folder lies inside it')
         self.assertFalse(os.path.exists(under), self.why(rows, under))
+
+    def held(self, *names):
+        """Each name as a folder deep in an install of its own: the install stays, at the sweep and at the re-check."""
+        folders = {self.folder('node_modules', ['.modules.yaml', f'dep/deep/{name}/key'], ['package.json'], f'h{i}'): name
+                   for i, name in enumerate(names)}
+        rows = self.sweep()
+        for folder, name in folders.items():
+            with self.subTest(name):
+                self.assertTrue(os.path.exists(os.path.join(folder, 'dep', 'deep', name, 'key')))
+                self.assertRegex(str(self.why(rows, folder)), r'a credential or \.claude folder lies inside it')
+                self.assertIsNotNone(cleanup.inside(folder, os.lstat(folder).st_dev).why)
+
+    def test_r7_an_install_that_holds_any_credential_folder_stays(self):
+        self.held('.aws', '.gnupg', '.kube', '.azure', '.AWS')
+
+    def test_r7_another_spelling_the_mac_takes_for_the_same_name_stays(self):
+        self.held('.\u017f\u017fh', '.aw\u017f', '.\u212aube')
+
+    def test_r7_a_bare_repo_in_another_spelling_stays(self):
+        folder = self.folder('node_modules', ['.modules.yaml', 'dep/HEAD', 'dep/object\u017f/a', 'dep/ref\u017f/a'],
+                             ['package.json'])
+        self.assertRegex(str(self.why(self.sweep(), folder)), 'a git repo lies inside it')
+        self.assertTrue(os.path.exists(folder))
 
     def test_r1_other_names_are_not_looked_at(self):
         kept = [self.folder(n, ['a'], ['package.json'], n) for n in ('dist', 'build', 'out')]
@@ -1428,25 +1451,9 @@ class R6(Case):
 
 
 class R8(Case):
-    def test_r8_no_new_work_under_10_gb(self):
-        self.space = 9e9
-        reason = burst.refusal([])
-        for text in ('9.0 GB', '--list', 'remove', 'do not start'):
-            self.assertIn(text, reason)
-        put(os.path.join(self.state, 'heavy.json'), {'until': time.time() + HOUR})
-        put(os.path.join(self.state, 'reserve-off'), '')
-        self.assertEqual(burst.refusal([]), reason)
-
     def test_r8_enough_space_refuses_nothing(self):
         for self.space in (11e9, None):
             self.assertIsNone(burst.refusal([]))
-
-    def test_r8_the_message_says_how_much_installs_take(self):
-        self.app()
-        self.space = 9e9
-        with mock.patch.object(cleanup, 'clock', time.time):
-            self.sweep()
-        self.assertRegex(burst.refusal([]), r'Installs in temp folders take 0\.0 GB')
 
     def test_r8_under_25_gb_every_tick_sweeps(self):
         first = os.path.join(self.app(), 'node_modules')
@@ -1457,34 +1464,6 @@ class R8(Case):
         self.space = 24e9
         cleanup.sweep()
         self.assertFalse(os.path.exists(second))
-
-    def test_r8_a_full_disk_stops_a_restart(self):
-        put(route.SpawnLog('r8').path, {'spawns': [{'t': time.time(), 'child': 'a1', 'parent': 'main', 'stopped': True}]})
-        self.assertIsNone(route.restart_full({'session_id': 'r8'}, 'a1'))
-        self.space = 9e9
-        self.assertIn('GB is free', str(route.restart_full({'session_id': 'r8'}, 'a1')))
-
-    def cq(self, *args):
-        env = dict(os.environ)   # keeps CLAUDE_GUARD_STATE: without it cq reads the real login and could start real tools
-        code = (f'import sys; sys.path.insert(0, {HERE!r}); import cleanup, usage; usage.STATE = {self.state!r}; '
-                'cleanup.free = lambda: 9e9; cleanup.sweep = lambda: None; import guard; cq = guard.load_cq(); '
-                f'sys.argv = ["cq", *{list(args)!r}]; cq.main()')
-        return subprocess.run([sys.executable, '-c', code], env=env, capture_output=True, text=True, timeout=30)
-
-    def test_r8_cq_run_starts_no_command(self):
-        done = self.cq('run', 'big', '--then', 'x', '--', 'touch', os.path.join(self.at, 'ran'))
-        self.assertNotEqual(done.returncode, 0)
-        self.assertIn('GB is free', done.stderr)
-        time.sleep(.3)
-        self.assertEqual((os.path.exists(os.path.join(self.at, 'ran')), os.path.exists(os.path.join(self.q, 'big'))), (False, False))
-
-    def test_r8_a_queued_job_waits_and_says_why(self):
-        self.job(self.at)
-        first = self.cq('tick')
-        with open(os.path.join(self.q, 'j', 'job.json')) as f:
-            job = json.load(f)
-        self.assertEqual(job['status'], 'waiting')
-        self.assertIn('GB is free', str(job.get('problem')), first.stderr)
 
     def test_r8_no_disk_reading_under_the_test_variable_or_off_a_mac(self):
         with mock.patch.object(cleanup, 'free', REAL_FREE):
@@ -1539,13 +1518,6 @@ class R9(Case):
         self.assertFalse(os.path.exists(later))
         with mock.patch.object(cleanup, 'LIMIT', -1):
             self.assertEqual(list(self.sweep()), slow[:1])   # and round again
-
-    def test_r9_a_sweep_that_used_up_its_time_still_gives_the_notice_some(self):
-        self.app()
-        with mock.patch.object(cleanup, 'LIMIT', -1), mock.patch('offer.notice') as notice:
-            self.sweep()
-        notice.assert_called_once()
-        self.assertGreater(notice.call_args.args[0], time.monotonic())
 
     def test_r9_only_one_sweep_at_a_time(self):
         folder = os.path.join(self.app(), 'node_modules')
@@ -1625,9 +1597,8 @@ class R11(Case):
         tops = (self.root, self.state, self.q, self.cfg)
         before = [tree(t) for t in tops]
         out = io.StringIO()
-        with contextlib.redirect_stdout(out), mock.patch('offer.show') as show:   # the rest of the list is offer.py's
+        with contextlib.redirect_stdout(out):
             cleanup.main(['--list'])
-        show.assert_called_once_with(mock.ANY)   # when the whole list must be done
         self.assertEqual([tree(t) for t in tops], before)
         text = out.getvalue()
         self.assertRegex(text, rf'goes .*{app}/node_modules')
@@ -1646,7 +1617,7 @@ class R11(Case):
             return verdict(*args)
         out = io.StringIO()
         with mock.patch.object(cleanup.time, 'monotonic', lambda: now[0]), mock.patch.object(cleanup, 'verdict', slow), \
-                mock.patch('offer.show'), contextlib.redirect_stdout(out):
+                contextlib.redirect_stdout(out):
             cleanup.main(['--list'])
         self.assertRegex(out.getvalue(), rf'goes .*{big}')
         self.assertRegex(out.getvalue(), rf'stays .*{small}  not checked, out of time')
@@ -1663,14 +1634,14 @@ class R11(Case):
             return chats(table, seen, deadline)
         out = io.StringIO()
         with mock.patch.object(cleanup.time, 'monotonic', lambda: now[0]), mock.patch.object(cleanup, 'chats', slow), \
-                mock.patch('offer.show'), contextlib.redirect_stdout(out):
+                contextlib.redirect_stdout(out):
             cleanup.main(['--list'])
         self.assertRegex(out.getvalue(), rf'goes .*{small}')
 
     def test_r11_a_scratchpad_not_walked_is_a_row(self):
         self.app()
         out = io.StringIO()
-        with mock.patch.object(cleanup, 'LIST_LIMIT', -1), mock.patch('offer.show'), contextlib.redirect_stdout(out):
+        with mock.patch.object(cleanup, 'LIST_LIMIT', -1), contextlib.redirect_stdout(out):
             cleanup.main(['--list'])
         self.assertRegex(out.getvalue(), rf'stays .*{self.pad()}  not checked, out of time')
         self.assertRegex(out.getvalue(), r'0 folders, .* 0 folders and 1 scratchpad not checked')
@@ -1682,7 +1653,7 @@ class R11(Case):
             stays.append(os.path.join(self.pad(n), 'bare', '.venv'))
             put(os.path.join(stays[-1], 'a'), 'x' * n * 16_384)
         out = io.StringIO()
-        with contextlib.redirect_stdout(out), mock.patch('offer.show'):
+        with contextlib.redirect_stdout(out):
             cleanup.main(['--list'])
         lines = out.getvalue().splitlines()
         rows = [line.split()[3] for line in lines if line.startswith(('goes ', 'stays '))]
@@ -2114,7 +2085,7 @@ class R12(Case):
         app, folder = self.project()
         put(os.path.join(self.app(1, 'bare'), 'x'))
         out, before = io.StringIO(), tree(self.root)
-        with contextlib.redirect_stdout(out), mock.patch('offer.show'):   # the rest of the list is offer.py's
+        with contextlib.redirect_stdout(out):
             cleanup.main(['--list'])
         self.assertEqual(tree(self.root), before)
         self.assertRegex(out.getvalue(), rf'goes .*{folder} .*busy chat')

@@ -23,7 +23,8 @@ TESTS = ('CLAUDE_GUARD_STATE', 'CLAUDE_GUARD_QUEUE', 'CLAUDE_GUARD_PS', 'CLAUDE_
 LOCKS = ('package-lock.json', 'npm-shrinkwrap.json', 'yarn.lock', 'pnpm-lock.yaml', 'bun.lock', 'bun.lockb')
 PYTHON = ('pyproject.toml', 'uv.lock', 'poetry.lock', 'Pipfile', 'setup.py')
 KINDS = ('node_modules', '.venv', 'venv', '.next', 'target')
-PRIVATE = ('.ssh', '.claude')   # a folder of KINDS that holds a folder of such a name stays, in any case of the letters
+# a folder of KINDS that holds a folder of such a name stays, in any spelling the Mac takes for the same name
+PRIVATE = ('.ssh', '.claude', '.aws', '.gnupg', '.kube', '.azure')
 FINISHED = ('.package-lock.json', '.modules.yaml', '.yarn-integrity', '.yarn-state.yml')   # what npm, pnpm and yarn write last
 IN_VENV = ('bin', 'lib', 'lib64', 'include', 'share', 'etc', 'man', 'pyvenv.cfg', '.gitignore', '.lock', 'CACHEDIR.TAG')
 CACHED = ('.cache', '.vite', '.vite-temp')   # what tools write into node_modules after an install
@@ -202,7 +203,8 @@ def inside(path, dev, links=None):
             with os.scandir(at) as entries:
                 entries = list(entries)
             names = {entry.name.lower() for entry in entries}
-            if '.git' in names or names >= {'head', 'objects', 'refs'}:
+            folded = {entry.name.casefold() for entry in entries}   # as the Mac compares names; `names` also allows, below
+            if '.git' in folded or folded >= {'head', 'objects', 'refs'}:
                 why = 'a git repo lies inside it'
             if venv and at == path and not names <= set(map(str.lower, IN_VENV)):
                 why = why or 'a file in it is not from its tool'
@@ -216,8 +218,8 @@ def inside(path, dev, links=None):
                 if s.st_dev != dev:
                     why = 'part of it is on another volume'
                 elif stat.S_ISDIR(s.st_mode):
-                    if entry.name.lower() in PRIVATE:
-                        why = 'a .ssh or .claude folder lies inside it'
+                    if entry.name.casefold() in PRIVATE:
+                        why = 'a credential or .claude folder lies inside it'
                     todo.append((entry.path, cache or node and at == path and entry.name in CACHED))
                 elif done and stat.S_ISREG(s.st_mode) and not cache and not (venv and entry.name.endswith('.pyc')) and (
                         s.st_mtime > done[0] + SLACK or s.st_nlink == 1 and s.st_ctime > done[1] + SLACK):
@@ -964,9 +966,6 @@ def sweep(dry=False):
                 at.write('\0'.join(stopped))
         with contextlib.suppress(OSError):
             keep(home('last'), {**stamp, 'bytes': left})
-        with contextlib.suppress(Exception):   # the notice never fails a sweep
-            import offer
-            offer.notice(max(deadline, time.monotonic() + NOTICE))
     return rows
 
 
@@ -987,8 +986,6 @@ def main(argv=None):
     args = sys.argv[1:] if argv is None else argv
     if args != ['--list']:
         sys.exit('usage: cleanup.py --list   (it deletes nothing)')
-    import offer
-    end = time.monotonic() + LIST_BUDGET
     rows = sweep(dry=True)
     going, staying = [row for row in rows if row[3]], sorted((row for row in rows if not row[3]), key=lambda row: -row[1])
     for path, size, reason, goes in sorted(going + staying[:10], key=lambda row: -row[1]):
@@ -1004,7 +1001,6 @@ def main(argv=None):
     print(f'{len(folders)} folders, {human(sum(r[1] for r in rows))} in all, {len(going)} would go '
           f'({human(sum(r[1] for r in going))}), {count(missed, "folder")} and {count(len(rows) - len(folders), "scratchpad")} '
           f'not checked, out of time')
-    offer.show(end)
 
 
 if __name__ == '__main__':
