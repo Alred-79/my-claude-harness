@@ -2,7 +2,7 @@
 
 # My Claude Harness
 
-**Claude Code remembers what you agreed and watches your limits while it works.**
+**Save money and time on long horizon coding, research and ideation projects.**
 
 ![skills](https://img.shields.io/badge/skills-23-blue)
 
@@ -10,7 +10,7 @@
 
 Long work with Claude Code loses track of decisions and can burn through your usage limit. This harness builds on Matt Pocock's skills, Superpowers, Everything Claude Code, Trail of Bits and the Karpathy rules and goes beyond them with 23 skills written here and hooks (scripts Claude Code runs at set moments) that act on their own.
 
-**The biggest change is that your main chat normally cannot read, edit or run things in your project.** Put `/quick` in a message to lift that for that message. The main chat hands work to agents in the background, so the chat stays short.
+**The biggest change is that your main chat normally cannot read, edit or run things in your project.** Put `/quick` in a message to lift that for that message. The main chat hands work to orchestrators in the background, so there's no bloat.
 
 To set it up see [Install and remove](#install-and-remove).
 
@@ -22,11 +22,28 @@ To set it up see [Install and remove](#install-and-remove).
 | [Memory](#how-memory-is-stored) | New chats know the project from plain files. Old history is never loaded. |
 | [Keep awake](#keep-awake) | Your Mac stays up while jobs run and can sleep after. |
 | [Agent view](#see-what-is-running) | One screen shows every running agent and what used your limits. |
+| [Wipe](#cleanup-and-wipe) | Frees disk space by clearing what can be downloaded or rebuilt, plus logs and old Trash. Asks before deleting project build folders or AI models. |
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/assets/flow-dark.svg">
   <img src="docs/assets/flow-light.svg" width="100%" alt="Diagram of one request moving through the harness. The main chat sends work to a worker or an orchestrator, a review worker checks the result, and a usage guard watches every tool call.">
 </picture>
+
+## What happens by itself
+
+| In the background | What it does |
+|---|---|
+| Edit lock | Stops chats overwriting each other. One chat at a time edits a git repo or your Claude config folder. It frees when that chat's work finishes or after 30 minutes without an edit. Writes made by scripts slip past. `CLAUDE_EDIT_LOCK=off` turns it off. |
+| Memory pruning | Saving drops stale notes and finished plans. Dropped text stays in `docs/work/removed/` for at least 30 days. |
+| Kept reports | An orchestrator has its last report saved to disk. A chat that compacts can still read it. |
+| Slow burn warning | Flags a chat that has run 2 hours without you and used a lot. It shows in `/agentview` and stops nothing. |
+| Saving and cleanup | Decisions are saved and disk space is freed ([Save](#save), [Cleanup and wipe](#cleanup-and-wipe)). |
+| Checking rounds | A separate worker checks work that matters. This is a written rule, not a hook ([details](docs/HARNESS.md#how-work-flows)). |
+| Retry rule | Agents try a step up to 3 times and ask before a 4th. |
+| Push guard | Refuses a push to GitHub from Claude if a commit's email is not a GitHub noreply address. Your own terminal is not checked. It has no off switch and a failed check lets the push through. |
+| Safety hook | Refuses sweeping git such as `reset --hard` and commits holding a known secret pattern. A push or deploy asks you first. Under hands off it is refused. |
+
+## Light builds and hands off
 
 `/light <task>` has one Sonnet worker build it and one reviewer check it. The main chat also starts this by itself for small and medium work. It is never used for code that deletes data, guards security, handles sign in, money, privacy or migrations, or needs a spec.
 
@@ -44,7 +61,7 @@ The quick and hands off commands are described above.
 | `/think` | Tries three directions and recommends one |
 | `/heavy` | Lifts the burst guard with its 36 agent cap for all chats until the 5 hour window resets. In that chat design, build and review agents use Opus, which costs more. |
 | `/override` | Lifts the burst guard and the 90% to 98% usage stops for all chats until the 5 hour window resets. The 36 agent cap stays. `/override off` ends it. |
-| `/adr` | Records a rule that must always hold |
+| `/adr` | **Agent decision registry** |
 | `/agentview` | Shows every running agent in every chat. `/agentview week` shows the week. |
 | `/pause` | Holds every subagent in every chat and starts no new ones. Lapses after 24 hours. |
 | `/unpause` | Lets them carry on |
@@ -119,20 +136,6 @@ Project memory is plain Markdown in the project's `docs/` folder. You can read a
 | `docs/specs/`, `docs/plans/`, `docs/notes/` | Detail | When needed |
 
 History is never loaded. A start file loads only with the marker line save writes. A fresh clone loads neither until you confirm the notes are yours. A save is refused if it writes a start file with a broken link or removes a file one links to.
-
-## What happens by itself
-
-| In the background | What it does |
-|---|---|
-| Edit lock | Stops chats overwriting each other. One chat at a time edits a git repo or your Claude config folder. It frees when that chat's work finishes or after 30 minutes without an edit. Writes made by scripts slip past. `CLAUDE_EDIT_LOCK=off` turns it off. |
-| Memory pruning | Saving drops stale notes and finished plans. Dropped text stays in `docs/work/removed/` for at least 30 days. |
-| Kept reports | An orchestrator has its last report saved to disk. A chat that compacts can still read it. |
-| Slow burn warning | Flags a chat that has run 2 hours without you and used a lot. It shows in `/agentview` and stops nothing. |
-| Saving and cleanup | Decisions are saved and disk space is freed ([Save](#save), [Cleanup and wipe](#cleanup-and-wipe)). |
-| Checking rounds | A separate worker checks work that matters. This is a written rule, not a hook ([details](docs/HARNESS.md#how-work-flows)). |
-| Retry rule | Agents try a step up to 3 times and ask before a 4th. |
-| Push guard | Refuses a push to GitHub from Claude if a commit's email is not a GitHub noreply address. Your own terminal is not checked. It has no off switch and a failed check lets the push through. |
-| Safety hook | Refuses sweeping git such as `reset --hard` and commits holding a known secret pattern. A push or deploy asks you first. Under hands off it is refused. |
 
 ## Keep awake
 
